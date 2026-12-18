@@ -9,6 +9,10 @@ use crate::error::DatjitError;
 use crate::model::{DdlDocument, Field};
 use crate::types::{CompoundType, ReferenceType, TypeExpr};
 
+/// Canonical default per-entity row count when neither runtime overrides nor
+/// the DDL document specify a volume for an entity.
+pub const DEFAULT_ENTITY_VOLUME: usize = 100;
+
 /// Collect every entity reference target reachable from `fields`, descending all
 /// composite types (`List`, `Map`, `Tuple`, `Nullable`, `Union`).
 pub fn collect_refs(fields: &IndexMap<String, Field>) -> IndexSet<String> {

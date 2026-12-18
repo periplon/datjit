@@ -1,0 +1,69 @@
+{
+  "Metric": [
+    {
+      "id": "8cbf6fa9-71a0-4b26-bc3b-e2071bf58b21",
+      "ts": "2026-01-01T00:00:05.648888187Z",
+      "day": "2026-01-01",
+      "value": 100.0,
+      "count": 10,
+      "status": "pending"
+    },
+    {
+      "id": "cf963cfb-cf71-4b5b-8803-9a4b56994062",
+      "ts": "2026-01-01T00:01:09.293080205Z",
+      "day": "2026-01-02",
+      "value": 97.16,
+      "count": 13,
+      "status": "shipped"
+    },
+    {
+      "id": "470798c1-62cf-471b-ba29-c454b7e6549a",
+      "ts": "2026-01-01T00:01:56.840793517Z",
+      "day": "2026-01-03",
+      "value": 95.64,
+      "count": 16,
+      "status": "delivered"
+    },
+    {
+      "id": "a8902fe0-b4fb-4684-a21c-da0fadb277d6",
+      "ts": "2026-01-01T00:02:54.812963124Z",
+      "day": "2026-01-04",
+      "value": 95.43,
+      "count": 15,
+      "status": "delivered"
+    },
+    {
+      "id": "98044512-c94c-4e77-8477-481c3f69475a",
+      "ts": "2026-01-01T00:03:59.283663652Z",
+      "day": "2026-01-05",
+      "value": 101.61,
+      "count": 16,
+      "status": "delivered"
+    },
+    {
+      "id": "5cd926df-482a-4fed-b4d4-dafc08b927a8",
+      "ts": "2026-01-01T00:05:01.315365313Z",
+      "day": "2026-01-06",
+      "value": 102.95,
+      "count": 24,
+      "status": "delivered"
+    }
+  ],
+  "Control": [
+    {
+      "id": "f4c774ed-26b2-4770-9c75-93be6fa37713",
+      "name": "Payment verify standard cache",
+      "score": 99
+    },
+    {
+      "id": "c14fde68-7d9f-4338-892b-27519e0fe15a",
+      "name": "Script widget object job event",
+      "score": 0
+    },
+    {
+      "id": "e02f5c75-8439-4d69-89cd-e6dc168fdaaf",
+      "name": "Rule alpha render signal",
+      "score": 76
+    }
+  ]
+}

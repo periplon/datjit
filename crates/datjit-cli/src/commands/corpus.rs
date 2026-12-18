@@ -1,7 +1,15 @@
-use anyhow::Result;
+use std::path::PathBuf;
+
 use clap::{Args, Subcommand};
 
+use datjit::DatjitService;
+use datjit_corpus::overlay::{
+    default_overlay_dir, default_overlay_sources_from_env, parse_overlay_source,
+    update_overlay_sources,
+};
 use datjit_corpus::updater;
+
+use crate::error::{CliExit, CliResult};
 
 #[derive(Args)]
 pub struct CorpusArgs {
@@ -11,25 +19,57 @@ pub struct CorpusArgs {
 
 #[derive(Subcommand)]
 pub enum CorpusCommand {
-    /// List known corpus sources and their categories
-    List,
-    /// Show corpus directory location and installed data
-    Info,
-    /// Download and install corpus data from remote sources
-    Update,
+    /// List embedded/overlay corpus keys and known built-in remote sources
+    List {
+        /// Read corpus overlay files from this directory
+        #[arg(long)]
+        corpus_dir: Option<PathBuf>,
+    },
+    /// Show corpus directory status and embedded/overlay key & entry summary
+    Info {
+        /// Read corpus overlay files from this directory
+        #[arg(long)]
+        corpus_dir: Option<PathBuf>,
+    },
+    /// Download and install corpus data (built-in sources or custom --source key=url overlays)
+    Update {
+        /// Write corpus files to this directory
+        #[arg(long)]
+        corpus_dir: Option<PathBuf>,
+
+        /// Download custom overlay JSON source as key=url (repeat or comma-separate)
+        #[arg(long, value_delimiter = ',')]
+        source: Vec<String>,
+    },
 }
 
-pub fn run(args: CorpusArgs) -> Result<()> {
+pub fn run(args: CorpusArgs) -> CliResult {
     match args.command {
-        CorpusCommand::List => run_list(),
-        CorpusCommand::Info => run_info(),
-        CorpusCommand::Update => run_update(),
+        CorpusCommand::List { corpus_dir } => run_list(corpus_dir),
+        CorpusCommand::Info { corpus_dir } => run_info(corpus_dir),
+        CorpusCommand::Update { corpus_dir, source } => run_update(corpus_dir, source),
     }
 }
 
-fn run_list() -> Result<()> {
-    let sources = updater::known_sources();
+fn corpus_service(corpus_dir: Option<&PathBuf>) -> CliResult<DatjitService> {
+    let mut builder = DatjitService::builder();
+    if let Some(dir) = corpus_dir {
+        builder = builder.with_overlay_dir(dir);
+    }
+    Ok(builder.build()?)
+}
 
+fn run_list(corpus_dir: Option<PathBuf>) -> CliResult {
+    let svc = corpus_service(corpus_dir.as_ref())?;
+    let keys = svc.corpus_keys();
+
+    println!("Corpus Keys ({}):", keys.len());
+    for key in &keys {
+        println!("  {key}");
+    }
+    println!();
+
+    let sources = updater::known_sources();
     println!("Known Corpus Sources");
     println!("====================");
     println!();
@@ -43,24 +83,36 @@ fn run_list() -> Result<()> {
     }
 
     println!("{} sources available", sources.len());
-
     Ok(())
 }
 
-fn run_info() -> Result<()> {
-    let status = updater::check_corpus_status()
-        .map_err(|e| anyhow::anyhow!("Failed to check corpus status: {e}"))?;
+fn run_info(corpus_dir: Option<PathBuf>) -> CliResult {
+    let svc = corpus_service(corpus_dir.as_ref())?;
+    let keys = svc.corpus_keys();
+    let mut total_entries = 0usize;
+    for key in &keys {
+        if let Ok(entries) = svc.corpus().list("en-US", key) {
+            total_entries += entries.len();
+        }
+    }
+
+    let status = match corpus_dir {
+        Some(dir) => updater::check_corpus_status_in(dir),
+        None => updater::check_corpus_status(),
+    }
+    .map_err(|e| CliExit::runtime(format!("Failed to check corpus status: {e}")))?;
 
     println!("Corpus Info");
     println!("===========");
     println!();
     println!("Directory: {}", status.corpus_dir.display());
+    println!("keys: {}", keys.len());
+    println!("entries: {total_entries}");
     println!();
 
     if status.installed_locales.is_empty() && status.installed_files.is_empty() {
-        println!("No corpus data installed.");
-        println!();
-        println!("Run `datjit corpus update` to download corpus data.");
+        println!("No external corpus downloads installed (embedded corpus is always active).");
+        println!("Run `datjit corpus update` to download additional corpus data.");
     } else {
         if !status.installed_locales.is_empty() {
             println!(
@@ -99,19 +151,35 @@ fn run_info() -> Result<()> {
     Ok(())
 }
 
-fn run_update() -> Result<()> {
-    let corpus_dir = updater::default_corpus_dir();
+fn run_update(corpus_dir: Option<PathBuf>, raw_sources: Vec<String>) -> CliResult {
+    let mut overlay_sources = default_overlay_sources_from_env()?;
+    for raw in &raw_sources {
+        let parsed = parse_overlay_source(raw).map_err(|e| CliExit::usage(e.to_string()))?;
+        overlay_sources.push(parsed);
+    }
 
+    if !overlay_sources.is_empty() {
+        let target_dir = corpus_dir.unwrap_or_else(default_overlay_dir);
+        let updated = update_overlay_sources(&target_dir, &overlay_sources)?;
+        println!(
+            "updated {} corpus keys in {}: {}",
+            updated.len(),
+            target_dir.display(),
+            updated.join(", ")
+        );
+        return Ok(());
+    }
+
+    let target_dir = corpus_dir.unwrap_or_else(updater::default_corpus_dir);
     println!("Corpus Update");
     println!("=============");
     println!();
-    println!("Target directory: {}", corpus_dir.display());
+    println!("Target directory: {}", target_dir.display());
     println!();
 
-    let report = updater::update_corpus(&corpus_dir, &|msg| {
+    let report = updater::update_corpus(&target_dir, &|msg| {
         println!("{msg}");
-    })
-    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    })?;
 
     println!();
     println!("Summary:");

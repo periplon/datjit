@@ -1,0 +1,39 @@
+{
+  "User": [
+    {
+      "id": "5de60f46-a3fb-4080-bab9-339f3f2791bd",
+      "name": "Karen Lewis",
+      "email": "karen.lewis@demo.co",
+      "age": 46,
+      "active": true
+    },
+    {
+      "id": "8f064a9e-5cf8-4022-8384-4b574288c070",
+      "name": "Stephen Thomas",
+      "email": "stephen.thomas@demo.co",
+      "age": 53,
+      "active": true
+    },
+    {
+      "id": "49a8f08f-2921-4791-8b30-e47b02b64628",
+      "name": "Deborah Chen",
+      "email": "deborah.chen@example.com",
+      "age": 19,
+      "active": false
+    },
+    {
+      "id": "78e58cf0-5a5f-4b87-843c-263d7418d972",
+      "name": "Maria Johnson",
+      "email": "maria.johnson@example.com",
+      "age": 47,
+      "active": true
+    },
+    {
+      "id": "9e876169-474e-4007-8dfc-00ba03f6da37",
+      "name": "Jennifer Brown",
+      "email": "jennifer.brown@acme.io",
+      "age": 32,
+      "active": true
+    }
+  ]
+}

@@ -177,7 +177,11 @@ impl DataGenerator for GenerationEngine {
             let Some(entity) = doc.entities.get(entity_name.as_str()) else {
                 continue;
             };
-            let volume = plan.volumes.get(entity_name).copied().unwrap_or(100);
+            let volume = plan
+                .volumes
+                .get(entity_name)
+                .copied()
+                .unwrap_or(datjit_core::plan::DEFAULT_ENTITY_VOLUME);
             let has_timestamps = entity
                 .meta
                 .iter()

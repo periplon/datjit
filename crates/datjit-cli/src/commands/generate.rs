@@ -1,28 +1,29 @@
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::PathBuf;
+use std::str::FromStr;
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
 use clap::Args;
 
-use datjit_core::plan::collect_refs;
-use datjit_core::ports::{DataGenerator, DdlParser, GenerateOptions, OutputWriter};
-use datjit_corpus::CorpusRegistry;
-use datjit_generator::GenerationEngine;
-use datjit_output::{CsvWriter, JsonWriter, NdJsonWriter, SqlDialect, SqlWriter, YamlWriter};
-use datjit_parser::YamlParser;
+use datjit::{
+    planned_entity_rows, DatjitService, GenerationProfile, IndexMap, SqlDialect, SqlIndexMode,
+    WriteOptions,
+};
+use datjit_llm::HttpLlmProvider;
+
+use crate::error::{CliExit, CliResult};
 
 #[derive(Args)]
 pub struct GenerateArgs {
     /// Path to DDL schema file
     pub schema: PathBuf,
 
-    /// Output file or directory (default: stdout)
+    /// Output file path (default: stdout; '-' also writes to stdout)
     #[arg(short, long)]
-    pub output: Option<PathBuf>,
+    pub output: Option<String>,
 
-    /// Output format: json, csv, ndjson, yaml, sql
+    /// Output format: json, csv, ndjson (or jsonl), yaml (or yml), sql
     #[arg(short, long, default_value = "json")]
     pub format: String,
 
@@ -30,211 +31,225 @@ pub struct GenerateArgs {
     #[arg(long)]
     pub seed: Option<u64>,
 
-    /// Override locale
+    /// Override locale (e.g. en-US)
     #[arg(long)]
     pub locale: Option<String>,
 
-    /// Pretty-print output
-    #[arg(long)]
-    pub pretty: bool,
+    /// Generation profile: realistic, edge, hostile
+    #[arg(long, default_value = "realistic")]
+    pub profile: String,
 
-    /// Override volume per entity (comma-separated, e.g. "User=100,Order=500")
-    #[arg(long)]
-    pub volume: Option<String>,
+    /// Override volume per entity (repeat or comma-separate, e.g. --volume User=10,Order=20)
+    #[arg(long, value_delimiter = ',')]
+    pub volume: Vec<String>,
 
-    /// Generate only this entity (full dependency graph generated for determinism)
+    /// Emit only rows for this entity (full dependency graph generated for determinism)
     #[arg(long)]
     pub entity: Option<String>,
 
-    /// SQL dialect: postgres, mysql, sqlite
+    /// SQL dialect: postgres (or pg/postgresql), mysql, sqlite
     #[arg(long, default_value = "postgres")]
     pub sql_dialect: String,
 
-    /// Show generation plan without generating data
+    /// SQL index emission mode: manual, auto, none
+    #[arg(long, default_value = "manual")]
+    pub sql_indexes: String,
+
+    /// Pretty-print output where supported
+    #[arg(long)]
+    pub pretty: bool,
+
+    /// Parse and validate only; print generation plan to stdout and exit 0
     #[arg(long)]
     pub dry_run: bool,
+
+    /// Read custom corpus overlay files from this directory
+    #[arg(long)]
+    pub corpus_dir: Option<PathBuf>,
+
+    /// Call configured live LLM provider instead of deterministic offline stubs
+    #[arg(long)]
+    pub llm_live: bool,
+
+    /// Global dirty-data rate in [0.0, 1.0] (0 disables)
+    #[arg(long, default_value_t = 0.0)]
+    pub dirty_rate: f64,
 }
 
-pub fn run(args: GenerateArgs) -> Result<()> {
+pub fn run(args: GenerateArgs) -> CliResult {
+    // Validate CLI flags BEFORE reading/parsing so usage errors exit 2 immediately.
+    let profile = GenerationProfile::from_str(&args.profile)
+        .map_err(|e| CliExit::usage(format!("invalid --profile: {e}")))?;
+
+    let sql_dialect = SqlDialect::from_str(&args.sql_dialect)
+        .map_err(|e| CliExit::usage(format!("invalid --sql-dialect: {e}")))?;
+
+    let sql_indexes = SqlIndexMode::from_str(&args.sql_indexes)
+        .map_err(|e| CliExit::usage(format!("invalid --sql-indexes: {e}")))?;
+
+    if !args.dirty_rate.is_finite() || !(0.0..=1.0).contains(&args.dirty_rate) {
+        return Err(CliExit::usage(format!(
+            "invalid --dirty-rate {} (must be between 0.0 and 1.0)",
+            args.dirty_rate
+        )));
+    }
+
+    let volumes = parse_volume_flags(&args.volume)?;
+
+    let mut builder = DatjitService::builder().with_profile(profile);
+    if let Some(seed) = args.seed {
+        builder = builder.with_seed(seed);
+    }
+    if let Some(locale) = args.locale.as_deref().filter(|s| !s.is_empty()) {
+        builder = builder.with_locale(locale);
+    }
+    if !volumes.is_empty() {
+        builder = builder.with_volumes(volumes.clone());
+    }
+    if let Some(ref dir) = args.corpus_dir {
+        builder = builder.with_overlay_dir(dir);
+    }
+    if args.llm_live {
+        builder = builder.with_llm(Arc::new(HttpLlmProvider::new()));
+    }
+    if args.dirty_rate > 0.0 {
+        builder = builder.with_dirty_rate(args.dirty_rate);
+    }
+
+    let svc = builder.build()?;
+
+    let canonical_format = svc.resolve_format(&args.format).ok_or_else(|| {
+        CliExit::usage(format!(
+            "unknown format {:?} (available: {})",
+            args.format,
+            svc.formats().join(", ")
+        ))
+    })?;
+
     let input = fs::read_to_string(&args.schema)
-        .with_context(|| format!("Failed to read schema: {}", args.schema.display()))?;
+        .map_err(|e| CliExit::runtime(format!("open {}: {e}", args.schema.display())))?;
+    let doc = svc.parse(&input)?;
 
-    let parser = YamlParser;
-    let doc = parser
-        .parse(&input)
-        .with_context(|| "Failed to parse DDL schema")?;
-
-    let mut opts = GenerateOptions {
-        seed: args.seed,
-        locale: args.locale.clone(),
-        entity_filter: args.entity.clone(),
-        ..Default::default()
-    };
-
-    // Parse --volume overrides into GenerateOptions (never mutating `doc`)
-    if let Some(volume_str) = &args.volume {
-        for pair in volume_str.split(',') {
-            let pair = pair.trim();
-            if let Some((entity, count_str)) = pair.split_once('=') {
-                let entity = entity.trim();
-                let count: usize = count_str
-                    .trim()
-                    .parse()
-                    .with_context(|| format!("Invalid volume count for '{entity}': {count_str}"))?;
-                opts.volumes.insert(entity.to_string(), count);
-            } else {
-                anyhow::bail!("Invalid --volume format: '{pair}'. Expected Entity=N");
-            }
-        }
-    }
-
-    if let Some(target_entity) = &args.entity {
+    if let Some(ref target_entity) = args.entity {
         if !doc.entities.contains_key(target_entity.as_str()) {
-            anyhow::bail!("Entity '{}' not found in schema", target_entity);
+            let avail: Vec<&str> = doc.entities.keys().map(String::as_str).collect();
+            return Err(CliExit::usage(format!(
+                "unknown entity {:?} (available: {})",
+                target_entity,
+                avail.join(", ")
+            )));
         }
     }
 
-    // Handle --dry-run
+    svc.validate(&doc)?;
+
     if args.dry_run {
-        eprintln!("Dry run - generation plan:");
-        eprintln!("  Domain: {}", doc.domain);
-
-        let visible_entities: Vec<&String> = if let Some(target) = &args.entity {
-            let deps = collect_entity_deps(&doc, target);
-            doc.entities
-                .keys()
-                .filter(|k| deps.contains(k.as_str()))
-                .collect()
-        } else {
-            doc.entities.keys().collect()
-        };
-
-        eprintln!("  Entities ({})", visible_entities.len());
-
-        for name in visible_entities {
-            let entity = &doc.entities[name];
-            let vol = if let Some(v) = opts.volumes.get(name) {
-                format!("{v}")
-            } else {
-                doc.volume
-                    .get(name)
-                    .map(|v| match v {
-                        datjit_core::model::VolumeSpec::Exact(n) => format!("{n}"),
-                        datjit_core::model::VolumeSpec::Range(lo, hi) => format!("{lo}..{hi}"),
-                        datjit_core::model::VolumeSpec::Inferred => "~inferred".into(),
-                    })
-                    .unwrap_or_else(|| "100 (default)".into())
-            };
-
-            let deps: Vec<String> = collect_refs(&entity.fields)
-                .into_iter()
-                .filter(|t| t != "self" && t != name)
-                .collect();
-
-            let dep_str = if deps.is_empty() {
-                String::new()
-            } else {
-                format!(" -> depends on: {}", deps.join(", "))
-            };
-
-            eprintln!(
-                "    {name}: {} fields, volume={vol}{dep_str}",
-                entity.fields.len()
-            );
-        }
-
-        if !doc.rules.is_empty() {
-            eprintln!("  Rules: {}", doc.rules.len());
-        }
+        let stdout = io::stdout();
+        let mut handle = stdout.lock();
+        print_generate_plan(&mut handle, &doc, &volumes)?;
         return Ok(());
     }
 
-    let effective_locale = args
-        .locale
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            let gl = doc.generation.locale.as_str();
-            if !gl.is_empty() && gl != "en-US" {
-                Some(gl)
-            } else {
-                None
-            }
-        })
-        .or_else(|| (!doc.locale.is_empty()).then_some(doc.locale.as_str()))
-        .unwrap_or("en-US");
+    // Generate full dependency graph for determinism; apply entity_filter at write time.
+    let dataset = svc.generate(&doc)?;
 
-    let corpus = Arc::new(CorpusRegistry::new(effective_locale));
-    let engine = GenerationEngine::new(corpus);
-
-    let dataset = engine
-        .generate_with_options(&doc, &opts)
-        .with_context(|| "Failed to generate data")?;
-
-    // Select writer based on format
-    let sql_dialect = args
-        .sql_dialect
-        .parse::<SqlDialect>()
-        .unwrap_or(SqlDialect::Postgres);
-
-    let writer: Box<dyn OutputWriter> = match args.format.to_lowercase().as_str() {
-        "json" => Box::new(JsonWriter::new(args.pretty || args.output.is_none())),
-        "csv" => Box::new(CsvWriter::new()),
-        "ndjson" | "jsonl" => Box::new(NdJsonWriter::new()),
-        "yaml" | "yml" => Box::new(YamlWriter::new()),
-        "sql" => Box::new(SqlWriter::new(sql_dialect)),
-        other => {
-            anyhow::bail!("Unsupported format: {other}. Supported: json, csv, ndjson, yaml, sql");
-        }
+    let write_opts = WriteOptions {
+        sql_dialect: Some(sql_dialect.as_str().to_string()),
+        sql_indexes,
+        pretty: args.pretty,
+        entity_filter: args.entity,
+        standalone_entity: false,
+        ..WriteOptions::default()
     };
 
-    // Write output
-    match args.output {
-        Some(path) => {
-            let mut file = fs::File::create(&path)
-                .with_context(|| format!("Failed to create output file: {}", path.display()))?;
-            writer
-                .write(&dataset, &mut file)
-                .with_context(|| "Failed to write output")?;
-            eprintln!(
-                "Generated {} total rows across {} entities -> {}",
-                dataset.total_rows(),
-                dataset.entities.len(),
-                path.display()
-            );
-        }
-        None => {
+    match args.output.as_deref() {
+        None | Some("") | Some("-") => {
             let stdout = io::stdout();
             let mut handle = stdout.lock();
-            writer
-                .write(&dataset, &mut handle)
-                .with_context(|| "Failed to write to stdout")?;
+            svc.write(
+                &dataset,
+                Some(&doc),
+                canonical_format,
+                &mut handle,
+                &write_opts,
+            )?;
+            handle.flush()?;
+        }
+        Some(path) => {
+            let mut file = fs::File::create(path)
+                .map_err(|e| CliExit::runtime(format!("create {path}: {e}")))?;
+            svc.write(
+                &dataset,
+                Some(&doc),
+                canonical_format,
+                &mut file,
+                &write_opts,
+            )?;
+            file.flush()?;
         }
     }
 
     Ok(())
 }
 
-/// Collect an entity and all its transitive dependencies (including compound/polymorphic refs).
-fn collect_entity_deps(
-    doc: &datjit_core::model::DdlDocument,
-    entity_name: &str,
-) -> std::collections::HashSet<String> {
-    let mut deps = std::collections::HashSet::new();
-    let mut queue = vec![entity_name.to_string()];
-
-    while let Some(name) = queue.pop() {
-        if !deps.insert(name.clone()) {
+fn parse_volume_flags(items: &[String]) -> CliResult<IndexMap<String, usize>> {
+    let mut out = IndexMap::new();
+    for raw in items {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
             continue;
         }
-        if let Some(entity) = doc.entities.get(&name) {
-            for target in collect_refs(&entity.fields) {
-                if target != "self" && target != name {
-                    queue.push(target);
-                }
-            }
+        let Some((name, val_str)) = trimmed.split_once('=') else {
+            return Err(CliExit::usage(format!(
+                "invalid --volume {trimmed:?} (expected Entity=N)"
+            )));
+        };
+        let name = name.trim();
+        let val_str = val_str.trim();
+        if name.is_empty() || val_str.is_empty() {
+            return Err(CliExit::usage(format!(
+                "invalid --volume {trimmed:?} (expected Entity=N)"
+            )));
         }
+        let signed: i64 = val_str
+            .parse()
+            .map_err(|e| CliExit::usage(format!("invalid --volume {trimmed:?}: {e}")))?;
+        if signed < 0 {
+            return Err(CliExit::usage(format!(
+                "invalid --volume {trimmed:?}: negative count"
+            )));
+        }
+        let count = usize::try_from(signed)
+            .map_err(|_| CliExit::usage(format!("invalid --volume {trimmed:?}: count overflow")))?;
+        out.insert(name.to_string(), count);
     }
+    Ok(out)
+}
 
-    deps
+fn print_generate_plan(
+    w: &mut dyn Write,
+    doc: &datjit::DdlDocument,
+    overrides: &IndexMap<String, usize>,
+) -> io::Result<()> {
+    let mut rows: Vec<(&str, usize)> = doc
+        .entities
+        .keys()
+        .map(|name| (name.as_str(), planned_entity_rows(name, doc, overrides)))
+        .collect();
+    rows.sort_by_key(|(name, _)| *name);
+
+    let total_rows: usize = rows
+        .iter()
+        .fold(0usize, |acc, (_, count)| acc.saturating_add(*count));
+    let parts: Vec<String> = rows
+        .iter()
+        .map(|(name, count)| format!("{name}={count}"))
+        .collect();
+
+    writeln!(
+        w,
+        "plan: {} entities, totals: {} (rows={total_rows})",
+        rows.len(),
+        parts.join(", ")
+    )
 }

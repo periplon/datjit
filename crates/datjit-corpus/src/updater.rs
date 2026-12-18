@@ -212,10 +212,13 @@ pub fn default_corpus_dir() -> PathBuf {
     }
 }
 
-/// Check corpus status: what's installed, what's available.
+/// Check corpus status in the default corpus directory (~/.datjit/corpus/).
 pub fn check_corpus_status() -> Result<CorpusStatus, DatjitError> {
-    let corpus_dir = default_corpus_dir();
+    check_corpus_status_in(default_corpus_dir())
+}
 
+/// Check corpus status in an explicit corpus directory.
+pub fn check_corpus_status_in(corpus_dir: PathBuf) -> Result<CorpusStatus, DatjitError> {
     if !corpus_dir.exists() {
         return Ok(CorpusStatus {
             corpus_dir,

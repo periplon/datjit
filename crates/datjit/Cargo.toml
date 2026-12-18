@@ -1,0 +1,25 @@
+[package]
+name = "datjit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Public facade and embeddable runtime for the datjit synthetic data engine"
+
+[dependencies]
+datjit-core.workspace = true
+datjit-parser.workspace = true
+datjit-generator.workspace = true
+datjit-output.workspace = true
+datjit-corpus.workspace = true
+indexmap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+
+[dev-dependencies]
+datjit-test.workspace = true
+tempfile = "3"
+
+[lints]
+workspace = true

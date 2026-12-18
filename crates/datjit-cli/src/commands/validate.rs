@@ -1,11 +1,10 @@
 use std::fs;
 use std::path::PathBuf;
 
-use anyhow::{Context, Result};
 use clap::Args;
+use datjit::DatjitService;
 
-use datjit_core::ports::DdlParser;
-use datjit_parser::YamlParser;
+use crate::error::{CliExit, CliResult};
 
 #[derive(Args)]
 pub struct ValidateArgs {
@@ -13,37 +12,13 @@ pub struct ValidateArgs {
     pub schema: PathBuf,
 }
 
-pub fn run(args: ValidateArgs) -> Result<()> {
+pub fn run(args: ValidateArgs) -> CliResult {
     let input = fs::read_to_string(&args.schema)
-        .with_context(|| format!("Failed to read schema: {}", args.schema.display()))?;
+        .map_err(|e| CliExit::runtime(format!("open {}: {e}", args.schema.display())))?;
 
-    let parser = YamlParser;
-    match parser.parse(&input) {
-        Ok(doc) => {
-            eprintln!("Schema is valid.");
-            eprintln!("  Domain: {}", doc.domain);
-            if let Some(version) = &doc.version {
-                eprintln!("  Version: {version}");
-            }
-            eprintln!("  Entities: {}", doc.entities.len());
-            for (name, entity) in &doc.entities {
-                eprintln!("    {name}: {} fields", entity.fields.len());
-            }
-            if !doc.enums.is_empty() {
-                eprintln!("  Enums: {}", doc.enums.len());
-            }
-            if !doc.types.is_empty() {
-                eprintln!("  Types: {}", doc.types.len());
-            }
-            if !doc.rules.is_empty() {
-                eprintln!("  Rules: {}", doc.rules.len());
-            }
-            Ok(())
-        }
-        Err(e) => {
-            eprintln!("Schema validation failed:");
-            eprintln!("  {e}");
-            std::process::exit(1);
-        }
-    }
+    let svc = DatjitService::new_default();
+    let doc = svc.parse(&input)?;
+    svc.validate(&doc)?;
+    println!("OK");
+    Ok(())
 }
