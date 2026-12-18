@@ -12,14 +12,19 @@
 //!      guarantees strictly increasing timestamps (`ts(i) < ts(i + 1)`).
 //! 2. **`@series` zero-jitter identity**: when `jitter == 0`, `ts(i) == start + i * interval`
 //!    exactly (consuming zero RNG draws).
-//! 3. **`@walk` clamping invariant**: whenever `min <= max`, every step output satisfies
-//!    `min <= walk_step(cur, delta, Some(min), Some(max)) <= max`, and one-sided bounds
-//!    are similarly preserved.
-//! 4. **`@chain` transition-table validity & fixed-draw accounting**:
+//! 3. **`@walk` clamping & draw accounting**: whenever `min <= max`, every step output
+//!    satisfies `min <= walk_step(cur, delta, Some(min), Some(max)) <= max`, and one-sided
+//!    bounds are similarly preserved. Across a trajectory of length `n = deltas.len() + 1`,
+//!    row `0` emits `start` unclamped with `0` draws, rows `k >= 1` are clamped to `[lo, hi]`,
+//!    and total RNG draws equal exact `n - 1` (matching `stateful.rs:201-245`).
+//! 4. **`@chain` transition-table validity, exact cumulative-weight selection & fixed-draw accounting**:
 //!    - Models a real transition table `transitions: Vec<Vec<(usize, u64)>>` where a state
 //!      is absorbing iff `transitions[cur].is_empty()`.
 //!    - Every step produces a valid state `< num_states` that either stays fixed on an
 //!      absorbing state or follows a declared outgoing transition edge.
+//!    - Exact cumulative-weight interval selection: when `edges.len() > 0 && draw < sum_edge_weights(edges)`,
+//!      `exists k: sum(0..k) <= draw < sum(0..k+1) && next_state == edges[k].0`; when
+//!      `draw >= sum_edge_weights(edges)`, `next_state == edges.last().0`.
 //!    - A trajectory of length `n >= 1` consumes **exact `n - 1` RNG draws** (0 draws on row 0,
 //!      exactly 1 draw on every subsequent step — even when the current state is absorbing).
 
@@ -187,42 +192,57 @@ pub fn walk_step(cur: i64, delta: i64, lo: Option<i64>, hi: Option<i64>) -> (nex
     x
 }
 
-/// Multi-step `@walk` trajectory stays within `[lo, hi]` for every step.
+/// Trajectory output of `walk_trajectory` tracking emitted values and total RNG draws.
+pub struct WalkTrajectory {
+    pub vals: Vec<i64>,
+    pub total_draws: usize,
+}
+
+/// Multi-step `@walk` trajectory matching `stateful.rs::apply_walk` lines 219-242:
+/// - Row `0` emits `start` verbatim (unclamped, **0 draws**), even if `start` lies outside `[lo, hi]`.
+/// - Every row `k >= 1` consumes **exact 1 draw** (`deltas[k - 1]`) and is clamped to `[lo, hi]`.
+/// - Total draws equal exact `n - 1` (where `n = deltas.len() + 1`).
+/// - Corollary: if `lo <= start <= hi`, every row `0 <= k < n` lies in `[lo, hi]`.
 pub fn walk_trajectory(
     start: i64,
     deltas: &Vec<i64>,
     lo: i64,
     hi: i64,
-) -> (vals: Vec<i64>)
+) -> (out: WalkTrajectory)
     requires
         lo <= hi,
-        lo <= start <= hi,
     ensures
-        vals@.len() == deltas@.len() + 1,
-        vals@[0] == start,
-        forall|k: int| 0 <= k < vals@.len() ==> lo <= vals@[k] && vals@[k] <= hi,
+        out.vals@.len() == deltas@.len() + 1,
+        out.vals@[0] == start,
+        out.total_draws == deltas@.len(),
+        out.total_draws == out.vals@.len() - 1,
+        forall|k: int| 1 <= k < out.vals@.len() ==> lo <= out.vals@[k] && out.vals@[k] <= hi,
+        (lo <= start && start <= hi) ==>
+            (forall|k: int| 0 <= k < out.vals@.len() ==> lo <= out.vals@[k] && out.vals@[k] <= hi),
 {
     let mut vals: Vec<i64> = Vec::new();
     let mut cur = start;
     vals.push(cur);
+    let mut total_draws: usize = 0;
 
     let mut i: usize = 0;
     while i < deltas.len()
         invariant
             0 <= i <= deltas@.len(),
             lo <= hi,
-            lo <= cur <= hi,
             vals@.len() == i + 1,
             vals@[0] == start,
-            forall|k: int| 0 <= k < vals@.len() ==> lo <= vals@[k] && vals@[k] <= hi,
+            total_draws == i,
+            forall|k: int| 1 <= k < vals@.len() ==> lo <= vals@[k] && vals@[k] <= hi,
         decreases deltas@.len() - i,
     {
         cur = walk_step(cur, deltas[i], Some(lo), Some(hi));
+        total_draws = total_draws + 1;
         vals.push(cur);
         i = i + 1;
     }
 
-    vals
+    WalkTrajectory { vals, total_draws }
 }
 
 // ---------------------------------------------------------------------------
@@ -295,10 +315,11 @@ pub open spec fn valid_markov_transition(
     }
 }
 
-/// Single Markov transition step mirroring `stateful.rs::apply_chain` lines 290-303:
+/// Single Markov transition step mirroring `stateful.rs::apply_chain` lines 306-324:
 /// - If `transitions[cur_state]` is empty (absorbing), stays at `cur_state`.
-/// - Otherwise scans outgoing edges accumulating `acc += edge.1`, selecting the first
-///   edge with `draw < acc` (or falling back to the last declared edge).
+/// - Otherwise scans outgoing edges accumulating `acc += edge.1`, selecting the exact
+///   edge `k` whose half-open cumulative-weight interval `[sum(0..k), sum(0..k+1))`
+///   contains `draw`, or falling back to `edges.last().0` when `draw >= sum_edge_weights(edges)`.
 pub fn markov_step(
     cur_state: usize,
     transitions: &Vec<Vec<(usize, u64)>>,
@@ -309,6 +330,20 @@ pub fn markov_step(
         cur_state < transitions@.len(),
     ensures
         valid_markov_transition(trans_view(transitions), cur_state, next_state),
+        ({
+            let edges = trans_view(transitions)[cur_state as int];
+            (edges.len() > 0 && (draw as int) < sum_edge_weights(edges)) ==>
+                exists|k: int|
+                    0 <= k < edges.len()
+                    && sum_edge_weights(edges.subrange(0, k)) <= draw as int
+                    && (draw as int) < sum_edge_weights(edges.subrange(0, k + 1))
+                    && next_state == (#[trigger] edges[k]).0
+        }),
+        ({
+            let edges = trans_view(transitions)[cur_state as int];
+            (edges.len() > 0 && (draw as int) >= sum_edge_weights(edges)) ==>
+                next_state == edges.last().0
+        }),
 {
     let ghost t = trans_view(transitions);
     let edges = &transitions[cur_state];
@@ -318,11 +353,12 @@ pub fn markov_step(
     }
 
     let mut acc: u64 = 0;
-    let mut next: usize = edges[num_edges - 1].0;
+    let next: usize = edges[num_edges - 1].0;
     let mut k: usize = 0;
 
     proof {
         assert(edges@[num_edges - 1].0 == next);
+        assert(edges@.last().0 == next);
         assert(is_declared_edge(t[cur_state as int], next));
     }
 
@@ -336,11 +372,14 @@ pub fn markov_step(
             valid_transition_table(t),
             cur_state < t.len(),
             acc as int == sum_edge_weights(edges@.subrange(0, k as int)),
+            (draw as int) >= acc as int,
+            next == edges@.last().0,
             next < t.len(),
             is_declared_edge(t[cur_state as int], next),
         decreases num_edges - k,
     {
         let (target, weight) = edges[k];
+        let ghost prev_acc = acc;
         proof {
             let sub_next = edges@.subrange(0, (k + 1) as int);
             assert(sub_next.drop_last() =~= edges@.subrange(0, k as int));
@@ -354,10 +393,20 @@ pub fn markov_step(
             proof {
                 assert(edges@[k as int].0 == target);
                 assert(is_declared_edge(t[cur_state as int], target));
+                assert(sum_edge_weights(edges@.subrange(0, k as int)) == prev_acc as int);
+                assert(sum_edge_weights(edges@.subrange(0, k as int)) <= draw as int);
+                assert((draw as int) < sum_edge_weights(edges@.subrange(0, k as int + 1)));
+                lemma_sum_edge_weights_prefix_le_total(edges@, (k + 1) as int);
+                assert((draw as int) < sum_edge_weights(edges@));
             }
             return target;
         }
         k = k + 1;
+    }
+
+    proof {
+        assert(edges@.subrange(0, num_edges as int) =~= edges@);
+        assert((draw as int) >= sum_edge_weights(edges@));
     }
 
     next

@@ -10,11 +10,13 @@
 //!    overflows even on adversarial `usize::MAX` inputs, and satisfies:
 //!    - `Ok(t) ==> t <= cap && (t as int) == sum_vols(vols@)`
 //!    - `Err(()) <==> sum_vols(vols@) > (cap as int)`
-//! 2. **Path-traversal freedom for `valid_locale_bytes`**: every accepted locale is
-//!    non-empty and contains ZERO `'/'`, `'\\'`, `0` (NUL), or `".."` (in fact zero `'.'`).
-//! 3. **Path-traversal freedom for `valid_overlay_key_bytes`**: every accepted overlay
-//!    key `[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)*` is non-empty and contains
-//!    ZERO `'/'`, `'\\'`, `0` (NUL), or `".."` (consecutive dots are mathematically impossible).
+//! 2. **Exact specification & path-traversal freedom for `valid_locale_bytes`**:
+//!    `ok <==> valid_locale_spec(s@)` (biconditional — neither false positives nor
+//!    false negatives), and `ok ==> is_path_traversal_safe(s@)` (zero `'/'`, `'\\'`,
+//!    `0` (NUL), or `".."`).
+//! 3. **Exact specification & path-traversal freedom for `valid_overlay_key_bytes`**:
+//!    `ok <==> valid_overlay_key_spec(s@)` for `[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)*`,
+//!    and `ok ==> is_path_traversal_safe(s@)` (zero `'/'`, `'\\'`, `0` (NUL), or `".."`).
 
 use vstd::prelude::*;
 
@@ -145,15 +147,35 @@ fn check_ascii_alnum(b: u8) -> (ok: bool)
     check_ascii_alpha(b) || (b'0' <= b && b <= b'9')
 }
 
+/// Exact grammatical specification of `overlay.rs::valid_locale`:
+/// non-empty ASCII sequence over `[A-Za-z0-9_-]`.
+pub open spec fn valid_locale_spec(s: Seq<u8>) -> bool {
+    s.len() > 0
+    && forall|i: int| 0 <= i < s.len() ==>
+        is_ascii_alnum(s[i]) || s[i] == b'-' || s[i] == b'_'
+}
+
+/// Exact grammatical specification of `overlay.rs::valid_overlay_key`:
+/// `[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)*`.
+pub open spec fn valid_overlay_key_spec(s: Seq<u8>) -> bool {
+    s.len() > 0
+    && is_ascii_alpha(s[0])
+    && s[s.len() - 1] != b'.'
+    && (forall|i: int| 0 <= i < s.len() ==>
+        is_ascii_alnum(s[i]) || s[i] == b'_' || s[i] == b'.')
+    && (forall|i: int| 0 <= i && i + 1 < s.len() && #[trigger] s[i] == b'.' ==>
+        is_ascii_alpha(s[i + 1]))
+}
+
 /// Verified locale validator mirroring `overlay.rs::valid_locale`.
 ///
-/// Proves that any accepted byte slice is non-empty and completely free of
-/// `'/'`, `'\\'`, NUL (`0`), and `".."` (path traversal impossible).
+/// Proves exact biconditional equivalence `ok <==> valid_locale_spec(s@)` AND the
+/// path-traversal safety corollary `ok ==> is_path_traversal_safe(s@)` (zero `'/'`,
+/// `'\\'`, NUL `0`, or `".."`).
 pub fn valid_locale_bytes(s: &Vec<u8>) -> (ok: bool)
     ensures
+        ok <==> valid_locale_spec(s@),
         ok ==> is_path_traversal_safe(s@),
-        ok ==> (forall|i: int| 0 <= i < s@.len() ==>
-            is_ascii_alnum(s@[i]) || s@[i] == b'-' || s@[i] == b'_'),
 {
     if s.len() == 0 {
         return false;
@@ -169,6 +191,9 @@ pub fn valid_locale_bytes(s: &Vec<u8>) -> (ok: bool)
     {
         let b = s[i];
         if !(check_ascii_alnum(b) || b == b'-' || b == b'_') {
+            proof {
+                assert(!(is_ascii_alnum(s@[i as int]) || s@[i as int] == b'-' || s@[i as int] == b'_'));
+            }
             return false;
         }
         i = i + 1;
@@ -179,23 +204,13 @@ pub fn valid_locale_bytes(s: &Vec<u8>) -> (ok: bool)
 /// Verified overlay key validator mirroring `overlay.rs::valid_overlay_key`:
 /// `[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)*`.
 ///
-/// Proves that any accepted key:
-/// - is non-empty, starts with `[A-Za-z]`, never ends with `'.'`,
-/// - contains ONLY `[A-Za-z0-9_.]`,
-/// - follows every `'.'` immediately with `[A-Za-z]`,
-/// - and therefore NEVER contains `'/'`, `'\\'`, NUL (`0`), or `".."`!
+/// Proves exact biconditional equivalence `ok <==> valid_overlay_key_spec(s@)` AND
+/// the path-traversal safety corollary `ok ==> is_path_traversal_safe(s@)` (never
+/// contains `'/'`, `'\\'`, NUL `0`, or `".."`).
 pub fn valid_overlay_key_bytes(s: &Vec<u8>) -> (ok: bool)
     ensures
+        ok <==> valid_overlay_key_spec(s@),
         ok ==> is_path_traversal_safe(s@),
-        ok ==> (
-            s@.len() > 0
-            && is_ascii_alpha(s@[0])
-            && s@[s@.len() - 1] != b'.'
-            && (forall|i: int| 0 <= i < s@.len() ==>
-                is_ascii_alnum(s@[i]) || s@[i] == b'_' || s@[i] == b'.')
-            && (forall|i: int| 0 <= i && i + 1 < s@.len() && #[trigger] s@[i] == b'.' ==>
-                is_ascii_alpha(s@[i + 1]))
-        ),
 {
     if s.len() == 0 {
         return false;
@@ -219,12 +234,22 @@ pub fn valid_overlay_key_bytes(s: &Vec<u8>) -> (ok: bool)
         let b = s[i];
         if expect_alpha {
             if !check_ascii_alpha(b) {
+                proof {
+                    if i == 0 {
+                        assert(!is_ascii_alpha(s@[0]));
+                    } else {
+                        assert(s@[i - 1] == b'.' && !is_ascii_alpha(s@[(i - 1) + 1]));
+                    }
+                }
                 return false;
             }
             expect_alpha = false;
         } else if b == b'.' {
             expect_alpha = true;
         } else if !(check_ascii_alnum(b) || b == b'_') {
+            proof {
+                assert(!(is_ascii_alnum(s@[i as int]) || s@[i as int] == b'_' || s@[i as int] == b'.'));
+            }
             return false;
         }
         i = i + 1;
@@ -232,6 +257,9 @@ pub fn valid_overlay_key_bytes(s: &Vec<u8>) -> (ok: bool)
 
     // Trailing dot leaves `expect_alpha == true`, which is rejected (empty segment).
     if expect_alpha {
+        proof {
+            assert(s@[s@.len() - 1] == b'.');
+        }
         return false;
     }
 
