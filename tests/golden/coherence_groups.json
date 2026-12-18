@@ -1,0 +1,616 @@
+{
+  "Office": [
+    {
+      "id": "43c9520e-6c29-44ea-86ff-deb31bce1c89",
+      "city": "Atlanta, GA",
+      "state": "GA",
+      "zip": "30301",
+      "timezone": "America/New_York",
+      "phone": "+1-404-259-2218"
+    },
+    {
+      "id": "401ae21e-0fb0-4fe1-bba5-a5f50af0d16d",
+      "city": "New York, NY",
+      "state": "NY",
+      "zip": "10001",
+      "timezone": "America/New_York",
+      "phone": "+1-212-404-9933"
+    },
+    {
+      "id": "a8417909-5cdb-4821-8491-646f4df2ab89",
+      "city": "Miami, FL",
+      "state": "FL",
+      "zip": "33101",
+      "timezone": "America/New_York",
+      "phone": "+1-305-584-4429"
+    },
+    {
+      "id": "b0124b09-9068-49ac-a52b-569dff998355",
+      "city": "Minneapolis, MN",
+      "state": "MN",
+      "zip": "55401",
+      "timezone": "America/Chicago",
+      "phone": "+1-612-626-1224"
+    },
+    {
+      "id": "18717d90-9f80-4ca1-915b-db979c408653",
+      "city": "Denver, CO",
+      "state": "CO",
+      "zip": "80201",
+      "timezone": "America/Denver",
+      "phone": "+1-303-566-5016"
+    },
+    {
+      "id": "a9d28b72-6931-4fa9-9a26-d41fd7fd8192",
+      "city": "Los Angeles, CA",
+      "state": "CA",
+      "zip": "90001",
+      "timezone": "America/Los_Angeles",
+      "phone": "+1-213-965-2259"
+    },
+    {
+      "id": "5c1d94ac-a69d-4185-992f-fef7952ae610",
+      "city": "San Francisco, CA",
+      "state": "CA",
+      "zip": "94102",
+      "timezone": "America/Los_Angeles",
+      "phone": "+1-415-466-8771"
+    },
+    {
+      "id": "5936497c-7e19-4296-b14e-e069554de286",
+      "city": "Boston, MA",
+      "state": "MA",
+      "zip": "02101",
+      "timezone": "America/New_York",
+      "phone": "+1-617-745-1673"
+    },
+    {
+      "id": "61ada082-390b-4fd1-b015-92aeae509a6e",
+      "city": "Minneapolis, MN",
+      "state": "MN",
+      "zip": "55401",
+      "timezone": "America/Chicago",
+      "phone": "+1-612-683-4291"
+    },
+    {
+      "id": "d1711f84-237d-4861-bb35-838447fe8105",
+      "city": "San Francisco, CA",
+      "state": "CA",
+      "zip": "94102",
+      "timezone": "America/Los_Angeles",
+      "phone": "+1-415-667-6084"
+    },
+    {
+      "id": "f69d52be-85fe-4e2c-8cdd-a624fc3d470b",
+      "city": "San Jose, CA",
+      "state": "CA",
+      "zip": "95101",
+      "timezone": "America/Los_Angeles",
+      "phone": "+1-415-602-5538"
+    },
+    {
+      "id": "1b25013b-e9fe-4f84-bb28-d58876e4fde9",
+      "city": "Los Angeles, CA",
+      "state": "CA",
+      "zip": "90001",
+      "timezone": "America/Los_Angeles",
+      "phone": "+1-213-599-8796"
+    },
+    {
+      "id": "939bfd06-9cb0-4723-8581-e721b23511a6",
+      "city": "Philadelphia, PA",
+      "state": "PA",
+      "zip": "19101",
+      "timezone": "America/New_York",
+      "phone": "+1-215-891-2478"
+    },
+    {
+      "id": "64e6a06c-2150-4bb2-a4cb-3c68a8342d35",
+      "city": "Nashville, TN",
+      "state": "TN",
+      "zip": "37201",
+      "timezone": "America/Chicago",
+      "phone": "+1-615-867-8183"
+    },
+    {
+      "id": "bc2507fe-7762-4405-9cf1-4e3dcd877618",
+      "city": "New Orleans, LA",
+      "state": "LA",
+      "zip": "70112",
+      "timezone": "America/Chicago",
+      "phone": "+1-504-923-2260"
+    },
+    {
+      "id": "3b2779a9-da14-4239-a4ca-2f78b0cf7b37",
+      "city": "Las Vegas, NV",
+      "state": "NV",
+      "zip": "89101",
+      "timezone": "America/Los_Angeles",
+      "phone": "+1-702-541-8208"
+    },
+    {
+      "id": "20ad6707-13a1-4878-8a28-beaa58565aed",
+      "city": "Dallas, TX",
+      "state": "TX",
+      "zip": "75201",
+      "timezone": "America/Chicago",
+      "phone": "+1-214-407-5415"
+    },
+    {
+      "id": "25581213-1747-47e1-9ef4-278402bf37af",
+      "city": "Denver, CO",
+      "state": "CO",
+      "zip": "80201",
+      "timezone": "America/Denver",
+      "phone": "+1-303-274-5715"
+    },
+    {
+      "id": "ac164cc9-bb5c-44fe-94dc-098904978f63",
+      "city": "San Francisco, CA",
+      "state": "CA",
+      "zip": "94102",
+      "timezone": "America/Los_Angeles",
+      "phone": "+1-415-688-2223"
+    },
+    {
+      "id": "333792d9-e61b-48a6-954b-36d89c2717b4",
+      "city": "San Antonio, TX",
+      "state": "TX",
+      "zip": "78201",
+      "timezone": "America/Chicago",
+      "phone": "+1-214-591-2336"
+    }
+  ],
+  "Employee": [
+    {
+      "id": "6dd70614-577b-47fd-bc5a-c33cd21faf17",
+      "first_name": "Jerry",
+      "last_name": "Perez",
+      "email": "jerry.perez@acme.io",
+      "username": "jerry393",
+      "name": "Benjamin Hall",
+      "work_email": "benjamin.hall@acme.io"
+    },
+    {
+      "id": "c459ab3d-37c4-4614-b5a7-5d4a3af2fe44",
+      "first_name": "Andrew",
+      "last_name": "Patel",
+      "email": "andrew.patel@workmail.net",
+      "username": "andrew486",
+      "name": "Thomas Wu",
+      "work_email": "thomas.wu@workmail.net"
+    },
+    {
+      "id": "c3329df7-2b5f-428d-aec1-9bf166fa66ec",
+      "first_name": "Michelle",
+      "last_name": "Thomas",
+      "email": "michelle.thomas@workmail.net",
+      "username": "michelle517",
+      "name": "Donald Torres",
+      "work_email": "donald.torres@acme.io"
+    },
+    {
+      "id": "4b1b430f-5b6e-4679-acf6-f1b563e2558c",
+      "first_name": "Gregory",
+      "last_name": "Walker",
+      "email": "gregory.walker@workmail.net",
+      "username": "gregory233",
+      "name": "Larry Liu",
+      "work_email": "larry.liu@workmail.net"
+    },
+    {
+      "id": "01088b65-4aaa-4daf-8d6c-70d4940239cb",
+      "first_name": "Nicholas",
+      "last_name": "Jones",
+      "email": "nicholas.jones@mail.example.org",
+      "username": "nicholas118",
+      "name": "Amy Young",
+      "work_email": "amy.young@acme.io"
+    },
+    {
+      "id": "9eb708db-4bdd-4f01-9a35-ea7f648e2ed0",
+      "first_name": "Alexander",
+      "last_name": "Hill",
+      "email": "alexander.hill@demo.co",
+      "username": "alexander474",
+      "name": "Andrew Wu",
+      "work_email": "andrew.wu@mail.example.org"
+    },
+    {
+      "id": "0591138a-b88d-4f84-b9b7-181094ab1616",
+      "first_name": "William",
+      "last_name": "Wilson",
+      "email": "william.wilson@acme.io",
+      "username": "william218",
+      "name": "Elizabeth Perez",
+      "work_email": "elizabeth.perez@mail.example.org"
+    },
+    {
+      "id": "559603a8-7d1d-4b67-8825-fa1ea64c36e0",
+      "first_name": "Joshua",
+      "last_name": "Jones",
+      "email": "joshua.jones@demo.co",
+      "username": "joshua783",
+      "name": "Jonathan Thomas",
+      "work_email": "jonathan.thomas@workmail.net"
+    },
+    {
+      "id": "cb9316a5-6bba-4609-bd65-cd58e02f30d9",
+      "first_name": "Scott",
+      "last_name": "Young",
+      "email": "scott.young@mail.example.org",
+      "username": "scott891",
+      "name": "Jessica Gonzalez",
+      "work_email": "jessica.gonzalez@workmail.net"
+    },
+    {
+      "id": "335421c3-ea19-4625-8d44-22d6aa059cbf",
+      "first_name": "Emma",
+      "last_name": "Chen",
+      "email": "emma.chen@mail.example.org",
+      "username": "emma214",
+      "name": "Edward Taylor",
+      "work_email": "edward.taylor@example.com"
+    },
+    {
+      "id": "7ef370f2-d3d6-4f7a-822c-3e262d9272a9",
+      "first_name": "Shirley",
+      "last_name": "King",
+      "email": "shirley.king@acme.io",
+      "username": "shirley462",
+      "name": "Benjamin Carter",
+      "work_email": "benjamin.carter@workmail.net"
+    },
+    {
+      "id": "ab70abfa-0127-43f7-9a1c-9fac16965913",
+      "first_name": "Helen",
+      "last_name": "Martinez",
+      "email": "helen.martinez@mail.example.org",
+      "username": "helen625",
+      "name": "Paul Nelson",
+      "work_email": "paul.nelson@acme.io"
+    },
+    {
+      "id": "ff69c960-ec0d-46e6-b501-2f6d3e2383ba",
+      "first_name": "Paul",
+      "last_name": "Chen",
+      "email": "paul.chen@demo.co",
+      "username": "paul653",
+      "name": "Nicholas Garcia",
+      "work_email": "nicholas.garcia@example.com"
+    },
+    {
+      "id": "5036626b-b9e3-488f-baf3-48a73924ca98",
+      "first_name": "Frank",
+      "last_name": "Wright",
+      "email": "frank.wright@mail.example.org",
+      "username": "frank302",
+      "name": "Betty Young",
+      "work_email": "betty.young@demo.co"
+    },
+    {
+      "id": "56c71eec-18c8-4585-9d69-65430dba8c2d",
+      "first_name": "Kenneth",
+      "last_name": "Adams",
+      "email": "kenneth.adams@acme.io",
+      "username": "kenneth435",
+      "name": "Rachel Adams",
+      "work_email": "rachel.adams@example.com"
+    },
+    {
+      "id": "0483cff3-5289-4cc0-963f-3901498b5a1d",
+      "first_name": "Eric",
+      "last_name": "Williams",
+      "email": "eric.williams@workmail.net",
+      "username": "eric439",
+      "name": "David Davis",
+      "work_email": "david.davis@acme.io"
+    },
+    {
+      "id": "9146d3e5-007c-4930-b967-6251e05c0802",
+      "first_name": "Kimberly",
+      "last_name": "Davis",
+      "email": "kimberly.davis@example.com",
+      "username": "kimberly935",
+      "name": "Debra Hill",
+      "work_email": "debra.hill@example.com"
+    },
+    {
+      "id": "d955faca-738f-4bbf-bab4-c9f31e3d5ec4",
+      "first_name": "Kathleen",
+      "last_name": "Garcia",
+      "email": "kathleen.garcia@mail.example.org",
+      "username": "kathleen98",
+      "name": "Charles Yang",
+      "work_email": "charles.yang@demo.co"
+    },
+    {
+      "id": "c2cfcdce-8a24-456e-b9a8-7285a8974484",
+      "first_name": "Alexander",
+      "last_name": "Davis",
+      "email": "alexander.davis@acme.io",
+      "username": "alexander518",
+      "name": "Amy Anderson",
+      "work_email": "amy.anderson@example.com"
+    },
+    {
+      "id": "bc4c80fb-2d00-4fa6-9478-a88951518801",
+      "first_name": "Kenneth",
+      "last_name": "Anderson",
+      "email": "kenneth.anderson@example.com",
+      "username": "kenneth123",
+      "name": "Angela Singh",
+      "work_email": "angela.singh@acme.io"
+    },
+    {
+      "id": "917f222f-cacc-4ead-9a27-380b771dc29f",
+      "first_name": "Melissa",
+      "last_name": "King",
+      "email": "melissa.king@acme.io",
+      "username": "melissa711",
+      "name": "Dorothy Gonzalez",
+      "work_email": "dorothy.gonzalez@acme.io"
+    },
+    {
+      "id": "486a26f6-fe19-4210-a3fe-dd54218a4165",
+      "first_name": "Maria",
+      "last_name": "Harris",
+      "email": "maria.harris@workmail.net",
+      "username": "maria523",
+      "name": "Justin Lee",
+      "work_email": "justin.lee@example.com"
+    },
+    {
+      "id": "54015ea5-5a3c-417f-8fb7-34cb3f22efa2",
+      "first_name": "Nicholas",
+      "last_name": "Hall",
+      "email": "nicholas.hall@workmail.net",
+      "username": "nicholas774",
+      "name": "Scott Wang",
+      "work_email": "scott.wang@workmail.net"
+    },
+    {
+      "id": "d5f45c5d-f332-4e49-9d91-1ac80d9d9338",
+      "first_name": "Lisa",
+      "last_name": "Jones",
+      "email": "lisa.jones@mail.example.org",
+      "username": "lisa256",
+      "name": "Kevin Wang",
+      "work_email": "kevin.wang@acme.io"
+    },
+    {
+      "id": "ca30a1a1-c88c-464b-8520-513bc00d53e0",
+      "first_name": "Charles",
+      "last_name": "Adams",
+      "email": "charles.adams@acme.io",
+      "username": "charles689",
+      "name": "Anna Gonzalez",
+      "work_email": "anna.gonzalez@mail.example.org"
+    },
+    {
+      "id": "0d552f27-205a-4308-83c4-48f2c36ccb51",
+      "first_name": "Jonathan",
+      "last_name": "White",
+      "email": "jonathan.white@acme.io",
+      "username": "jonathan806",
+      "name": "Helen Lopez",
+      "work_email": "helen.lopez@demo.co"
+    },
+    {
+      "id": "82d481c3-b100-4061-b0f9-c9f256c40535",
+      "first_name": "Jason",
+      "last_name": "Flores",
+      "email": "jason.flores@acme.io",
+      "username": "jason308",
+      "name": "Anthony Hall",
+      "work_email": "anthony.hall@mail.example.org"
+    },
+    {
+      "id": "e5b59ce1-f9fc-4511-a473-ab00146d6f0c",
+      "first_name": "Heather",
+      "last_name": "Nelson",
+      "email": "heather.nelson@acme.io",
+      "username": "heather647",
+      "name": "Michael Mitchell",
+      "work_email": "michael.mitchell@mail.example.org"
+    },
+    {
+      "id": "e5aa2f58-474d-467f-978f-d9ef563f1370",
+      "first_name": "Rebecca",
+      "last_name": "Kim",
+      "email": "rebecca.kim@acme.io",
+      "username": "rebecca444",
+      "name": "Alexander Moore",
+      "work_email": "alexander.moore@acme.io"
+    },
+    {
+      "id": "53fd91fd-39f6-42c6-a208-a579cce8f76b",
+      "first_name": "Rebecca",
+      "last_name": "Johnson",
+      "email": "rebecca.johnson@demo.co",
+      "username": "rebecca803",
+      "name": "Jason Wright",
+      "work_email": "jason.wright@example.com"
+    },
+    {
+      "id": "0bd86d6a-da56-4eb5-8e2b-2175c236fb18",
+      "first_name": "James",
+      "last_name": "Thompson",
+      "email": "james.thompson@example.com",
+      "username": "james346",
+      "name": "Elizabeth Hernandez",
+      "work_email": "elizabeth.hernandez@acme.io"
+    },
+    {
+      "id": "1a2cba84-ae53-45e2-8e0b-edf6283f53ed",
+      "first_name": "Jessica",
+      "last_name": "Torres",
+      "email": "jessica.torres@acme.io",
+      "username": "jessica351",
+      "name": "Eric Li",
+      "work_email": "eric.li@acme.io"
+    },
+    {
+      "id": "aa9c0fbd-e23e-442c-bb53-8068cc90d089",
+      "first_name": "Gary",
+      "last_name": "Jones",
+      "email": "gary.jones@acme.io",
+      "username": "gary139",
+      "name": "Daniel Jackson",
+      "work_email": "daniel.jackson@demo.co"
+    },
+    {
+      "id": "f72a6d1d-80bd-44a6-8411-c9342e402b13",
+      "first_name": "Ryan",
+      "last_name": "Allen",
+      "email": "ryan.allen@mail.example.org",
+      "username": "ryan115",
+      "name": "Carolyn Garcia",
+      "work_email": "carolyn.garcia@example.com"
+    },
+    {
+      "id": "992e33db-288b-4765-a941-fff48eb3e6ac",
+      "first_name": "Susan",
+      "last_name": "Zhang",
+      "email": "susan.zhang@workmail.net",
+      "username": "susan936",
+      "name": "Catherine Harris",
+      "work_email": "catherine.harris@example.com"
+    },
+    {
+      "id": "2b80fbca-42fa-49d1-9ed4-bf85b8c19aa6",
+      "first_name": "Dennis",
+      "last_name": "Thompson",
+      "email": "dennis.thompson@mail.example.org",
+      "username": "dennis169",
+      "name": "Gary Nguyen",
+      "work_email": "gary.nguyen@workmail.net"
+    },
+    {
+      "id": "7a63f6f3-1c6e-4181-8a94-d6c300093b8b",
+      "first_name": "George",
+      "last_name": "Singh",
+      "email": "george.singh@workmail.net",
+      "username": "george251",
+      "name": "Brenda Campbell",
+      "work_email": "brenda.campbell@example.com"
+    },
+    {
+      "id": "1a45e757-684f-4d17-a067-3a70e3959ef6",
+      "first_name": "Betty",
+      "last_name": "Hall",
+      "email": "betty.hall@demo.co",
+      "username": "betty709",
+      "name": "Eric King",
+      "work_email": "eric.king@acme.io"
+    },
+    {
+      "id": "a56f3c56-3e93-453d-9fbd-45ffbfdac35a",
+      "first_name": "Mary",
+      "last_name": "White",
+      "email": "mary.white@example.com",
+      "username": "mary864",
+      "name": "Kevin Wang",
+      "work_email": "kevin.wang@workmail.net"
+    },
+    {
+      "id": "0334ec2e-0271-419c-90f4-2707b760afe9",
+      "first_name": "Angela",
+      "last_name": "Perez",
+      "email": "angela.perez@mail.example.org",
+      "username": "angela174",
+      "name": "Daniel Jones",
+      "work_email": "daniel.jones@workmail.net"
+    },
+    {
+      "id": "47d01c64-a3ff-4afc-aedf-0aa5828302d6",
+      "first_name": "Timothy",
+      "last_name": "Adams",
+      "email": "timothy.adams@acme.io",
+      "username": "timothy356",
+      "name": "Jason Wu",
+      "work_email": "jason.wu@example.com"
+    },
+    {
+      "id": "eaec67b8-6de0-48f5-b216-4a8e8f59b858",
+      "first_name": "George",
+      "last_name": "Adams",
+      "email": "george.adams@example.com",
+      "username": "george549",
+      "name": "Jerry Mitchell",
+      "work_email": "jerry.mitchell@demo.co"
+    },
+    {
+      "id": "0329eaf5-67f8-4486-b68d-6a3ee2a1b11b",
+      "first_name": "Gregory",
+      "last_name": "Martinez",
+      "email": "gregory.martinez@workmail.net",
+      "username": "gregory793",
+      "name": "Nancy Davis",
+      "work_email": "nancy.davis@mail.example.org"
+    },
+    {
+      "id": "86e7388e-8e44-402e-9d3a-221177ae0202",
+      "first_name": "Justin",
+      "last_name": "Thompson",
+      "email": "justin.thompson@example.com",
+      "username": "justin847",
+      "name": "Karen Rodriguez",
+      "work_email": "karen.rodriguez@workmail.net"
+    },
+    {
+      "id": "88e2779b-324c-415f-8822-323ab8a61b53",
+      "first_name": "Cynthia",
+      "last_name": "Martin",
+      "email": "cynthia.martin@mail.example.org",
+      "username": "cynthia486",
+      "name": "Linda Anderson",
+      "work_email": "linda.anderson@workmail.net"
+    },
+    {
+      "id": "ec8aa583-e268-46b1-bd7a-318cc2561c7e",
+      "first_name": "Mary",
+      "last_name": "Hill",
+      "email": "mary.hill@mail.example.org",
+      "username": "mary566",
+      "name": "Steven Young",
+      "work_email": "steven.young@mail.example.org"
+    },
+    {
+      "id": "3c45a226-ad18-4449-92bb-3c11b12812dc",
+      "first_name": "Joseph",
+      "last_name": "Mitchell",
+      "email": "joseph.mitchell@demo.co",
+      "username": "joseph130",
+      "name": "Kimberly Adams",
+      "work_email": "kimberly.adams@example.com"
+    },
+    {
+      "id": "b2e45882-f7db-4589-85c4-731d0816c27a",
+      "first_name": "Helen",
+      "last_name": "Anderson",
+      "email": "helen.anderson@workmail.net",
+      "username": "helen99",
+      "name": "Charles Smith",
+      "work_email": "charles.smith@acme.io"
+    },
+    {
+      "id": "3ba8eadb-b34f-496a-b7ca-0549043b7cc5",
+      "first_name": "Daniel",
+      "last_name": "Taylor",
+      "email": "daniel.taylor@mail.example.org",
+      "username": "daniel347",
+      "name": "Melissa Young",
+      "work_email": "melissa.young@workmail.net"
+    },
+    {
+      "id": "bb18d11b-4525-44d0-90b2-2e7a52ab59e0",
+      "first_name": "Samuel",
+      "last_name": "Liu",
+      "email": "samuel.liu@example.com",
+      "username": "samuel573",
+      "name": "Emma Scott",
+      "work_email": "emma.scott@demo.co"
+    }
+  ]
+}

@@ -192,12 +192,7 @@ impl std::hash::Hash for Value {
             | Value::Uuid(s) => s.hash(state),
             Value::Bytes(b) => b.hash(state),
             Value::List(items) => items.hash(state),
-            Value::Map(pairs) => {
-                for (k, v) in pairs {
-                    k.hash(state);
-                    v.hash(state);
-                }
-            }
+            Value::Map(pairs) => pairs.hash(state),
             Value::Tuple(items) => items.hash(state),
             Value::Ref(entity, pk) => {
                 entity.hash(state);
@@ -263,7 +258,16 @@ mod tests {
         set.insert(Value::Int(42));
         set.insert(Value::Decimal(Decimal::new(1234, 2)));
         set.insert(Value::Decimal(Decimal::new(1234, 2)));
-        assert_eq!(set.len(), 2);
+        set.insert(Value::Map(vec![
+            ("a".into(), Value::Int(1)),
+            ("b".into(), Value::String("x".into())),
+        ]));
+        set.insert(Value::Map(vec![
+            ("a".into(), Value::Int(1)),
+            ("b".into(), Value::String("x".into())),
+        ]));
+        set.insert(Value::Map(vec![]));
+        assert_eq!(set.len(), 4);
     }
 
     #[test]

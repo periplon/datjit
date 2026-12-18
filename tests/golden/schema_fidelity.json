@@ -19,6 +19,26 @@
       "id": "78e58cf0-5a5f-4b87-843c-263d7418d972",
       "custom_userid": "U-1031",
       "displayname": "Kathleen Jackson"
+    },
+    {
+      "id": "9e876169-474e-4007-8dfc-00ba03f6da37",
+      "custom_userid": "U-8874",
+      "displayname": "Charles Flores"
+    },
+    {
+      "id": "2583e0c5-bb5a-4712-8a46-761b76fe3d08",
+      "custom_userid": "U-5503",
+      "displayname": "Rachel King"
+    },
+    {
+      "id": "530209ee-1476-46e6-8269-f7b0a631af18",
+      "custom_userid": "U-5457",
+      "displayname": "Michael Lee"
+    },
+    {
+      "id": "e6def4df-b632-4269-98e2-4c57c0f75863",
+      "custom_userid": "U-9792",
+      "displayname": "Nicholas Carter"
     }
   ],
   "Plant": [
@@ -33,6 +53,10 @@
     {
       "id": "bbd9a0b4-80f8-4fef-adb1-5546ea3400c9",
       "plant_code": "PL-873"
+    },
+    {
+      "id": "1a3ea811-ce10-4910-90e1-a0771cd56458",
+      "plant_code": "PL-571"
     }
   ],
   "Material": [
@@ -55,15 +79,25 @@
       "id": "13ad4b3b-7e47-4f0d-89b3-85cdd3145d6a",
       "shorttext": "MISC",
       "commodity": "General"
+    },
+    {
+      "id": "9d80ef94-f447-41d3-a8fd-21314eb98ecb",
+      "shorttext": "FOOD",
+      "commodity": "Groceries"
+    },
+    {
+      "id": "38f37e20-277a-446f-8e89-1b318b0ebcf4",
+      "shorttext": "MISC",
+      "commodity": "General"
     }
   ],
   "PurchaseOrder": [
     {
       "id": "f321b550-03cd-42d6-b0b0-849643be4497",
-      "supervisorid": "8f064a9e-5cf8-4022-8384-4b574288c070",
-      "supervisorname": "Ashley Rivera",
+      "supervisorid": "49a8f08f-2921-4791-8b30-e47b02b64628",
+      "supervisorname": "Jonathan Li",
       "requester": "U-9851",
-      "plant": "abc5ee7f-8e92-4727-ac9d-955593650729",
+      "plant": "bbd9a0b4-80f8-4fef-adb1-5546ea3400c9",
       "creation": "2024-05-30",
       "delivery": "2024-07-29",
       "netamount": "123499",
@@ -71,10 +105,10 @@
     },
     {
       "id": "2beeb0ae-6630-4778-b5cf-1844cdc641c7",
-      "supervisorid": "8f064a9e-5cf8-4022-8384-4b574288c070",
-      "supervisorname": "Ashley Rivera",
+      "supervisorid": "9e876169-474e-4007-8dfc-00ba03f6da37",
+      "supervisorname": "Charles Flores",
       "requester": "U-1863",
-      "plant": "961d9583-2ced-4011-a466-74081801039c",
+      "plant": "abc5ee7f-8e92-4727-ac9d-955593650729",
       "creation": "2024-04-19",
       "delivery": "2024-05-10",
       "netamount": "648",
@@ -82,10 +116,10 @@
     },
     {
       "id": "18c03999-6871-4b78-84fe-fef72503fc37",
-      "supervisorid": "78e58cf0-5a5f-4b87-843c-263d7418d972",
-      "supervisorname": "Kathleen Jackson",
-      "requester": "U-1031",
-      "plant": "bbd9a0b4-80f8-4fef-adb1-5546ea3400c9",
+      "supervisorid": "5de60f46-a3fb-4080-bab9-339f3f2791bd",
+      "supervisorname": "Stephen Yang",
+      "requester": "U-1863",
+      "plant": "961d9583-2ced-4011-a466-74081801039c",
       "creation": "2024-02-25",
       "delivery": "2024-03-03",
       "netamount": "167",
@@ -93,10 +127,10 @@
     },
     {
       "id": "09c2a626-8a5d-4d62-b05a-89dc7a6a377a",
-      "supervisorid": "78e58cf0-5a5f-4b87-843c-263d7418d972",
-      "supervisorname": "Kathleen Jackson",
-      "requester": "U-1031",
-      "plant": "abc5ee7f-8e92-4727-ac9d-955593650729",
+      "supervisorid": "530209ee-1476-46e6-8269-f7b0a631af18",
+      "supervisorname": "Michael Lee",
+      "requester": "U-5457",
+      "plant": "1a3ea811-ce10-4910-90e1-a0771cd56458",
       "creation": "2024-06-28",
       "delivery": "2024-07-20",
       "netamount": "617",
@@ -104,10 +138,10 @@
     },
     {
       "id": "277728fe-d13b-4603-a148-c01bbdef0c02",
-      "supervisorid": "78e58cf0-5a5f-4b87-843c-263d7418d972",
-      "supervisorname": "Kathleen Jackson",
-      "requester": "U-9851",
-      "plant": "961d9583-2ced-4011-a466-74081801039c",
+      "supervisorid": "530209ee-1476-46e6-8269-f7b0a631af18",
+      "supervisorname": "Michael Lee",
+      "requester": "U-4825",
+      "plant": "bbd9a0b4-80f8-4fef-adb1-5546ea3400c9",
       "creation": "2024-04-02",
       "delivery": "2024-04-19",
       "netamount": "44672",
@@ -115,14 +149,80 @@
     },
     {
       "id": "f54546aa-3884-4ef0-b88e-239e6cbd94ab",
-      "supervisorid": "49a8f08f-2921-4791-8b30-e47b02b64628",
-      "supervisorname": "Jonathan Li",
-      "requester": "U-1863",
-      "plant": "bbd9a0b4-80f8-4fef-adb1-5546ea3400c9",
+      "supervisorid": "e6def4df-b632-4269-98e2-4c57c0f75863",
+      "supervisorname": "Nicholas Carter",
+      "requester": "U-5503",
+      "plant": "abc5ee7f-8e92-4727-ac9d-955593650729",
       "creation": "2024-05-03",
       "delivery": "2024-06-23",
       "netamount": "22935",
       "supervisorauthamt": "128977"
+    },
+    {
+      "id": "7271f84a-87e7-4d38-adc2-1688aa7f9b13",
+      "supervisorid": "530209ee-1476-46e6-8269-f7b0a631af18",
+      "supervisorname": "Michael Lee",
+      "requester": "U-8874",
+      "plant": "961d9583-2ced-4011-a466-74081801039c",
+      "creation": "2024-03-23",
+      "delivery": "2024-04-03",
+      "netamount": "5604",
+      "supervisorauthamt": "67335"
+    },
+    {
+      "id": "557c4f87-f074-4e78-bc0f-08eedfaf83ee",
+      "supervisorid": "9e876169-474e-4007-8dfc-00ba03f6da37",
+      "supervisorname": "Charles Flores",
+      "requester": "U-4825",
+      "plant": "1a3ea811-ce10-4910-90e1-a0771cd56458",
+      "creation": "2024-03-01",
+      "delivery": "2024-03-06",
+      "netamount": "3473",
+      "supervisorauthamt": "227052"
+    },
+    {
+      "id": "65f20a35-05cb-463a-a915-330f0a7125d7",
+      "supervisorid": "2583e0c5-bb5a-4712-8a46-761b76fe3d08",
+      "supervisorname": "Rachel King",
+      "requester": "U-4825",
+      "plant": "bbd9a0b4-80f8-4fef-adb1-5546ea3400c9",
+      "creation": "2024-04-26",
+      "delivery": "2024-05-31",
+      "netamount": "753",
+      "supervisorauthamt": "188058"
+    },
+    {
+      "id": "e6a5edda-116e-43bf-bad4-665915491e3a",
+      "supervisorid": "5de60f46-a3fb-4080-bab9-339f3f2791bd",
+      "supervisorname": "Stephen Yang",
+      "requester": "U-9851",
+      "plant": "abc5ee7f-8e92-4727-ac9d-955593650729",
+      "creation": "2024-05-17",
+      "delivery": "2024-07-07",
+      "netamount": "41536",
+      "supervisorauthamt": "53983"
+    },
+    {
+      "id": "cff468ae-e1a9-4308-b6b5-aa0449f77403",
+      "supervisorid": "49a8f08f-2921-4791-8b30-e47b02b64628",
+      "supervisorname": "Jonathan Li",
+      "requester": "U-9792",
+      "plant": "961d9583-2ced-4011-a466-74081801039c",
+      "creation": "2024-04-09",
+      "delivery": "2024-05-20",
+      "netamount": "1844",
+      "supervisorauthamt": "52453"
+    },
+    {
+      "id": "8d0d5349-42eb-43a4-8da2-f58d2ead7cb2",
+      "supervisorid": "49a8f08f-2921-4791-8b30-e47b02b64628",
+      "supervisorname": "Jonathan Li",
+      "requester": "U-1031",
+      "plant": "1a3ea811-ce10-4910-90e1-a0771cd56458",
+      "creation": "2024-04-14",
+      "delivery": "2024-04-18",
+      "netamount": "4249",
+      "supervisorauthamt": "7577"
     }
   ]
 }

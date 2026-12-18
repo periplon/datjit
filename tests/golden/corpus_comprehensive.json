@@ -1,0 +1,1105 @@
+{
+  "Person": [
+    {
+      "id": "1af9573a-18cc-4871-b395-c883e8c207b8",
+      "first_name": "Maria",
+      "last_name": "Lopez",
+      "full_name": "Elizabeth Perez",
+      "gender": "female",
+      "prefix": "Ms.",
+      "dob": "1962-01-21",
+      "age": 48,
+      "username": "jordan604",
+      "bio": "Product manager bridging design, engineering, and customers.",
+      "avatar": "https://i.pravatar.cc/150?u=3773"
+    },
+    {
+      "id": "28ba37ec-418a-4815-b5f7-244931c1e407",
+      "first_name": "Jack",
+      "last_name": "Sanchez",
+      "full_name": "Jason Sanchez",
+      "gender": "male",
+      "prefix": "Dr.",
+      "dob": "1953-06-21",
+      "age": 19,
+      "username": "dakota827",
+      "bio": "Board member and startup mentor in free time.",
+      "avatar": "https://i.pravatar.cc/150?u=6997"
+    },
+    {
+      "id": "99afac55-99a1-4dbc-b0a8-ac467fac32f0",
+      "first_name": "Jerry",
+      "last_name": "Wilson",
+      "full_name": "Kathleen Baker",
+      "gender": "male",
+      "prefix": "Prof.",
+      "dob": "1995-02-20",
+      "age": 79,
+      "username": "shadow947",
+      "bio": "Longtime knitter, short-form fiction author.",
+      "avatar": "https://i.pravatar.cc/150?u=5084"
+    },
+    {
+      "id": "8b9122f3-dd10-4cc6-a7c5-18dc9bb3fb73",
+      "first_name": "Jennifer",
+      "last_name": "King",
+      "full_name": "Pamela White",
+      "gender": "female",
+      "prefix": "Dr.",
+      "dob": "1955-04-14",
+      "age": 40,
+      "username": "gray433",
+      "bio": "Dedicated educator empowering the next generation.",
+      "avatar": "https://i.pravatar.cc/150?u=4094"
+    },
+    {
+      "id": "06dbd4f8-b6b0-4e49-88ea-25a4c848dce5",
+      "first_name": "Stephen",
+      "last_name": "Hall",
+      "full_name": "Raymond Rodriguez",
+      "gender": "nonbinary",
+      "prefix": "Mrs.",
+      "dob": "1966-11-13",
+      "age": 50,
+      "username": "raven43",
+      "bio": "Photographer with a love for the mountains.",
+      "avatar": "https://i.pravatar.cc/150?u=6959"
+    },
+    {
+      "id": "4dae4114-df9d-49c4-9362-9f649cb42adb",
+      "first_name": "Kathleen",
+      "last_name": "Flores",
+      "full_name": "Patricia Sanchez",
+      "gender": "male",
+      "prefix": "Mrs.",
+      "dob": "1998-10-15",
+      "age": 73,
+      "username": "saturn388",
+      "bio": "Designer crafting delightful digital experiences.",
+      "avatar": "https://i.pravatar.cc/150?u=1301"
+    },
+    {
+      "id": "3d4f8a86-0ec9-48de-ad6b-d6ff775acca0",
+      "first_name": "Pamela",
+      "last_name": "Lewis",
+      "full_name": "Gregory Clark",
+      "gender": "nonbinary",
+      "prefix": "Prof.",
+      "dob": "1971-10-20",
+      "age": 85,
+      "username": "diesel498",
+      "bio": "Avid coffee drinker and open-source contributor.",
+      "avatar": "https://i.pravatar.cc/150?u=6906"
+    },
+    {
+      "id": "98ad4540-5857-401b-a57a-cfe087079fae",
+      "first_name": "Larry",
+      "last_name": "Hall",
+      "full_name": "Stephen Flores",
+      "gender": "female",
+      "prefix": "Mrs.",
+      "dob": "1976-12-27",
+      "age": 51,
+      "username": "shadow869",
+      "bio": "Researcher at the intersection of AI and ethics.",
+      "avatar": "https://i.pravatar.cc/150?u=6028"
+    },
+    {
+      "id": "beaf694c-d896-4cc8-9df3-4b838bef7825",
+      "first_name": "Cynthia",
+      "last_name": "Thompson",
+      "full_name": "Donna Scott",
+      "gender": "female",
+      "prefix": "Ms.",
+      "dob": "1975-10-24",
+      "age": 65,
+      "username": "dash552",
+      "bio": "Researcher at the intersection of AI and ethics.",
+      "avatar": "https://i.pravatar.cc/150?u=6409"
+    },
+    {
+      "id": "df88933d-4741-4c77-b09f-c91796b1d7da",
+      "first_name": "Emma",
+      "last_name": "Martin",
+      "full_name": "Margaret Ramirez",
+      "gender": "female",
+      "prefix": "Mrs.",
+      "dob": "1980-07-10",
+      "age": 53,
+      "username": "alpha34",
+      "bio": "Researcher at the intersection of AI and ethics.",
+      "avatar": "https://i.pravatar.cc/150?u=3462"
+    },
+    {
+      "id": "227d1542-ab83-4832-95ec-599adcaa7cfb",
+      "first_name": "Thomas",
+      "last_name": "Williams",
+      "full_name": "Sharon Jones",
+      "gender": "female",
+      "prefix": "Ms.",
+      "dob": "1954-03-15",
+      "age": 48,
+      "username": "max418",
+      "bio": "Parent of two, dog parent of one.",
+      "avatar": "https://i.pravatar.cc/150?u=3158"
+    },
+    {
+      "id": "74ff29bc-86b6-4e21-a948-6aefdfe721f5",
+      "first_name": "Debra",
+      "last_name": "Nguyen",
+      "full_name": "Laura Wilson",
+      "gender": "male",
+      "prefix": "Prof.",
+      "dob": "1971-05-18",
+      "age": 36,
+      "username": "pepper354",
+      "bio": "Designer crafting delightful digital experiences.",
+      "avatar": "https://i.pravatar.cc/150?u=2294"
+    },
+    {
+      "id": "00d29dc6-674f-4791-816b-34685b8b23e5",
+      "first_name": "Ryan",
+      "last_name": "Zhang",
+      "full_name": "Christopher Kim",
+      "gender": "female",
+      "prefix": "Mrs.",
+      "dob": "1975-08-19",
+      "age": 85,
+      "username": "dune380",
+      "bio": "Curious about everything, expert in some.",
+      "avatar": "https://i.pravatar.cc/150?u=1000"
+    },
+    {
+      "id": "e8058578-b5a3-43a5-829b-22c594824e65",
+      "first_name": "Margaret",
+      "last_name": "Roberts",
+      "full_name": "Brian Wu",
+      "gender": "nonbinary",
+      "prefix": "Mrs.",
+      "dob": "1980-12-24",
+      "age": 67,
+      "username": "jade736",
+      "bio": "Engineer passionate about clean code and strong coffee.",
+      "avatar": "https://i.pravatar.cc/150?u=3622"
+    },
+    {
+      "id": "9cbcc7c0-0767-4b61-aa9e-40f0398031fd",
+      "first_name": "William",
+      "last_name": "Patel",
+      "full_name": "Patricia Flores",
+      "gender": "nonbinary",
+      "prefix": "Prof.",
+      "dob": "1970-01-11",
+      "age": 40,
+      "username": "cairo685",
+      "bio": "Writer by night, developer by day.",
+      "avatar": "https://i.pravatar.cc/150?u=2323"
+    },
+    {
+      "id": "7a3eee8b-08f5-4919-bde4-9277fe65b48a",
+      "first_name": "Jerry",
+      "last_name": "Lewis",
+      "full_name": "Dennis Martinez",
+      "gender": "nonbinary",
+      "prefix": "Prof.",
+      "dob": "1998-04-25",
+      "age": 20,
+      "username": "sage401",
+      "bio": "Chef by weekend, data wrangler by weekday.",
+      "avatar": "https://i.pravatar.cc/150?u=6760"
+    },
+    {
+      "id": "0774034d-7d65-4118-b174-d092fb14001a",
+      "first_name": "Maria",
+      "last_name": "Wang",
+      "full_name": "Laura Rodriguez",
+      "gender": "female",
+      "prefix": "Dr.",
+      "dob": "1953-02-03",
+      "age": 45,
+      "username": "neo686",
+      "bio": "UX designer grounded in user research.",
+      "avatar": "https://i.pravatar.cc/150?u=4053"
+    },
+    {
+      "id": "e25a6957-7f64-4b50-b854-41913a459abb",
+      "first_name": "Sharon",
+      "last_name": "Liu",
+      "full_name": "Nicole Wright",
+      "gender": "nonbinary",
+      "prefix": "Prof.",
+      "dob": "1972-06-15",
+      "age": 39,
+      "username": "comet187",
+      "bio": "Product manager bridging design, engineering, and customers.",
+      "avatar": "https://i.pravatar.cc/150?u=1908"
+    },
+    {
+      "id": "5bee07cb-5941-492b-b163-50f487e20fa3",
+      "first_name": "Brandon",
+      "last_name": "King",
+      "full_name": "Ashley Hernandez",
+      "gender": "female",
+      "prefix": "Mr.",
+      "dob": "1994-04-17",
+      "age": 23,
+      "username": "gray947",
+      "bio": "Writer by night, developer by day.",
+      "avatar": "https://i.pravatar.cc/150?u=685"
+    },
+    {
+      "id": "2932948b-0665-47f6-9fa4-ec5da24cb6da",
+      "first_name": "Linda",
+      "last_name": "Martinez",
+      "full_name": "Matthew Lewis",
+      "gender": "nonbinary",
+      "prefix": "Dr.",
+      "dob": "1952-03-27",
+      "age": 79,
+      "username": "onyx106",
+      "bio": "Writer by night, developer by day.",
+      "avatar": "https://i.pravatar.cc/150?u=1949"
+    }
+  ],
+  "Organization": [
+    {
+      "id": "8e6ea525-14a0-42a4-8dfa-7909d14af473",
+      "name": "Vertex Logic Partners",
+      "industry": "Consulting",
+      "catch_phrase": "Integrate scalable synergies."
+    },
+    {
+      "id": "2a330852-665a-4d9e-98a3-be54e76bda8a",
+      "name": "Quantum Insights Ltd.",
+      "industry": "Finance",
+      "catch_phrase": "Integrate holistic experiences."
+    },
+    {
+      "id": "5c9f34c6-4b94-47b1-a979-c237046a58e8",
+      "name": "Pinnacle Innovations Inc.",
+      "industry": "Entertainment",
+      "catch_phrase": "Simplify seamless strategies."
+    },
+    {
+      "id": "2cca6426-6b35-479a-bea8-5b89865c9561",
+      "name": "Meridian Logic Group",
+      "industry": "Transportation",
+      "catch_phrase": "Transform intuitive experiences."
+    },
+    {
+      "id": "6cd20c10-ee4e-49a7-ae64-c06bb2747dbb",
+      "name": "Vanguard Insights Inc.",
+      "industry": "Technology",
+      "catch_phrase": "Empower agile frameworks."
+    }
+  ],
+  "Address": [
+    {
+      "id": "5fa9198e-a249-4f5b-b9d5-2e739ae098a1",
+      "full_address": "384 Forest Cir, Portland, OR 97201",
+      "street": "6900 Oak Ln",
+      "city": "Boston",
+      "state": "WA",
+      "zip": "97201",
+      "country": "Peru",
+      "lat": -52.964033,
+      "lng": 121.564426,
+      "tz": "America/Los_Angeles"
+    },
+    {
+      "id": "671f74e5-985d-4799-b125-b6f378601cca",
+      "full_address": "2154 Valley Dr, Charlotte, NC 28201",
+      "street": "4276 Walnut Rd",
+      "city": "Philadelphia",
+      "state": "CA",
+      "zip": "70112",
+      "country": "Colombia",
+      "lat": -14.976581,
+      "lng": 154.549755,
+      "tz": "America/Phoenix"
+    },
+    {
+      "id": "f1bec6fb-548e-4448-9136-1053487a2993",
+      "full_address": "4602 Oak Ct, Portland, OR 97201",
+      "street": "5251 Cedar Dr",
+      "city": "Atlanta",
+      "state": "WA",
+      "zip": "37201",
+      "country": "Mexico",
+      "lat": 2.838046,
+      "lng": 36.504128,
+      "tz": "America/Chicago"
+    },
+    {
+      "id": "d025e2ce-04b1-4b7f-9c6d-f9201ef76fee",
+      "full_address": "7703 Elm Way, Miami, FL 33101",
+      "street": "3138 Cedar Ln",
+      "city": "Colorado Springs",
+      "state": "TX",
+      "zip": "21201",
+      "country": "Vietnam",
+      "lat": -17.283125,
+      "lng": 175.963602,
+      "tz": "America/Los_Angeles"
+    },
+    {
+      "id": "f23f9763-34e6-4c49-be49-c59ca513e036",
+      "full_address": "9394 Park Dr, Phoenix, AZ 85001",
+      "street": "8940 Highland Blvd",
+      "city": "Honolulu",
+      "state": "NE",
+      "zip": "85201",
+      "country": "Malaysia",
+      "lat": -28.727635,
+      "lng": -32.459447,
+      "tz": "Pacific/Honolulu"
+    },
+    {
+      "id": "ce3a5c5c-4464-4917-9123-91a1aed762c7",
+      "full_address": "1784 Elm Cir, Tampa, FL 33601",
+      "street": "7249 Walnut Ave",
+      "city": "Milwaukee",
+      "state": "AZ",
+      "zip": "21201",
+      "country": "Indonesia",
+      "lat": -23.75331,
+      "lng": -179.67144,
+      "tz": "America/New_York"
+    },
+    {
+      "id": "413aec0f-f1ac-4c7e-9709-daa19ef835b2",
+      "full_address": "6390 Oak Cir, Minneapolis, MN 55401",
+      "street": "2001 Elm Pl",
+      "city": "New York",
+      "state": "OR",
+      "zip": "90001",
+      "country": "Czech Republic",
+      "lat": -38.005203,
+      "lng": 57.603853,
+      "tz": "America/New_York"
+    },
+    {
+      "id": "7753d356-897b-4613-b63d-cf21c395dea1",
+      "full_address": "1422 Elm Rd, Milwaukee, WI 53201",
+      "street": "338 Washington Dr",
+      "city": "Miami",
+      "state": "CA",
+      "zip": "78201",
+      "country": "Estonia",
+      "lat": -83.229338,
+      "lng": -154.665752,
+      "tz": "America/New_York"
+    },
+    {
+      "id": "7ae48085-3b3c-46cc-b56f-4e4d92d17d90",
+      "full_address": "1528 Washington Dr, Minneapolis, MN 55401",
+      "street": "5456 Oak Pl",
+      "city": "New Orleans",
+      "state": "AZ",
+      "zip": "55401",
+      "country": "Denmark",
+      "lat": -50.034673,
+      "lng": -5.083362,
+      "tz": "America/New_York"
+    },
+    {
+      "id": "256114bd-fef2-4700-b96b-a3cb118772bb",
+      "full_address": "1968 Park Way, Fort Worth, TX 76101",
+      "street": "5637 Hill Pl",
+      "city": "Boston",
+      "state": "FL",
+      "zip": "78201",
+      "country": "New Zealand",
+      "lat": 74.71028,
+      "lng": 50.754805,
+      "tz": "America/Phoenix"
+    },
+    {
+      "id": "52e32e5c-c9f7-44a7-9a8e-8a7506786d5f",
+      "full_address": "3532 Park Blvd, Omaha, NE 68101",
+      "street": "1394 Spring Ave",
+      "city": "Boston",
+      "state": "IN",
+      "zip": "97201",
+      "country": "Argentina",
+      "lat": 16.433413,
+      "lng": 92.527897,
+      "tz": "America/Chicago"
+    },
+    {
+      "id": "36c0148d-d66e-4459-a94c-6e3e7aa98d28",
+      "full_address": "3733 Oak Way, Atlanta, GA 30301",
+      "street": "9966 Forest St",
+      "city": "Portland",
+      "state": "CO",
+      "zip": "53201",
+      "country": "Denmark",
+      "lat": -47.886271,
+      "lng": 114.520243,
+      "tz": "America/Chicago"
+    },
+    {
+      "id": "a8b9d871-ac45-4c4a-b025-9c6a21355575",
+      "full_address": "893 Main Way, Minneapolis, MN 55401",
+      "street": "9155 Cedar Rd",
+      "city": "Memphis",
+      "state": "MO",
+      "zip": "21201",
+      "country": "Finland",
+      "lat": 56.898384,
+      "lng": -15.054885,
+      "tz": "America/Los_Angeles"
+    },
+    {
+      "id": "2055b74c-c898-4e9b-9425-6487cf957ba3",
+      "full_address": "2610 Pine Dr, Miami, FL 33101",
+      "street": "5291 Valley Ave",
+      "city": "Fresno",
+      "state": "WI",
+      "zip": "32099",
+      "country": "Poland",
+      "lat": 57.106513,
+      "lng": 26.788165,
+      "tz": "America/Los_Angeles"
+    },
+    {
+      "id": "344f5c15-834c-426c-b6ec-cda31cab8d98",
+      "full_address": "4538 Elm Blvd, Milwaukee, WI 53201",
+      "street": "3201 Garden Ct",
+      "city": "San Francisco",
+      "state": "PA",
+      "zip": "89101",
+      "country": "Denmark",
+      "lat": -1.900328,
+      "lng": 47.700643,
+      "tz": "America/Chicago"
+    },
+    {
+      "id": "1f7c07b5-dfaa-44d2-a248-a38d1158faa0",
+      "full_address": "818 Walnut Rd, Los Angeles, CA 90001",
+      "street": "1506 Garden Cir",
+      "city": "Richmond",
+      "state": "CO",
+      "zip": "02101",
+      "country": "India",
+      "lat": 81.889989,
+      "lng": 76.850557,
+      "tz": "America/Chicago"
+    },
+    {
+      "id": "9d0e792b-cc75-42d2-8008-cd27ee52c46d",
+      "full_address": "9210 Highland Blvd, Salt Lake City, UT 84101",
+      "street": "7278 Cedar Cir",
+      "city": "Richmond",
+      "state": "MO",
+      "zip": "80901",
+      "country": "Portugal",
+      "lat": -31.15786,
+      "lng": -156.995397,
+      "tz": "America/New_York"
+    },
+    {
+      "id": "10c1348d-c5a8-431a-b81d-f3735bcfb39a",
+      "full_address": "104 Sunset Cir, Indianapolis, IN 46201",
+      "street": "5384 Meadow Ln",
+      "city": "Nashville",
+      "state": "AZ",
+      "zip": "40201",
+      "country": "Saudi Arabia",
+      "lat": 80.169131,
+      "lng": -60.501255,
+      "tz": "America/New_York"
+    },
+    {
+      "id": "bf137f3d-1e3e-44dd-813d-e14e315a3e87",
+      "full_address": "4057 Cedar Way, Fresno, CA 93701",
+      "street": "9753 Elm St",
+      "city": "Dallas",
+      "state": "PA",
+      "zip": "32801",
+      "country": "Turkey",
+      "lat": -21.257652,
+      "lng": -73.203597,
+      "tz": "America/New_York"
+    },
+    {
+      "id": "d894e5ed-5673-43a8-a7f7-9b63074b44c0",
+      "full_address": "7846 Sunset St, Las Vegas, NV 89101",
+      "street": "3676 Park Way",
+      "city": "Detroit",
+      "state": "LA",
+      "zip": "33101",
+      "country": "Venezuela",
+      "lat": -65.968949,
+      "lng": -10.21702,
+      "tz": "America/Chicago"
+    }
+  ],
+  "Contact": [
+    {
+      "id": "ef9e3618-98ac-4fc5-9642-57385731a0eb",
+      "email": "frank.jones@gmail.com",
+      "phone": "+1-512-709-5137",
+      "mobile": "(213) 533-2446",
+      "website": "https://president.example.com/line-air-head",
+      "avatar_url": "https://i.pravatar.cc/150?u=7881",
+      "image_url": "https://picsum.photos/seed/6418/800/600"
+    },
+    {
+      "id": "3ad70ef8-b0de-460b-9d19-de6ecd27b08e",
+      "email": "michael.young@example.com",
+      "phone": "+1-832-833-3975",
+      "mobile": "(904) 427-4293",
+      "website": "https://back.example.com/information-water-law-time",
+      "avatar_url": "https://i.pravatar.cc/150?u=8883",
+      "image_url": "https://picsum.photos/seed/2734/800/600"
+    },
+    {
+      "id": "bd70207a-6d54-444f-842f-11e6232827f5",
+      "email": "joshua.li@example.com",
+      "phone": "+1-404-257-1014",
+      "mobile": "(323) 402-6367",
+      "website": "https://change.example.com/health-music-research-study",
+      "avatar_url": "https://i.pravatar.cc/150?u=5377",
+      "image_url": "https://picsum.photos/seed/8024/800/600"
+    },
+    {
+      "id": "ddace8d9-3088-4fc1-aff4-de08db660431",
+      "email": "deborah.liu@icloud.com",
+      "phone": "+1-858-879-9279",
+      "mobile": "(202) 448-2730",
+      "website": "https://child.example.com/music-system-view",
+      "avatar_url": "https://i.pravatar.cc/150?u=3991",
+      "image_url": "https://picsum.photos/seed/6905/800/600"
+    },
+    {
+      "id": "f7a061c0-f26a-4a86-85ac-9319760a2f34",
+      "email": "emily.martin@example.org",
+      "phone": "+1-818-996-4741",
+      "mobile": "(602) 445-2441",
+      "website": "https://friend.example.com/child-money-energy",
+      "avatar_url": "https://i.pravatar.cc/150?u=9027",
+      "image_url": "https://picsum.photos/seed/8158/800/600"
+    },
+    {
+      "id": "c004b5c9-42af-4fb3-8e1c-74e19e8f86fb",
+      "email": "nicole.zhang@example.com",
+      "phone": "+1-408-418-6837",
+      "mobile": "(404) 475-1420",
+      "website": "https://face.example.com/house-service",
+      "avatar_url": "https://i.pravatar.cc/150?u=7011",
+      "image_url": "https://picsum.photos/seed/2626/800/600"
+    },
+    {
+      "id": "097000cf-b018-4f65-80ff-586edcdf1558",
+      "email": "laura.sanchez@outlook.com",
+      "phone": "+1-469-722-5461",
+      "mobile": "(858) 322-8326",
+      "website": "https://girl.example.com/week-side-part",
+      "avatar_url": "https://i.pravatar.cc/150?u=5241",
+      "image_url": "https://picsum.photos/seed/4533/800/600"
+    },
+    {
+      "id": "fc747165-39f0-42e1-9adb-89f2c9874da1",
+      "email": "linda.johnson@icloud.com",
+      "phone": "+1-602-456-8110",
+      "mobile": "(312) 678-1279",
+      "website": "https://moment.example.com/guy-father",
+      "avatar_url": "https://i.pravatar.cc/150?u=4972",
+      "image_url": "https://picsum.photos/seed/7835/800/600"
+    },
+    {
+      "id": "2fa45ae9-b0eb-4baf-aecc-4405b8df2788",
+      "email": "angela.lopez@fastmail.com",
+      "phone": "+1-206-298-7339",
+      "mobile": "(415) 367-9338",
+      "website": "https://body.example.com/program-house-head",
+      "avatar_url": "https://i.pravatar.cc/150?u=8309",
+      "image_url": "https://picsum.photos/seed/1300/800/600"
+    },
+    {
+      "id": "bf69fbfb-5a30-4a8e-8f0b-4a710ace9cb4",
+      "email": "nancy.hernandez@gmail.com",
+      "phone": "+1-415-506-2376",
+      "mobile": "(617) 226-4320",
+      "website": "https://parent.example.com/money-service-morning-part",
+      "avatar_url": "https://i.pravatar.cc/150?u=6067",
+      "image_url": "https://picsum.photos/seed/8415/800/600"
+    }
+  ],
+  "Employment": [
+    {
+      "id": "0b32eea7-60fa-4b03-bbcd-70cda711cb87",
+      "org": "5c9f34c6-4b94-47b1-a979-c237046a58e8",
+      "title": "Security Engineer",
+      "department": "Operations"
+    },
+    {
+      "id": "ac808b0a-34e9-43d6-a965-e1987d9982a9",
+      "org": "6cd20c10-ee4e-49a7-ae64-c06bb2747dbb",
+      "title": "Security Engineer",
+      "department": "Engineering"
+    },
+    {
+      "id": "c14bf5c5-019a-4b2a-b5b2-3eda5ff6e063",
+      "org": "5c9f34c6-4b94-47b1-a979-c237046a58e8",
+      "title": "Frontend Developer",
+      "department": "Sales"
+    },
+    {
+      "id": "027dadf3-aed4-4fc6-b946-c6fa75a539df",
+      "org": "5c9f34c6-4b94-47b1-a979-c237046a58e8",
+      "title": "Data Scientist",
+      "department": "Design"
+    },
+    {
+      "id": "33122690-8e36-4497-88b0-32d66fcd4faf",
+      "org": "2a330852-665a-4d9e-98a3-be54e76bda8a",
+      "title": "Customer Success Manager",
+      "department": "Engineering"
+    },
+    {
+      "id": "d0cfa8c9-529b-438d-a163-47fe876c4ec9",
+      "org": "2a330852-665a-4d9e-98a3-be54e76bda8a",
+      "title": "Database Administrator",
+      "department": "Engineering"
+    },
+    {
+      "id": "d2ba8262-030f-4fef-80e8-ff3673e1c3ee",
+      "org": "2a330852-665a-4d9e-98a3-be54e76bda8a",
+      "title": "Cloud Architect",
+      "department": "Sales"
+    },
+    {
+      "id": "9f628869-d73c-4311-9572-7db9d0c44229",
+      "org": "8e6ea525-14a0-42a4-8dfa-7909d14af473",
+      "title": "QA Engineer",
+      "department": "Product"
+    },
+    {
+      "id": "9b40c489-3818-405e-b53f-34555444be59",
+      "org": "5c9f34c6-4b94-47b1-a979-c237046a58e8",
+      "title": "Project Manager",
+      "department": "Marketing"
+    },
+    {
+      "id": "8fdee74c-a5c7-4217-894b-32fb4fcc55d9",
+      "org": "2cca6426-6b35-479a-bea8-5b89865c9561",
+      "title": "Technical Writer",
+      "department": "Sales"
+    }
+  ],
+  "Financial": [
+    {
+      "id": "06852062-f9b9-404d-b872-3c9b7e92d3f0",
+      "price_usd": 5000.0,
+      "price_eur": 5000.0,
+      "card": "4336-6448-8128-3743",
+      "card_type": "visa",
+      "bank_iban": "GB31RYEG97215914276680",
+      "bank_swift": "XXHFZX11"
+    },
+    {
+      "id": "e7c7009d-12de-4ae8-bd6d-8b823252ca24",
+      "price_usd": 5000.0,
+      "price_eur": 5000.0,
+      "card": "3880-6597-8125-8233",
+      "card_type": "visa",
+      "bank_iban": "GB78BIJW21785988165838",
+      "bank_swift": "WZLGJZ96"
+    },
+    {
+      "id": "eff1cbdd-d947-4bcf-bce1-93539932a133",
+      "price_usd": 4911.55,
+      "price_eur": 4154.53,
+      "card": "6624-5371-5826-8296",
+      "card_type": "amex",
+      "bank_iban": "GB68TKBU02737366385558",
+      "bank_swift": "AVPUJB55"
+    },
+    {
+      "id": "a00059e8-4492-4395-87fc-cf99fed48b84",
+      "price_usd": 5000.0,
+      "price_eur": 5000.0,
+      "card": "4494-8563-8997-1086",
+      "card_type": "discover",
+      "bank_iban": "GB32DNNW64242941176394",
+      "bank_swift": "EDPSJS58"
+    },
+    {
+      "id": "1b226cb4-2b52-4834-ada7-c1679b0f553e",
+      "price_usd": 5000.0,
+      "price_eur": 1781.49,
+      "card": "5649-5529-9122-7758",
+      "card_type": "mastercard",
+      "bank_iban": "GB76LWGU57078454830399",
+      "bank_swift": "EPINLS55"
+    },
+    {
+      "id": "5b2b6e70-e3e1-450d-b3e9-93b3a2320af3",
+      "price_usd": 5000.0,
+      "price_eur": 1671.35,
+      "card": "3071-7465-1202-1094",
+      "card_type": "mastercard",
+      "bank_iban": "GB83KSWC77658096939244",
+      "bank_swift": "KZRGFE85"
+    },
+    {
+      "id": "0dc823c8-4577-4716-88bd-7d82b3cf40dc",
+      "price_usd": 5000.0,
+      "price_eur": 5000.0,
+      "card": "4943-9154-2918-2604",
+      "card_type": "visa",
+      "bank_iban": "GB91ZJPY24258628345897",
+      "bank_swift": "GZWRCF02"
+    },
+    {
+      "id": "80f277fa-e8f0-4183-8f9b-46756d0a99e1",
+      "price_usd": 5000.0,
+      "price_eur": 5000.0,
+      "card": "5488-3146-5615-5749",
+      "card_type": "amex",
+      "bank_iban": "GB47EENP91894317739347",
+      "bank_swift": "LDAYWY65"
+    },
+    {
+      "id": "22cb55df-e0f5-4032-bf84-8203fb5fa5c2",
+      "price_usd": 1304.27,
+      "price_eur": 2066.02,
+      "card": "6781-3311-3069-8054",
+      "card_type": "mastercard",
+      "bank_iban": "GB34FDZV89486733839600",
+      "bank_swift": "PIMOVF81"
+    },
+    {
+      "id": "f0e3ed70-099b-44f3-a4c4-6ff665bc960e",
+      "price_usd": 2368.22,
+      "price_eur": 5000.0,
+      "card": "4780-3499-2113-3459",
+      "card_type": "amex",
+      "bank_iban": "GB28XVOW92719567097366",
+      "bank_swift": "GPIPNR35"
+    }
+  ],
+  "Product": [
+    {
+      "id": "44d5f1f1-ce74-4a7c-bd67-4b9173ab162d",
+      "name": "Classic Glass Lamp",
+      "description": "Offers a comfortable grip and satisfying tactile feedback with every use.",
+      "sku_code": "SKU-MF-2866"
+    },
+    {
+      "id": "54534201-6910-4470-9480-60211f634abe",
+      "name": "Industrial Ceramic Cushion",
+      "description": "Finished with attention to detail for a refined, upscale look.",
+      "sku_code": "SKU-PL-9176"
+    },
+    {
+      "id": "50798f71-5360-4809-a766-eaf494fdbf3b",
+      "name": "Modern Ceramic Desk",
+      "description": "Wireless convenience combined with long-lasting battery life.",
+      "sku_code": "SKU-YW-6474"
+    },
+    {
+      "id": "7a8ecf01-6756-44ec-8232-615a41f260f7",
+      "name": "Compact Leather Case",
+      "description": "Thoughtfully engineered with an eye toward sustainability and durability.",
+      "sku_code": "SKU-LX-1329"
+    },
+    {
+      "id": "cfb6025b-3fbb-41ae-b41b-e84cf34057d1",
+      "name": "Lightweight Cotton Bottle",
+      "description": "Sleek and durable, this accessory is ready for any adventure.",
+      "sku_code": "SKU-UX-2637"
+    },
+    {
+      "id": "4b0e5d50-4f7b-403f-bebb-944fdb6c83ec",
+      "name": "Industrial Silicone Case",
+      "description": "A reliable companion that balances durability with elegance.",
+      "sku_code": "SKU-PW-9825"
+    },
+    {
+      "id": "59a6b644-55ae-4247-b8f7-c81fffbfd8ee",
+      "name": "Portable Rubber Chair",
+      "description": "A timeless accessory that pairs effortlessly with any wardrobe.",
+      "sku_code": "SKU-HU-1774"
+    },
+    {
+      "id": "d6cbad89-b796-4598-b77a-d3cbd000b4c0",
+      "name": "Vintage Oak Speaker",
+      "description": "A timeless accessory that pairs effortlessly with any wardrobe.",
+      "sku_code": "SKU-AM-1184"
+    },
+    {
+      "id": "688288b3-052b-4d38-9883-bf0233113fad",
+      "name": "Heavy-Duty Aluminum Speaker",
+      "description": "Ergonomically designed for all-day comfort and ease of use.",
+      "sku_code": "SKU-RN-4821"
+    },
+    {
+      "id": "a5111326-6ab0-423b-9f3b-1fed7f1f2529",
+      "name": "Professional Marble Desk",
+      "description": "A lightweight, compact choice perfect for travel and daily commutes.",
+      "sku_code": "SKU-LG-1412"
+    },
+    {
+      "id": "ed06c765-99f1-4d37-8ed4-610e6030c7b0",
+      "name": "Compact Copper Wallet",
+      "description": "Wireless convenience combined with long-lasting battery life.",
+      "sku_code": "SKU-BU-9407"
+    },
+    {
+      "id": "3d3bd758-d8ac-45ff-8f63-c9374d401dec",
+      "name": "Industrial Leather Mug",
+      "description": "Built with precision craftsmanship for enduring performance.",
+      "sku_code": "SKU-JM-2547"
+    },
+    {
+      "id": "e8502213-cd95-4213-a290-265b58c67bd9",
+      "name": "Sleek Cotton Organizer",
+      "description": "Built from high-quality materials for lasting durability and style.",
+      "sku_code": "SKU-JD-2225"
+    },
+    {
+      "id": "aed6a49c-074f-4b96-a197-45009f87514c",
+      "name": "Premium Ceramic Headphones",
+      "description": "Engineered for performance, styled for every occasion.",
+      "sku_code": "SKU-AN-3171"
+    },
+    {
+      "id": "299c3538-20be-4e42-8482-231612aa911a",
+      "name": "Lightweight Leather Charger",
+      "description": "A classic design meets modern functionality in this handcrafted piece.",
+      "sku_code": "SKU-VQ-9013"
+    },
+    {
+      "id": "f72b658e-6002-49db-9141-3117fe827dd4",
+      "name": "Wireless Ceramic Monitor",
+      "description": "Premium craftsmanship and sustainable materials define this standout piece.",
+      "sku_code": "SKU-HL-4040"
+    },
+    {
+      "id": "d767f640-8251-4139-bb01-9d93b357a894",
+      "name": "Heavy-Duty Ceramic Organizer",
+      "description": "Made from high-quality stainless steel for exceptional durability.",
+      "sku_code": "SKU-SF-5644"
+    },
+    {
+      "id": "c9441fb9-f1c3-4b6c-b6d0-a14ea39a34f2",
+      "name": "Portable Copper Blanket",
+      "description": "Wireless convenience combined with long-lasting battery life.",
+      "sku_code": "SKU-QT-9424"
+    },
+    {
+      "id": "b3877e59-7787-4685-b0ce-45cfbe45bd5a",
+      "name": "Rustic Carbon Fiber Backpack",
+      "description": "Crafted from responsibly sourced materials for a sustainable choice.",
+      "sku_code": "SKU-IE-1328"
+    },
+    {
+      "id": "85224beb-711f-45c2-b4b9-792e9f141bfd",
+      "name": "Premium Silicone Charger",
+      "description": "A reliable companion that balances durability with elegance.",
+      "sku_code": "SKU-NH-2148"
+    }
+  ],
+  "Content": [
+    {
+      "id": "b3242baa-3e89-4fae-8a98-9d16cef07eac",
+      "word": "research",
+      "sentence": "Careful planning saved the project from an expensive detour.",
+      "paragraph": "Trust compounds like interest. Every interaction either deposits or withdraws, and the balance determines how far your ideas can travel. Consistency in small things is what makes the big things possible.",
+      "slug_text": "parent-friend-hand"
+    },
+    {
+      "id": "6b044dac-9d4a-48d6-9a42-124889bcf649",
+      "word": "parent",
+      "sentence": "Great systems emerge from countless small, careful choices.",
+      "paragraph": "In the long run, boring technology is a superpower. Established tools come with documentation, community, and hard-won stability. Novelty has its place, but reliability is what earns trust across years of operation.",
+      "slug_text": "number-information-party"
+    },
+    {
+      "id": "19e7da95-53db-442a-9c4f-5b89fb7a65d7",
+      "word": "reason",
+      "sentence": "The team celebrated a long-awaited milestone with quiet pride.",
+      "paragraph": "Habits quietly shape careers. The engineer who reads one paper a week, the designer who sketches daily, the manager who invests in one-on-ones: all of them accumulate advantages that become undeniable over time.",
+      "slug_text": "door-day-idea-money"
+    },
+    {
+      "id": "526d021d-ce23-4685-bde9-b20351ba534d",
+      "word": "party",
+      "sentence": "Time spent on clarity is always repaid later.",
+      "paragraph": "Every line of production code is a promise to maintain it. Think carefully before adding, and more carefully before removing. Respect the work that came before, even as you improve upon it.",
+      "slug_text": "business-place-lot-body"
+    },
+    {
+      "id": "fd4e36e7-606a-4c08-8b4c-8ae976575e3d",
+      "word": "people",
+      "sentence": "Data drives decisions in every part of the business.",
+      "paragraph": "The best systems are designed to be understood. Every file, every function, every name is an opportunity to make a future reader's life a little easier. Favor clarity over cleverness and your future self will thank you.",
+      "slug_text": "point-people-lot"
+    }
+  ],
+  "Technical": [
+    {
+      "id": "94a364f3-1973-4976-961b-e4aeb7b84b24",
+      "ipv4_addr": "107.115.30.225",
+      "ipv6_addr": "803a:2cef:e697:64b1:2656:f2c5:3355:f0ab",
+      "mac_addr": "79:71:E1:6F:19:CE",
+      "file_name": "hour_people.mp3",
+      "file_ext": ".xlsx",
+      "mime": "application/zip",
+      "hex_color": "#4B0082",
+      "rgb_color": "rgb(29, 95, 214)",
+      "color_name": "ivory",
+      "md5": "b2d65ade111aa56239af856a470065c1",
+      "sha256": "cf96cf604f2ad9ca0d4c3f2ecdfc3703137651a8789b4ef897f7932a30ad824b",
+      "short_code": "YTQ863",
+      "item_slug": "problem-time-teacher"
+    },
+    {
+      "id": "2cb53a1c-8c18-4de4-b773-2f015331d5c0",
+      "ipv4_addr": "169.247.22.244",
+      "ipv6_addr": "c387:d844:397c:21ff:50de:9f98:9866:fdbe",
+      "mac_addr": "7D:34:6B:B2:FA:BA",
+      "file_name": "woman_mother.zip",
+      "file_ext": ".pdf",
+      "mime": "video/mp4",
+      "hex_color": "#008000",
+      "rgb_color": "rgb(91, 102, 100)",
+      "color_name": "violet",
+      "md5": "f52ef30102a0dbcaa7f7d65d5aad8d26",
+      "sha256": "276cf563cc4e652062e601a78b4882637126873245ffad142b4301c5ebd84210",
+      "short_code": "RHB659",
+      "item_slug": "war-house"
+    },
+    {
+      "id": "d13c2d9d-eae9-45e0-a6be-466a3b387de3",
+      "ipv4_addr": "89.218.206.15",
+      "ipv6_addr": "8e80:6641:a0b8:5abc:6695:6a47:696b:dadc",
+      "mac_addr": "F6:37:25:38:77:D4",
+      "file_name": "idea_end.json",
+      "file_ext": ".xlsx",
+      "mime": "image/jpeg",
+      "hex_color": "#FFA500",
+      "rgb_color": "rgb(181, 6, 237)",
+      "color_name": "lime",
+      "md5": "48e60ec5b6c80b13cd7ea52684b743e1",
+      "sha256": "0cfd5900ca2c6c0bc5948a54a5bfff5334348d6ab6754c5d47786fafc8675c74",
+      "short_code": "KVR318",
+      "item_slug": "air-body-father"
+    },
+    {
+      "id": "8fb7f338-b667-4927-bbeb-7b3d3d3ba6ad",
+      "ipv4_addr": "218.210.142.79",
+      "ipv6_addr": "2486:25c4:d696:57f5:b354:61ac:1a91:f7b1",
+      "mac_addr": "F9:62:42:67:90:1A",
+      "file_name": "research_year.txt",
+      "file_ext": ".html",
+      "mime": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "hex_color": "#40E0D0",
+      "rgb_color": "rgb(10, 122, 118)",
+      "color_name": "blue",
+      "md5": "5fcf68d58944a2c1d830122b9faae563",
+      "sha256": "2eca158e0a2372b14cb5010305e1214aa0ee454ea40b4dc5bea4a987ba7e39d6",
+      "short_code": "ZQI691",
+      "item_slug": "right-nature"
+    },
+    {
+      "id": "d4ba99d1-5af6-4675-adc2-32c631528a6c",
+      "ipv4_addr": "218.164.29.174",
+      "ipv6_addr": "d0e4:70e2:b06d:58e9:814f:dcf1:b829:7607",
+      "mac_addr": "CE:29:43:47:8B:BF",
+      "file_name": "area_case.mp4",
+      "file_ext": ".doc",
+      "mime": "application/zip",
+      "hex_color": "#DC143C",
+      "rgb_color": "rgb(63, 45, 56)",
+      "color_name": "slate",
+      "md5": "1d70509e52d96d063a88cbff17953712",
+      "sha256": "251e1ac08e8f571ece4fedc190ba3c0c9fee942c76c3748f9e38de960168ddf4",
+      "short_code": "WZR369",
+      "item_slug": "view-fact-water-area"
+    },
+    {
+      "id": "84117cde-917a-4fe5-a5cc-6285ac199fb6",
+      "ipv4_addr": "127.38.2.109",
+      "ipv6_addr": "b757:e788:624c:728f:9aac:61eb:d001:860c",
+      "mac_addr": "4D:FD:9E:15:61:A3",
+      "file_name": "back_night.csv",
+      "file_ext": ".csv",
+      "mime": "application/msword",
+      "hex_color": "#008080",
+      "rgb_color": "rgb(190, 132, 131)",
+      "color_name": "violet",
+      "md5": "d11c63473d3f15d8b571d83000b4b13f",
+      "sha256": "e89d0f524881f9ee5c2b12fc5effd1a5b6e7d04c2ab3efe830a56be1b19a3f05",
+      "short_code": "HJB303",
+      "item_slug": "program-business-system"
+    },
+    {
+      "id": "b4cfe27a-69da-4c44-80ac-267a411f95d3",
+      "ipv4_addr": "202.69.60.182",
+      "ipv6_addr": "5055:cac5:c842:ef06:4d74:96cf:329d:0ef9",
+      "mac_addr": "19:F8:20:BE:42:C2",
+      "file_name": "morning_home.pdf",
+      "file_ext": ".html",
+      "mime": "application/vnd.ms-excel",
+      "hex_color": "#FFFF00",
+      "rgb_color": "rgb(131, 78, 7)",
+      "color_name": "coral",
+      "md5": "be3085cb24a3e885bd08dfd78c6823cf",
+      "sha256": "272cc80b0b15ee02ed02b6dda60dea9d6b9a9c4c01806fd29d8d284a2cbe0d09",
+      "short_code": "WCL707",
+      "item_slug": "street-month-market"
+    },
+    {
+      "id": "eb48b5cc-6644-4e7c-b382-e5a20fc221c3",
+      "ipv4_addr": "108.180.144.53",
+      "ipv6_addr": "f6ea:a031:59ac:3ecf:7ab2:f10f:a2bb:8d22",
+      "mac_addr": "C6:73:EC:4D:3E:75",
+      "file_name": "story_result.doc",
+      "file_ext": ".docx",
+      "mime": "image/jpeg",
+      "hex_color": "#800080",
+      "rgb_color": "rgb(169, 174, 231)",
+      "color_name": "white",
+      "md5": "df1752d923dc953de8ba3ec8bbe90c3e",
+      "sha256": "09799b56a596572d830ee996dea50adbcf5049dcf2dfd5a40b6b500399b95397",
+      "short_code": "ISK726",
+      "item_slug": "business-story"
+    },
+    {
+      "id": "1b24c496-279e-4031-b247-6102e30ad3a4",
+      "ipv4_addr": "82.240.117.148",
+      "ipv6_addr": "aea2:5d60:23bd:d30f:f139:0629:9d23:3902",
+      "mac_addr": "CF:E9:59:B0:6D:D7",
+      "file_name": "person_place.xls",
+      "file_ext": ".doc",
+      "mime": "image/svg+xml",
+      "hex_color": "#708090",
+      "rgb_color": "rgb(196, 123, 229)",
+      "color_name": "crimson",
+      "md5": "1b676b9eadffd896ee3ee97a0b3bb1ea",
+      "sha256": "e4179ebfc15dd7b5161c913a182de8455c427d28a20605bad1c0c3ea9850bf9f",
+      "short_code": "BHF270",
+      "item_slug": "morning-street"
+    },
+    {
+      "id": "a767e30d-3c35-4449-a6b3-9cd159189176",
+      "ipv4_addr": "155.160.238.236",
+      "ipv6_addr": "b790:cecd:c6bc:f087:537e:61c0:bdc1:7839",
+      "mac_addr": "C9:3B:B1:09:5E:50",
+      "file_name": "plan_game.mp3",
+      "file_ext": ".html",
+      "mime": "application/msword",
+      "hex_color": "#FFA500",
+      "rgb_color": "rgb(31, 103, 101)",
+      "color_name": "yellow",
+      "md5": "edae7f2c860fbafe6acb3c3b0c70acca",
+      "sha256": "5015b3f981110e9b1bfe0a96ccd67d0ec04ff9f285d5655e088f91671883097e",
+      "short_code": "WGO418",
+      "item_slug": "house-community-light-game"
+    }
+  ]
+}

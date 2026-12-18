@@ -705,3 +705,442 @@ fn test_fixture_gl_string_rules() {
         assert!(row["id"].to_output_string().starts_with("POL-"));
     }
 }
+
+#[test]
+fn test_fixture_ecommerce() {
+    let ds = parse_and_generate("ecommerce.yaml");
+    assert_eq!(ds.entities["Order"].row_count(), 20);
+    assert_eq!(ds.entities["OrderItem"].row_count(), 50);
+    assert_eq!(ds.entities["Return"].row_count(), 10);
+    assert_eq!(ds.entities["Shipment"].row_count(), 15);
+
+    for row in &ds.entities["Order"].rows {
+        for field in ["status", "payment_method", "fulfillment", "discount"] {
+            assert!(
+                !row[field].to_output_string().is_empty(),
+                "Order.{field} must be non-empty"
+            );
+        }
+    }
+    for row in &ds.entities["OrderItem"].rows {
+        for field in ["department", "aisle", "category"] {
+            assert!(
+                !row[field].to_output_string().is_empty(),
+                "OrderItem.{field} must be non-empty"
+            );
+        }
+    }
+    for row in &ds.entities["Return"].rows {
+        assert!(!row["reason"].to_output_string().is_empty());
+    }
+    for row in &ds.entities["Shipment"].rows {
+        assert!(!row["carrier"].to_output_string().is_empty());
+        assert!(!row["tracking"].to_output_string().is_empty());
+    }
+}
+
+#[test]
+fn test_fixture_indexes_sql_modes() {
+    use datjit::{DatjitService, SqlIndexMode, WriteOptions};
+
+    let yaml = fs::read_to_string(fixtures_dir().join("indexes.yaml")).expect("read indexes.yaml");
+    let svc = DatjitService::builder().with_seed(42).build().unwrap();
+    let doc = svc.parse(&yaml).unwrap();
+    svc.validate(&doc).unwrap();
+    let ds = svc.generate(&doc).unwrap();
+
+    assert_eq!(ds.entities["Org"].row_count(), 2);
+    assert_eq!(ds.entities["User"].row_count(), 3);
+
+    let render_sql = |mode: SqlIndexMode| -> String {
+        let mut buf = Vec::new();
+        let opts = WriteOptions {
+            sql_dialect: Some("postgres".to_string()),
+            sql_indexes: mode,
+            ..WriteOptions::default()
+        };
+        svc.write(&ds, Some(&doc), "sql", &mut buf, &opts).unwrap();
+        String::from_utf8(buf).unwrap()
+    };
+
+    let sql_manual = render_sql(SqlIndexMode::Manual);
+    assert!(sql_manual.contains("CREATE UNIQUE INDEX"));
+    assert!(sql_manual.contains("by_email"));
+    assert!(sql_manual.contains("by_org_recent"));
+    assert!(sql_manual.contains("USING btree"));
+    assert!(sql_manual.contains("WHERE deleted_at IS NULL"));
+    let manual_idx_count = sql_manual
+        .lines()
+        .filter(|l| l.starts_with("CREATE INDEX") || l.starts_with("CREATE UNIQUE INDEX"))
+        .count();
+    assert_eq!(
+        manual_idx_count, 2,
+        "manual mode should emit only the 2 declared indexes:\n{sql_manual}"
+    );
+
+    let sql_auto = render_sql(SqlIndexMode::Auto);
+    let auto_idx_count = sql_auto
+        .lines()
+        .filter(|l| l.starts_with("CREATE INDEX") || l.starts_with("CREATE UNIQUE INDEX"))
+        .count();
+    assert!(
+        auto_idx_count > manual_idx_count,
+        "auto mode should emit inferred FK index in addition to manual indexes:\n{sql_auto}"
+    );
+    assert!(
+        sql_auto.contains("\"org\""),
+        "auto mode should infer index on User.org reference:\n{sql_auto}"
+    );
+
+    let sql_none = render_sql(SqlIndexMode::None);
+    assert!(sql_none.contains("CREATE TABLE"));
+    assert!(sql_none.contains("INSERT INTO"));
+    assert!(
+        !sql_none.contains("CREATE INDEX") && !sql_none.contains("CREATE UNIQUE INDEX"),
+        "none mode must suppress all CREATE INDEX statements:\n{sql_none}"
+    );
+}
+
+/// Convert a `YYYY-MM-DD` date string to days since 1970-01-01 (Hinnant algorithm).
+fn parse_ymd_days(s: &str) -> i64 {
+    let mut parts = s.split('-');
+    let y: i64 = parts
+        .next()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or_else(|| panic!("invalid YYYY-MM-DD year: {s}"));
+    let m: i64 = parts
+        .next()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or_else(|| panic!("invalid YYYY-MM-DD month: {s}"));
+    let d: i64 = parts
+        .next()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or_else(|| panic!("invalid YYYY-MM-DD day: {s}"));
+    assert!(parts.next().is_none(), "trailing components in date: {s}");
+    let y_adj = y - i64::from(m <= 2);
+    let era = y_adj.div_euclid(400);
+    let yoe = y_adj.rem_euclid(400);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+#[test]
+fn test_fixture_time_series() {
+    let ds = parse_and_generate("time_series.yaml");
+    let metrics = &ds.entities["Metric"];
+    let controls = &ds.entities["Control"];
+    assert_eq!(metrics.row_count(), 24);
+    assert_eq!(controls.row_count(), 5);
+
+    // @series monotonic timestamps & exact daily progression
+    let mut prev_ts: Option<String> = None;
+    let mut prev_day: Option<i64> = None;
+    let mut prev_status: Option<String> = None;
+
+    for (idx, row) in metrics.rows.iter().enumerate() {
+        let ts = row["ts"].to_output_string();
+        if let Some(prev) = &prev_ts {
+            assert!(
+                ts >= *prev,
+                "Metric.ts must be monotonically non-decreasing at row {idx}: {prev} -> {ts}"
+            );
+        }
+        prev_ts = Some(ts);
+
+        let day_str = row["day"].to_output_string();
+        let day = parse_ymd_days(&day_str);
+        if let Some(prev) = prev_day {
+            assert_eq!(
+                day,
+                prev + 1,
+                "Metric.day should step by 1 day at row {idx}"
+            );
+        } else {
+            assert_eq!(day_str, "2026-01-01");
+        }
+        prev_day = Some(day);
+
+        // @walk float & int bounds + row-0 exact start
+        let val = row["value"].as_f64().expect("float walk value");
+        assert!((0.0..=200.0).contains(&val), "value out of clamp: {val}");
+        if idx == 0 {
+            assert!(
+                (val - 100.0).abs() < 1e-9,
+                "row 0 value should start at 100"
+            );
+        }
+
+        let cnt = row["count"].as_i64().expect("int walk count");
+        assert!((0..=500).contains(&cnt), "count out of clamp: {cnt}");
+        if idx == 0 {
+            assert_eq!(cnt, 10, "row 0 count should start at 10");
+        }
+
+        // @chain valid Markov progression with absorbing terminal states
+        let status = row["status"].to_output_string();
+        if idx == 0 {
+            assert_eq!(status, "pending");
+        }
+        if let Some(prev) = &prev_status {
+            match prev.as_str() {
+                "pending" => assert!(
+                    status == "shipped" || status == "cancelled",
+                    "invalid transition from pending: {status}"
+                ),
+                "shipped" => assert_eq!(status, "delivered"),
+                "delivered" => assert_eq!(status, "delivered"),
+                "cancelled" => assert_eq!(status, "cancelled"),
+                other => panic!("unexpected state: {other}"),
+            }
+        }
+        prev_status = Some(status);
+    }
+}
+
+#[test]
+fn test_fixture_dirty_data() {
+    let ds1 = parse_and_generate("dirty_data.yaml");
+    let ds2 = parse_and_generate("dirty_data.yaml");
+
+    assert_eq!(ds1.entities["Customer"].row_count(), 12);
+    assert_eq!(ds1.entities["Order"].row_count(), 15);
+    assert_eq!(
+        ds1.entities["Customer"].rows, ds2.entities["Customer"].rows,
+        "dirty_data Customer generation must be deterministic"
+    );
+    assert_eq!(
+        ds1.entities["Order"].rows, ds2.entities["Order"].rows,
+        "dirty_data Order generation must be deterministic"
+    );
+
+    let mut customer_ids = std::collections::HashSet::new();
+    let mut non_null_emails = std::collections::HashSet::new();
+    for row in &ds1.entities["Customer"].rows {
+        assert!(!row["id"].is_null(), "@primary id must never be dirtied");
+        customer_ids.insert(row["id"].to_output_string());
+        if !row["email"].is_null() {
+            let email = row["email"].to_output_string();
+            assert!(
+                non_null_emails.insert(email.clone()),
+                "@unique Customer.email collision after dirty pass: {email}"
+            );
+        }
+    }
+
+    for row in &ds1.entities["Order"].rows {
+        assert!(!row["id"].is_null());
+        let cust_ref = row["customer"].to_output_string();
+        assert!(
+            customer_ids.contains(&cust_ref),
+            "Order.customer FK must remain clean and valid: {cust_ref}"
+        );
+        assert!(
+            row["sku"].to_output_string().starts_with("SKU-"),
+            "Order.sku pattern field without @dirty must remain clean"
+        );
+    }
+
+    // Confirm dirty mutations actually fired (e.g. non-ISO signup_date or null/whitespace note).
+    let has_dirty_signal = ds1.entities["Customer"].rows.iter().any(|r| {
+        let dt = r["signup_date"].to_output_string();
+        r["name"].is_null()
+            || r["city"].is_null()
+            || r["status"].is_null()
+            || (!dt.is_empty() && !dt.contains('T'))
+    }) || ds1.entities["Order"].rows.iter().any(|r| {
+        let note = r["note"].to_output_string();
+        r["note"].is_null() || note != note.trim() || note.contains("  ")
+    });
+    assert!(
+        has_dirty_signal,
+        "expected dirty_data.yaml to produce observable corruption with seed 42"
+    );
+}
+
+#[test]
+fn test_fixture_schema_fidelity() {
+    let ds = parse_and_generate("schema_fidelity.yaml");
+    assert_eq!(ds.entities["User"].row_count(), 8);
+    assert_eq!(ds.entities["Plant"].row_count(), 4);
+    assert_eq!(ds.entities["Material"].row_count(), 6);
+    assert_eq!(ds.entities["PurchaseOrder"].row_count(), 12);
+
+    // Build User lookup maps by PK and by alternate key custom_userid.
+    let mut user_display_by_pk = std::collections::HashMap::new();
+    let mut user_custom_ids = std::collections::HashSet::new();
+    for row in &ds.entities["User"].rows {
+        user_display_by_pk.insert(
+            row["id"].to_output_string(),
+            row["displayname"].to_output_string(),
+        );
+        let custom_id = row["custom_userid"].to_output_string();
+        assert!(custom_id.starts_with("U-"));
+        user_custom_ids.insert(custom_id);
+    }
+
+    let plant_ids: std::collections::HashSet<String> = ds.entities["Plant"]
+        .rows
+        .iter()
+        .map(|r| r["id"].to_output_string())
+        .collect();
+
+    // F5: @map on Material.commodity
+    for row in &ds.entities["Material"].rows {
+        let short = row["shorttext"].to_output_string();
+        let expected = match short.as_str() {
+            "ELEC" => "Electronics",
+            "FOOD" => "Groceries",
+            "TOOL" => "Hardware",
+            _ => "General",
+        };
+        assert_eq!(row["commodity"].to_output_string(), expected);
+    }
+
+    // F1-F4 on PurchaseOrder
+    let mut covered_plants = std::collections::HashSet::new();
+    for row in &ds.entities["PurchaseOrder"].rows {
+        // F1: @render(text) emits Value::String
+        assert!(matches!(&row["delivery"], Value::String(_)));
+        assert!(matches!(&row["netamount"], Value::String(_)));
+        assert!(matches!(&row["supervisorauthamt"], Value::String(_)));
+
+        // F2: @lookup(supervisorid, displayname)
+        let sup_id = row["supervisorid"].to_output_string();
+        assert_eq!(
+            row["supervisorname"].to_output_string(),
+            user_display_by_pk[&sup_id]
+        );
+
+        // F3: alternate-key reference ->User.custom_userid + @coverage(all) on Plant
+        let requester = row["requester"].to_output_string();
+        assert!(
+            user_custom_ids.contains(&requester),
+            "requester {requester} must be a valid User.custom_userid"
+        );
+        covered_plants.insert(row["plant"].to_output_string());
+
+        // F4: @after(creation, 3..60) and @min(netamount)
+        let creation = parse_ymd_days(&row["creation"].to_output_string());
+        let delivery = parse_ymd_days(&row["delivery"].to_output_string());
+        let delta_days = delivery - creation;
+        assert!(
+            (3..=60).contains(&delta_days),
+            "delivery must be 3..=60 days after creation, got {delta_days}"
+        );
+
+        let net: i64 = row["netamount"].to_output_string().parse().expect("int");
+        let auth: i64 = row["supervisorauthamt"]
+            .to_output_string()
+            .parse()
+            .expect("int");
+        assert!(
+            auth >= net,
+            "supervisorauthamt ({auth}) must be >= netamount ({net})"
+        );
+    }
+
+    assert_eq!(
+        covered_plants, plant_ids,
+        "@coverage(all) must cover every Plant"
+    );
+}
+
+#[test]
+fn test_fixture_profiles_realistic_edge_hostile() {
+    use datjit::{DatjitService, GenerationProfile, WriteOptions};
+
+    let yaml =
+        fs::read_to_string(fixtures_dir().join("profiles.yaml")).expect("read profiles.yaml");
+
+    let run_profile = |profile: GenerationProfile| {
+        let svc = DatjitService::builder()
+            .with_seed(42)
+            .with_profile(profile)
+            .build()
+            .unwrap();
+        let doc = svc.parse(&yaml).unwrap();
+        svc.validate(&doc).unwrap();
+        let ds = svc.generate(&doc).unwrap();
+        (svc, doc, ds)
+    };
+
+    let (_, _, realistic) = run_profile(GenerationProfile::Realistic);
+    let (_, _, edge) = run_profile(GenerationProfile::Edge);
+    let (hostile_svc, hostile_doc, hostile) = run_profile(GenerationProfile::Hostile);
+    let (_, _, hostile_repeat) = run_profile(GenerationProfile::Hostile);
+
+    assert_eq!(
+        hostile.entities["Account"].rows, hostile_repeat.entities["Account"].rows,
+        "hostile profile must be deterministic"
+    );
+    assert_ne!(
+        realistic.entities["Account"].rows, edge.entities["Account"].rows,
+        "edge profile must diverge from realistic"
+    );
+    assert_ne!(
+        edge.entities["Account"].rows, hostile.entities["Account"].rows,
+        "hostile profile must diverge from edge"
+    );
+
+    // Check exemptions and declared-range respect across both edge and hostile.
+    for (label, ds) in [("edge", &edge), ("hostile", &hostile)] {
+        let accounts = &ds.entities["Account"];
+        let devices = &ds.entities["Device"];
+        assert_eq!(accounts.row_count(), 8);
+        assert_eq!(devices.row_count(), 5);
+
+        let mut account_ids = std::collections::HashSet::new();
+        let mut api_keys = std::collections::HashSet::new();
+
+        for (idx, row) in accounts.rows.iter().enumerate() {
+            account_ids.insert(row["id"].to_output_string());
+            assert!(
+                row["referral_code"].to_output_string().starts_with("RF-"),
+                "{label}: @pattern field must not be substituted"
+            );
+            assert!(
+                api_keys.insert(row["api_key"].to_output_string()),
+                "{label}: @unique api_key must remain unique"
+            );
+            assert_eq!(
+                row["motto"], realistic.entities["Account"].rows[idx]["motto"],
+                "{label}: @profile(realistic) motto must stay identical to realistic"
+            );
+            if let Value::Int(age) = row["age"] {
+                assert!(
+                    (18..=99).contains(&age),
+                    "{label}: Account.age must respect @range(18..99), got {age}"
+                );
+            }
+        }
+
+        for row in &devices.rows {
+            let acc_id = row["account"].to_output_string();
+            assert!(
+                account_ids.contains(&acc_id),
+                "{label}: Device.account FK must remain valid: {acc_id}"
+            );
+        }
+    }
+
+    // Hostile payloads must serialize cleanly across JSON, CSV, YAML, NDJSON, and SQL.
+    for fmt in ["json", "csv", "yaml", "ndjson", "sql"] {
+        let mut buf = Vec::new();
+        hostile_svc
+            .write(
+                &hostile,
+                Some(&hostile_doc),
+                fmt,
+                &mut buf,
+                &WriteOptions::default(),
+            )
+            .unwrap_or_else(|e| panic!("hostile write failed for {fmt}: {e}"));
+        let text = String::from_utf8(buf).expect("valid utf-8");
+        assert!(!text.is_empty(), "empty output for {fmt}");
+        if fmt == "json" {
+            let _: serde_json::Value =
+                serde_json::from_str(&text).expect("hostile JSON output must parse cleanly");
+        }
+    }
+}

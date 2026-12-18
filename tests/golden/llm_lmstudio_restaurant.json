@@ -1,0 +1,560 @@
+{
+  "Restaurant": [
+    {
+      "id": "f9950ddd-23f8-4405-8828-24da557cb486",
+      "name": "Process is important, but outcomes matter more.",
+      "cuisine": "mediterranean",
+      "description": "Software is a conversation with the future.",
+      "price_range": "$$$",
+      "neighborhood": "Cincinnati",
+      "michelin_stars": 0
+    },
+    {
+      "id": "39b76969-73d7-43bb-81d2-7d4fbe4855dc",
+      "name": "Time spent on clarity is always repaid later.",
+      "cuisine": "japanese",
+      "description": "Team culture shapes every decision in subtle ways.",
+      "price_range": "$$$",
+      "neighborhood": "Richmond",
+      "michelin_stars": 2
+    },
+    {
+      "id": "405e9b95-ec1d-492e-a13e-0ec71fc134ed",
+      "name": "The quick brown fox jumps over the lazy dog.",
+      "cuisine": "indian",
+      "description": "Open-source communities drive much of modern software innovation.",
+      "price_range": "$$$$",
+      "neighborhood": "Columbus",
+      "michelin_stars": 0
+    },
+    {
+      "id": "8626578a-5341-4340-bbc3-9a377eb8c4ce",
+      "name": "Process is important, but outcomes matter more.",
+      "cuisine": "italian",
+      "description": "Quality is rarely accidental; it follows intention.",
+      "price_range": "$$$",
+      "neighborhood": "Milwaukee",
+      "michelin_stars": 0
+    },
+    {
+      "id": "573a9377-1886-4bce-bc41-bde6c22ba3c3",
+      "name": "Every solved problem reveals a new one to tackle.",
+      "cuisine": "american",
+      "description": "Focus on the fundamentals and the rest tends to follow.",
+      "price_range": "$$$",
+      "neighborhood": "Jacksonville",
+      "michelin_stars": 3
+    },
+    {
+      "id": "f8b08d02-b007-4b64-a551-c40864bb1681",
+      "name": "A small team delivered outsized impact on the quarterly roadmap.",
+      "cuisine": "french",
+      "description": "Iteration is the secret behind every polished product.",
+      "price_range": "$$$",
+      "neighborhood": "Las Vegas",
+      "michelin_stars": 0
+    },
+    {
+      "id": "b065af7e-9a2f-4273-94da-b3f5c5e45779",
+      "name": "Team culture shapes every decision in subtle ways.",
+      "cuisine": "american",
+      "description": "Writing clearly is thinking clearly, one word at a time.",
+      "price_range": "$$$",
+      "neighborhood": "Seattle",
+      "michelin_stars": 3
+    },
+    {
+      "id": "8176521c-623d-4663-bc18-e3f82a130e41",
+      "name": "The details are what separate a good product from a great one.",
+      "cuisine": "japanese",
+      "description": "Team culture shapes every decision in subtle ways.",
+      "price_range": "$$$$",
+      "neighborhood": "San Jose",
+      "michelin_stars": 1
+    }
+  ],
+  "MenuItem": [
+    {
+      "id": "ec8ada5f-5537-43ab-814b-6a2c6b5deb19",
+      "restaurant": "8626578a-5341-4340-bbc3-9a377eb8c4ce",
+      "name": "Shipping small, meaningful improvements beats waiting for perfection.",
+      "description": "Quality is rarely accidental; it follows intention.",
+      "price": 16.31,
+      "course": "dessert",
+      "vegetarian": false,
+      "spicy": false
+    },
+    {
+      "id": "f1204153-2e94-431e-89b7-12eeb7d49c66",
+      "restaurant": "8176521c-623d-4663-bc18-e3f82a130e41",
+      "name": "The quick brown fox jumps over the lazy dog.",
+      "description": "A fresh perspective can unlock new possibilities in familiar work.",
+      "price": 53.94,
+      "course": "main",
+      "vegetarian": false,
+      "spicy": true
+    },
+    {
+      "id": "004735df-9ede-4e16-98c2-efa025301807",
+      "restaurant": "f9950ddd-23f8-4405-8828-24da557cb486",
+      "name": "Collaboration across teams produced a surprisingly elegant result.",
+      "description": "Success usually follows a long, quiet period of effort.",
+      "price": 26.43,
+      "course": "main",
+      "vegetarian": false,
+      "spicy": true
+    },
+    {
+      "id": "8947799d-ee19-4603-8059-e151c70a66a4",
+      "restaurant": "573a9377-1886-4bce-bc41-bde6c22ba3c3",
+      "name": "The quick brown fox jumps over the lazy dog.",
+      "description": "Great systems emerge from countless small, careful choices.",
+      "price": 28.27,
+      "course": "main",
+      "vegetarian": false,
+      "spicy": false
+    },
+    {
+      "id": "f6636882-e524-4f5b-9497-dc9a9c7428b2",
+      "restaurant": "8176521c-623d-4663-bc18-e3f82a130e41",
+      "name": "After careful review, the committee approved the revised proposal.",
+      "description": "Collaboration across teams produced a surprisingly elegant result.",
+      "price": 37.69,
+      "course": "main",
+      "vegetarian": false,
+      "spicy": false
+    },
+    {
+      "id": "90ca248d-6c47-4286-bcf7-ae1581f74804",
+      "restaurant": "8176521c-623d-4663-bc18-e3f82a130e41",
+      "name": "Focus on the fundamentals and the rest tends to follow.",
+      "description": "Success usually follows a long, quiet period of effort.",
+      "price": 17.16,
+      "course": "dessert",
+      "vegetarian": true,
+      "spicy": true
+    },
+    {
+      "id": "4865589a-37ae-4a6b-ac7c-e8c7465b8bc5",
+      "restaurant": "405e9b95-ec1d-492e-a13e-0ec71fc134ed",
+      "name": "Writing clearly is thinking clearly, one word at a time.",
+      "description": "Software is a conversation with the future.",
+      "price": 27.78,
+      "course": "main",
+      "vegetarian": false,
+      "spicy": false
+    },
+    {
+      "id": "55cea3c6-f145-4937-863a-6c0c7e0bcc38",
+      "restaurant": "f9950ddd-23f8-4405-8828-24da557cb486",
+      "name": "Careful planning saved the project from an expensive detour.",
+      "description": "The best feedback is specific, kind, and on time.",
+      "price": 24.88,
+      "course": "appetizer",
+      "vegetarian": true,
+      "spicy": false
+    },
+    {
+      "id": "065be737-87a7-49e2-9b3e-7268ccb1f5ec",
+      "restaurant": "b065af7e-9a2f-4273-94da-b3f5c5e45779",
+      "name": "Documentation matters more than most people realize.",
+      "description": "After careful review, the committee approved the revised proposal.",
+      "price": 33.51,
+      "course": "dessert",
+      "vegetarian": true,
+      "spicy": false
+    },
+    {
+      "id": "cb677393-3675-42dc-87bd-7960e7a07fa1",
+      "restaurant": "b065af7e-9a2f-4273-94da-b3f5c5e45779",
+      "name": "Experimentation is the fastest path to understanding.",
+      "description": "Every solved problem reveals a new one to tackle.",
+      "price": 23.59,
+      "course": "dessert",
+      "vegetarian": true,
+      "spicy": false
+    },
+    {
+      "id": "fbea75ae-9f71-4776-826e-32c9f8e6ac8a",
+      "restaurant": "f8b08d02-b007-4b64-a551-c40864bb1681",
+      "name": "Simple solutions are often the hardest to design.",
+      "description": "Great systems emerge from countless small, careful choices.",
+      "price": 21.42,
+      "course": "main",
+      "vegetarian": false,
+      "spicy": false
+    },
+    {
+      "id": "997461cb-213f-4e81-ab57-99b92698470a",
+      "restaurant": "8626578a-5341-4340-bbc3-9a377eb8c4ce",
+      "name": "Open-source communities drive much of modern software innovation.",
+      "description": "Collaboration across teams produced a surprisingly elegant result.",
+      "price": 15.35,
+      "course": "main",
+      "vegetarian": true,
+      "spicy": false
+    },
+    {
+      "id": "0f9914d8-6539-4c99-9bc6-6e6e322f1046",
+      "restaurant": "39b76969-73d7-43bb-81d2-7d4fbe4855dc",
+      "name": "Good design disappears into the user experience.",
+      "description": "The details are what separate a good product from a great one.",
+      "price": 22.7,
+      "course": "appetizer",
+      "vegetarian": true,
+      "spicy": false
+    },
+    {
+      "id": "80e9a484-20b8-4b45-aa86-a8a199c8cf9d",
+      "restaurant": "b065af7e-9a2f-4273-94da-b3f5c5e45779",
+      "name": "Open-source communities drive much of modern software innovation.",
+      "description": "All the data pointed to the same conclusion.",
+      "price": 34.13,
+      "course": "main",
+      "vegetarian": true,
+      "spicy": false
+    },
+    {
+      "id": "fd641c66-c1b1-4059-ac91-1528f22d6c95",
+      "restaurant": "39b76969-73d7-43bb-81d2-7d4fbe4855dc",
+      "name": "Well-tested foundations make bold architectural changes feel routine.",
+      "description": "Trust is the currency of great engineering teams.",
+      "price": 19.14,
+      "course": "dessert",
+      "vegetarian": false,
+      "spicy": false
+    },
+    {
+      "id": "5fc9061e-dec2-4594-bb05-bc5e14cedb23",
+      "restaurant": "8626578a-5341-4340-bbc3-9a377eb8c4ce",
+      "name": "Data drives decisions in every part of the business.",
+      "description": "All the data pointed to the same conclusion.",
+      "price": 17.28,
+      "course": "appetizer",
+      "vegetarian": true,
+      "spicy": false
+    },
+    {
+      "id": "51f7b9d6-7edd-41ac-b6d2-7f8eb3d21102",
+      "restaurant": "f8b08d02-b007-4b64-a551-c40864bb1681",
+      "name": "Great systems emerge from countless small, careful choices.",
+      "description": "A small team delivered outsized impact on the quarterly roadmap.",
+      "price": 29.34,
+      "course": "appetizer",
+      "vegetarian": true,
+      "spicy": false
+    },
+    {
+      "id": "b78c874a-6144-4f78-8f85-f2ec6b63fc6c",
+      "restaurant": "b065af7e-9a2f-4273-94da-b3f5c5e45779",
+      "name": "Great systems emerge from countless small, careful choices.",
+      "description": "Data drives decisions in every part of the business.",
+      "price": 18.81,
+      "course": "main",
+      "vegetarian": false,
+      "spicy": false
+    },
+    {
+      "id": "66c00d0c-450c-41c0-bf26-ddc4920af8ad",
+      "restaurant": "f8b08d02-b007-4b64-a551-c40864bb1681",
+      "name": "Reliability begins with simplicity and ends with empathy.",
+      "description": "People remember how you made them feel, not what you said.",
+      "price": 20.03,
+      "course": "drink",
+      "vegetarian": false,
+      "spicy": false
+    },
+    {
+      "id": "983d39df-112b-4ef8-ae73-6c784f6159ca",
+      "restaurant": "8176521c-623d-4663-bc18-e3f82a130e41",
+      "name": "Simple solutions are often the hardest to design.",
+      "description": "Real progress happens just outside the comfort zone.",
+      "price": 13.0,
+      "course": "drink",
+      "vegetarian": false,
+      "spicy": false
+    },
+    {
+      "id": "bf4acefd-8183-4716-b0db-59baf57eb969",
+      "restaurant": "b065af7e-9a2f-4273-94da-b3f5c5e45779",
+      "name": "A fresh perspective can unlock new possibilities in familiar work.",
+      "description": "People remember how you made them feel, not what you said.",
+      "price": 18.66,
+      "course": "drink",
+      "vegetarian": false,
+      "spicy": false
+    },
+    {
+      "id": "32fda675-3fdc-4d6d-b0e3-4369882c0f99",
+      "restaurant": "39b76969-73d7-43bb-81d2-7d4fbe4855dc",
+      "name": "Every solved problem reveals a new one to tackle.",
+      "description": "A fresh perspective can unlock new possibilities in familiar work.",
+      "price": 47.12,
+      "course": "drink",
+      "vegetarian": false,
+      "spicy": true
+    },
+    {
+      "id": "66314a07-b6a4-400d-8849-e19961d7208b",
+      "restaurant": "8626578a-5341-4340-bbc3-9a377eb8c4ce",
+      "name": "Careful planning saved the project from an expensive detour.",
+      "description": "Good design disappears into the user experience.",
+      "price": 26.97,
+      "course": "dessert",
+      "vegetarian": false,
+      "spicy": false
+    },
+    {
+      "id": "1a9fc2a5-8fc3-417a-bba2-2a137896b034",
+      "restaurant": "f8b08d02-b007-4b64-a551-c40864bb1681",
+      "name": "Success usually follows a long, quiet period of effort.",
+      "description": "A small team delivered outsized impact on the quarterly roadmap.",
+      "price": 32.73,
+      "course": "dessert",
+      "vegetarian": false,
+      "spicy": false
+    },
+    {
+      "id": "f814c1c4-5cea-4337-a4f0-8b0947d0db7d",
+      "restaurant": "573a9377-1886-4bce-bc41-bde6c22ba3c3",
+      "name": "Focus on the fundamentals and the rest tends to follow.",
+      "description": "The quick brown fox jumps over the lazy dog.",
+      "price": 18.21,
+      "course": "appetizer",
+      "vegetarian": true,
+      "spicy": false
+    },
+    {
+      "id": "99826e77-e12d-4437-a1bd-b0feefa434c3",
+      "restaurant": "8176521c-623d-4663-bc18-e3f82a130e41",
+      "name": "Users surprise you if you actually listen to them.",
+      "description": "Focus on the fundamentals and the rest tends to follow.",
+      "price": 16.98,
+      "course": "dessert",
+      "vegetarian": false,
+      "spicy": false
+    },
+    {
+      "id": "9b9f7918-09dc-4f22-918e-a8af4349454d",
+      "restaurant": "f9950ddd-23f8-4405-8828-24da557cb486",
+      "name": "Collaboration across teams produced a surprisingly elegant result.",
+      "description": "Experimentation is the fastest path to understanding.",
+      "price": 34.62,
+      "course": "drink",
+      "vegetarian": true,
+      "spicy": false
+    },
+    {
+      "id": "9c9369aa-8c34-4f16-a9b2-9d9720abb52f",
+      "restaurant": "f8b08d02-b007-4b64-a551-c40864bb1681",
+      "name": "Process is important, but outcomes matter more.",
+      "description": "Success usually follows a long, quiet period of effort.",
+      "price": 20.26,
+      "course": "main",
+      "vegetarian": true,
+      "spicy": false
+    },
+    {
+      "id": "589d8960-3335-4e9c-9781-79d3befe53f9",
+      "restaurant": "8626578a-5341-4340-bbc3-9a377eb8c4ce",
+      "name": "The best feedback is specific, kind, and on time.",
+      "description": "Quality is rarely accidental; it follows intention.",
+      "price": 30.7,
+      "course": "dessert",
+      "vegetarian": false,
+      "spicy": false
+    },
+    {
+      "id": "34246f9a-53f3-4f0f-b932-10444613d9bf",
+      "restaurant": "b065af7e-9a2f-4273-94da-b3f5c5e45779",
+      "name": "Time spent on clarity is always repaid later.",
+      "description": "Open-source communities drive much of modern software innovation.",
+      "price": 17.99,
+      "course": "dessert",
+      "vegetarian": false,
+      "spicy": false
+    }
+  ],
+  "CustomerReview": [
+    {
+      "id": "88e159d9-1c45-4779-add2-a41c69f5207f",
+      "restaurant": "8176521c-623d-4663-bc18-e3f82a130e41",
+      "reviewer": "Brandon Patel",
+      "rating": 3,
+      "title": "Iteration is the secret behind every polished product.",
+      "body": "Real progress happens just outside the comfort zone.",
+      "visit_date": "2024-04-06"
+    },
+    {
+      "id": "f007318f-d3ad-4408-9a45-400a308c74c8",
+      "restaurant": "39b76969-73d7-43bb-81d2-7d4fbe4855dc",
+      "reviewer": "David Lopez",
+      "rating": 4,
+      "title": "Simple solutions are often the hardest to design.",
+      "body": "The details are what separate a good product from a great one.",
+      "visit_date": "2025-05-13"
+    },
+    {
+      "id": "b250b3be-b7bf-437a-859d-d46792b4d73a",
+      "restaurant": "8626578a-5341-4340-bbc3-9a377eb8c4ce",
+      "reviewer": "Stephanie Mitchell",
+      "rating": 3,
+      "title": "Shipping small, meaningful improvements beats waiting for perfection.",
+      "body": "The team celebrated a long-awaited milestone with quiet pride.",
+      "visit_date": "2025-08-27"
+    },
+    {
+      "id": "362f1145-2e3d-4753-bb1e-a4c515d46c95",
+      "restaurant": "8626578a-5341-4340-bbc3-9a377eb8c4ce",
+      "reviewer": "Sandra Williams",
+      "rating": 4,
+      "title": "Success usually follows a long, quiet period of effort.",
+      "body": "Experimentation is the fastest path to understanding.",
+      "visit_date": "2024-05-02"
+    },
+    {
+      "id": "459cd738-7fc7-4c25-888e-ddc19f1bd0c4",
+      "restaurant": "f8b08d02-b007-4b64-a551-c40864bb1681",
+      "reviewer": "Jacob Wu",
+      "rating": 5,
+      "title": "Trust is the currency of great engineering teams.",
+      "body": "Quality is rarely accidental; it follows intention.",
+      "visit_date": "2024-05-19"
+    },
+    {
+      "id": "75488153-f0f9-471b-b7ac-4b39740fc331",
+      "restaurant": "573a9377-1886-4bce-bc41-bde6c22ba3c3",
+      "reviewer": "Steven Roberts",
+      "rating": 4,
+      "title": "Focus on the fundamentals and the rest tends to follow.",
+      "body": "Users surprise you if you actually listen to them.",
+      "visit_date": "2024-11-08"
+    },
+    {
+      "id": "8b7f7657-3f82-4ee1-b817-c962000ceae8",
+      "restaurant": "b065af7e-9a2f-4273-94da-b3f5c5e45779",
+      "reviewer": "Janet Yang",
+      "rating": 4,
+      "title": "Data drives decisions in every part of the business.",
+      "body": "Software is a conversation with the future.",
+      "visit_date": "2025-05-09"
+    },
+    {
+      "id": "0b3438bb-48d6-4a31-88f3-9ab64f7d02be",
+      "restaurant": "8176521c-623d-4663-bc18-e3f82a130e41",
+      "reviewer": "Nicholas Moore",
+      "rating": 5,
+      "title": "Iteration is the secret behind every polished product.",
+      "body": "Time spent on clarity is always repaid later.",
+      "visit_date": "2025-09-05"
+    },
+    {
+      "id": "016954d3-f5d9-4a0c-a1fc-7ea4459a5fa7",
+      "restaurant": "8176521c-623d-4663-bc18-e3f82a130e41",
+      "reviewer": "Margaret Liu",
+      "rating": 2,
+      "title": "Data drives decisions in every part of the business.",
+      "body": "After careful review, the committee approved the revised proposal.",
+      "visit_date": "2025-11-29"
+    },
+    {
+      "id": "0a492743-6779-41a6-b9a2-7875184d77f6",
+      "restaurant": "b065af7e-9a2f-4273-94da-b3f5c5e45779",
+      "reviewer": "Carolyn Rivera",
+      "rating": 4,
+      "title": "People remember how you made them feel, not what you said.",
+      "body": "Documentation matters more than most people realize.",
+      "visit_date": "2025-12-12"
+    },
+    {
+      "id": "5a484050-cb57-458e-bfed-199e6c7aa3bd",
+      "restaurant": "8176521c-623d-4663-bc18-e3f82a130e41",
+      "reviewer": "Joshua Anderson",
+      "rating": 4,
+      "title": "Success usually follows a long, quiet period of effort.",
+      "body": "After careful review, the committee approved the revised proposal.",
+      "visit_date": "2025-10-18"
+    },
+    {
+      "id": "afea2500-cd6a-44cf-8d3e-376472103cde",
+      "restaurant": "573a9377-1886-4bce-bc41-bde6c22ba3c3",
+      "reviewer": "Sarah Mitchell",
+      "rating": 2,
+      "title": "The quick brown fox jumps over the lazy dog.",
+      "body": "A small team delivered outsized impact on the quarterly roadmap.",
+      "visit_date": "2024-05-11"
+    },
+    {
+      "id": "9fa4e27d-15ae-4dbd-85fb-6d23b5f41416",
+      "restaurant": "f8b08d02-b007-4b64-a551-c40864bb1681",
+      "reviewer": "Kenneth Rodriguez",
+      "rating": 3,
+      "title": "Collaboration across teams produced a surprisingly elegant result.",
+      "body": "Collaboration across teams produced a surprisingly elegant result.",
+      "visit_date": "2024-04-27"
+    },
+    {
+      "id": "9208eeb1-0f31-46d5-98bd-1f4faed5929e",
+      "restaurant": "b065af7e-9a2f-4273-94da-b3f5c5e45779",
+      "reviewer": "Anna King",
+      "rating": 3,
+      "title": "Time spent on clarity is always repaid later.",
+      "body": "Experimentation is the fastest path to understanding.",
+      "visit_date": "2024-09-18"
+    },
+    {
+      "id": "bdb573aa-f158-4e6e-8d16-ad966cdce914",
+      "restaurant": "f9950ddd-23f8-4405-8828-24da557cb486",
+      "reviewer": "Patricia Garcia",
+      "rating": 3,
+      "title": "Writing clearly is thinking clearly, one word at a time.",
+      "body": "A fresh perspective can unlock new possibilities in familiar work.",
+      "visit_date": "2025-05-01"
+    },
+    {
+      "id": "dd7c4c0a-9ef8-4161-98af-56d631df2db7",
+      "restaurant": "8626578a-5341-4340-bbc3-9a377eb8c4ce",
+      "reviewer": "Jack Liu",
+      "rating": 4,
+      "title": "The best feedback is specific, kind, and on time.",
+      "body": "Simple solutions are often the hardest to design.",
+      "visit_date": "2024-09-13"
+    },
+    {
+      "id": "199ee76e-f53c-420c-9dd2-cc352bc3a834",
+      "restaurant": "573a9377-1886-4bce-bc41-bde6c22ba3c3",
+      "reviewer": "Christine Adams",
+      "rating": 4,
+      "title": "A fresh perspective can unlock new possibilities in familiar work.",
+      "body": "Team culture shapes every decision in subtle ways.",
+      "visit_date": "2024-04-13"
+    },
+    {
+      "id": "49125400-7fce-4ff0-9f2f-cb715a40ff04",
+      "restaurant": "405e9b95-ec1d-492e-a13e-0ec71fc134ed",
+      "reviewer": "Pamela Miller",
+      "rating": 4,
+      "title": "Writing clearly is thinking clearly, one word at a time.",
+      "body": "Simple solutions are often the hardest to design.",
+      "visit_date": "2024-03-07"
+    },
+    {
+      "id": "30446217-5882-4ca7-9cdf-56845a56f143",
+      "restaurant": "405e9b95-ec1d-492e-a13e-0ec71fc134ed",
+      "reviewer": "Amanda Hill",
+      "rating": 5,
+      "title": "All the data pointed to the same conclusion.",
+      "body": "Shipping small, meaningful improvements beats waiting for perfection.",
+      "visit_date": "2025-12-16"
+    },
+    {
+      "id": "7bcda13a-d9a3-4846-b5f8-8a4925c5b442",
+      "restaurant": "573a9377-1886-4bce-bc41-bde6c22ba3c3",
+      "reviewer": "Jennifer Moore",
+      "rating": 5,
+      "title": "Software is a conversation with the future.",
+      "body": "After careful review, the committee approved the revised proposal.",
+      "visit_date": "2025-04-07"
+    }
+  ]
+}

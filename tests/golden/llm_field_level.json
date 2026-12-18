@@ -1,0 +1,136 @@
+{
+  "Product": [
+    {
+      "id": "44d5f1f1-ce74-4a7c-bd67-4b9173ab162d",
+      "name": "Classic Glass Lamp",
+      "price": 218.29,
+      "description": "Real progress happens just outside the comfort zone.",
+      "tagline": "Software is a conversation with the future.",
+      "category": "smart_home"
+    },
+    {
+      "id": "54534201-6910-4470-9480-60211f634abe",
+      "name": "Industrial Ceramic Cushion",
+      "price": 113.23,
+      "description": "Users surprise you if you actually listen to them.",
+      "tagline": "The best feedback is specific, kind, and on time.",
+      "category": "wearables"
+    },
+    {
+      "id": "50798f71-5360-4809-a766-eaf494fdbf3b",
+      "name": "Modern Ceramic Desk",
+      "price": 192.83,
+      "description": "The details are what separate a good product from a great one.",
+      "tagline": "The details are what separate a good product from a great one.",
+      "category": "accessories"
+    },
+    {
+      "id": "7a8ecf01-6756-44ec-8232-615a41f260f7",
+      "name": "Compact Leather Case",
+      "price": 60.35,
+      "description": "The best feedback is specific, kind, and on time.",
+      "tagline": "Simple solutions are often the hardest to design.",
+      "category": "smart_home"
+    },
+    {
+      "id": "cfb6025b-3fbb-41ae-b41b-e84cf34057d1",
+      "name": "Lightweight Cotton Bottle",
+      "price": 209.63,
+      "description": "Writing clearly is thinking clearly, one word at a time.",
+      "tagline": "Team culture shapes every decision in subtle ways.",
+      "category": "smart_home"
+    }
+  ],
+  "Review": [
+    {
+      "id": "0115d32c-2476-4250-8645-43a6659c3c32",
+      "product": "44d5f1f1-ce74-4a7c-bd67-4b9173ab162d",
+      "rating": 1,
+      "title": "The quick brown fox jumps over the lazy dog.",
+      "body": "Experimentation is the fastest path to understanding.",
+      "reviewer_name": "Michael Wu",
+      "verified": true
+    },
+    {
+      "id": "ef595198-38d9-4339-81c0-191a20f39dc6",
+      "product": "44d5f1f1-ce74-4a7c-bd67-4b9173ab162d",
+      "rating": 1,
+      "title": "The quick brown fox jumps over the lazy dog.",
+      "body": "Shipping small, meaningful improvements beats waiting for perfection.",
+      "reviewer_name": "Carol Rodriguez",
+      "verified": true
+    },
+    {
+      "id": "f66a9b2a-a747-4e3d-8b3b-858cff8bd6ca",
+      "product": "cfb6025b-3fbb-41ae-b41b-e84cf34057d1",
+      "rating": 1,
+      "title": "Well-tested foundations make bold architectural changes feel routine.",
+      "body": "Open-source communities drive much of modern software innovation.",
+      "reviewer_name": "Emma Williams",
+      "verified": true
+    },
+    {
+      "id": "853b3a2c-3cb4-4440-ab93-35c9b723469f",
+      "product": "50798f71-5360-4809-a766-eaf494fdbf3b",
+      "rating": 2,
+      "title": "Process is important, but outcomes matter more.",
+      "body": "Documentation matters more than most people realize.",
+      "reviewer_name": "Janet Rivera",
+      "verified": true
+    },
+    {
+      "id": "f8d395e3-be68-4ba2-a6b8-bd30b0838be7",
+      "product": "54534201-6910-4470-9480-60211f634abe",
+      "rating": 4,
+      "title": "The quick brown fox jumps over the lazy dog.",
+      "body": "A small team delivered outsized impact on the quarterly roadmap.",
+      "reviewer_name": "Maria Smith",
+      "verified": true
+    },
+    {
+      "id": "2a677973-3dcf-4488-af36-1874b9476c6c",
+      "product": "cfb6025b-3fbb-41ae-b41b-e84cf34057d1",
+      "rating": 5,
+      "title": "Users surprise you if you actually listen to them.",
+      "body": "Success usually follows a long, quiet period of effort.",
+      "reviewer_name": "Andrew Jackson",
+      "verified": true
+    },
+    {
+      "id": "6465ed5c-4423-4dc5-9f62-5c4dbdf37aed",
+      "product": "50798f71-5360-4809-a766-eaf494fdbf3b",
+      "rating": 1,
+      "title": "Good design disappears into the user experience.",
+      "body": "Experimentation is the fastest path to understanding.",
+      "reviewer_name": "Benjamin Johnson",
+      "verified": true
+    },
+    {
+      "id": "c067c115-55c0-4bde-9e2d-bcfc8217b1fc",
+      "product": "cfb6025b-3fbb-41ae-b41b-e84cf34057d1",
+      "rating": 3,
+      "title": "Software is a conversation with the future.",
+      "body": "Experimentation is the fastest path to understanding.",
+      "reviewer_name": "Jessica Young",
+      "verified": true
+    },
+    {
+      "id": "7459e1b4-ca39-4d86-b46c-35262ea06c21",
+      "product": "cfb6025b-3fbb-41ae-b41b-e84cf34057d1",
+      "rating": 3,
+      "title": "Software is a conversation with the future.",
+      "body": "The details are what separate a good product from a great one.",
+      "reviewer_name": "Alexander Miller",
+      "verified": true
+    },
+    {
+      "id": "b40326e8-25f4-4262-980e-bf3673ccfc83",
+      "product": "7a8ecf01-6756-44ec-8232-615a41f260f7",
+      "rating": 2,
+      "title": "A fresh perspective can unlock new possibilities in familiar work.",
+      "body": "Documentation matters more than most people realize.",
+      "reviewer_name": "Timothy Li",
+      "verified": true
+    }
+  ]
+}

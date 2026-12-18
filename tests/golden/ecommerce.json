@@ -1,0 +1,565 @@
+{
+  "Order": [
+    {
+      "id": "8c4d704c-c3ff-40b3-9506-790b1489472f",
+      "status": "out_for_delivery",
+      "payment_method": "bank_transfer",
+      "fulfillment": "partially_fulfilled",
+      "discount": "free_shipping"
+    },
+    {
+      "id": "38b2b9c9-a29b-4bc4-9849-d82220fb8fd0",
+      "status": "returned",
+      "payment_method": "cryptocurrency",
+      "fulfillment": "restocking",
+      "discount": "referral"
+    },
+    {
+      "id": "8c8ccf99-6b1e-4846-8587-f52183900c0f",
+      "status": "confirmed",
+      "payment_method": "debit_card",
+      "fulfillment": "restocking",
+      "discount": "loyalty_points"
+    },
+    {
+      "id": "89e8dc58-ca6a-4cc4-82bc-f3e15598ea07",
+      "status": "processing",
+      "payment_method": "paypal",
+      "fulfillment": "cancelled",
+      "discount": "seasonal"
+    },
+    {
+      "id": "c881e04c-6130-45d8-8ff1-15f45575f7c6",
+      "status": "on_hold",
+      "payment_method": "afterpay",
+      "fulfillment": "restocking",
+      "discount": "clearance"
+    },
+    {
+      "id": "60827c3b-079e-4514-9894-b4583ae44eb5",
+      "status": "cancelled",
+      "payment_method": "wire_transfer",
+      "fulfillment": "restocking",
+      "discount": "bundle"
+    },
+    {
+      "id": "1fbea020-6f37-4664-8b11-842b36655365",
+      "status": "processing",
+      "payment_method": "credit_card",
+      "fulfillment": "returned",
+      "discount": "referral"
+    },
+    {
+      "id": "02090d2c-412d-4ad5-9dc2-c16fdb9b20c2",
+      "status": "pending",
+      "payment_method": "bank_transfer",
+      "fulfillment": "unfulfilled",
+      "discount": "buy_one_get_one"
+    },
+    {
+      "id": "d6f32aff-d17c-4d63-b430-28d1e31bdd13",
+      "status": "returned",
+      "payment_method": "store_credit",
+      "fulfillment": "cancelled",
+      "discount": "free_shipping"
+    },
+    {
+      "id": "7a20e35c-c227-4a34-9f7e-22c353cde729",
+      "status": "in_transit",
+      "payment_method": "wire_transfer",
+      "fulfillment": "partially_fulfilled",
+      "discount": "seasonal"
+    },
+    {
+      "id": "fe5d6967-2ee8-4253-8c09-2513721c72b0",
+      "status": "out_for_delivery",
+      "payment_method": "bank_transfer",
+      "fulfillment": "cancelled",
+      "discount": "loyalty_points"
+    },
+    {
+      "id": "2db0b2ed-79e9-4b4d-bf13-a2e8112a1009",
+      "status": "failed",
+      "payment_method": "klarna",
+      "fulfillment": "returned",
+      "discount": "fixed_amount"
+    },
+    {
+      "id": "dcbccc4c-7e5a-4d95-bf69-b4a46a69c48b",
+      "status": "processing",
+      "payment_method": "boleto",
+      "fulfillment": "fulfilled",
+      "discount": "fixed_amount"
+    },
+    {
+      "id": "e8065a02-eccf-42ac-ac44-e939d1fdc947",
+      "status": "in_transit",
+      "payment_method": "check",
+      "fulfillment": "partially_fulfilled",
+      "discount": "free_shipping"
+    },
+    {
+      "id": "2858242d-408e-47a8-9243-bc352fab267e",
+      "status": "delivered",
+      "payment_method": "klarna",
+      "fulfillment": "restocking",
+      "discount": "fixed_amount"
+    },
+    {
+      "id": "c27fdf5d-00a7-4156-b9e9-23aeb457ea9f",
+      "status": "backordered",
+      "payment_method": "debit_card",
+      "fulfillment": "restocking",
+      "discount": "percentage"
+    },
+    {
+      "id": "2aec8f09-ae41-461c-a9ef-1809b467b11c",
+      "status": "cancelled",
+      "payment_method": "store_credit",
+      "fulfillment": "cancelled",
+      "discount": "clearance"
+    },
+    {
+      "id": "2996418d-5852-4ae5-8b11-1568ff3dac86",
+      "status": "backordered",
+      "payment_method": "credit_card",
+      "fulfillment": "returned",
+      "discount": "clearance"
+    },
+    {
+      "id": "ceeb1e88-cdd6-4531-8363-d54c7939794b",
+      "status": "processing",
+      "payment_method": "afterpay",
+      "fulfillment": "unfulfilled",
+      "discount": "first_order"
+    },
+    {
+      "id": "708892a0-2f88-412a-868d-ededfbf6a680",
+      "status": "shipped",
+      "payment_method": "store_credit",
+      "fulfillment": "returned",
+      "discount": "fixed_amount"
+    }
+  ],
+  "OrderItem": [
+    {
+      "id": "e751facf-d488-4ed8-a316-1b39e2a77ae4",
+      "department": "deli",
+      "aisle": "coffee",
+      "category": "beverages"
+    },
+    {
+      "id": "617493fe-c849-4aa7-b750-f54e39f64f01",
+      "department": "canned goods",
+      "aisle": "milk",
+      "category": "personal care"
+    },
+    {
+      "id": "72f0963a-e5cf-48bd-93e2-47c5affaee32",
+      "department": "pets",
+      "aisle": "milk",
+      "category": "canned goods"
+    },
+    {
+      "id": "29462377-ad88-46cb-94e8-61a24eac5d59",
+      "department": "frozen",
+      "aisle": "cookies cakes",
+      "category": "deli"
+    },
+    {
+      "id": "74d86ebc-b57a-4a4e-82d8-ea0831da88d6",
+      "department": "international",
+      "aisle": "cereal",
+      "category": "beverages"
+    },
+    {
+      "id": "172985e7-76e4-4934-be1a-85a5083ef99d",
+      "department": "household",
+      "aisle": "water seltzer sparkling water",
+      "category": "pets"
+    },
+    {
+      "id": "b340466b-c2fb-4ea0-aad9-be8dd6df196e",
+      "department": "bakery",
+      "aisle": "milk",
+      "category": "pantry"
+    },
+    {
+      "id": "ad8031d3-7e8d-4e5e-b3c9-fe56e9f8cdf2",
+      "department": "dry goods pasta",
+      "aisle": "tea",
+      "category": "meat seafood"
+    },
+    {
+      "id": "27e30be6-9e59-4c97-a529-41ac64e7bce5",
+      "department": "babies",
+      "aisle": "cookies cakes",
+      "category": "pets"
+    },
+    {
+      "id": "cb9db27d-0742-473c-8c07-a6daf61437d3",
+      "department": "personal care",
+      "aisle": "energy granola bars",
+      "category": "personal care"
+    },
+    {
+      "id": "c705f6cc-d508-450f-8764-df0259498691",
+      "department": "missing",
+      "aisle": "ice cream",
+      "category": "bakery"
+    },
+    {
+      "id": "f6901170-e3b4-41d1-bbbe-ceaf63c21ed7",
+      "department": "pantry",
+      "aisle": "yogurt",
+      "category": "bakery"
+    },
+    {
+      "id": "e664d122-6c62-4fea-8449-5a1bf0d854e7",
+      "department": "breakfast",
+      "aisle": "chips pretzels",
+      "category": "babies"
+    },
+    {
+      "id": "7a6b15b0-b650-46ac-a3ee-3accb6e954a3",
+      "department": "canned goods",
+      "aisle": "fresh fruits",
+      "category": "other"
+    },
+    {
+      "id": "e2afdcd3-c13e-436e-b789-339a9acc0c41",
+      "department": "snacks",
+      "aisle": "fresh vegetables",
+      "category": "other"
+    },
+    {
+      "id": "de8cd7b8-eb19-4653-b6a7-b530bac3739d",
+      "department": "missing",
+      "aisle": "energy granola bars",
+      "category": "snacks"
+    },
+    {
+      "id": "7e19c763-027e-4b2d-ace1-e0430fd24e67",
+      "department": "deli",
+      "aisle": "packaged cheese",
+      "category": "deli"
+    },
+    {
+      "id": "49bebe39-230b-4ee0-b481-e728517d7469",
+      "department": "dairy eggs",
+      "aisle": "cereal",
+      "category": "international"
+    },
+    {
+      "id": "527d9387-3849-4061-970e-84505c825bf9",
+      "department": "bulk",
+      "aisle": "eggs",
+      "category": "dry goods pasta"
+    },
+    {
+      "id": "68021b33-adab-4a67-aece-02d864038270",
+      "department": "deli",
+      "aisle": "candy chocolate",
+      "category": "snacks"
+    },
+    {
+      "id": "c75a97ce-4ba9-4997-8866-2372dd3381d4",
+      "department": "beverages",
+      "aisle": "tea",
+      "category": "international"
+    },
+    {
+      "id": "41ddf784-ef6f-4574-a5e7-bd35563f9684",
+      "department": "personal care",
+      "aisle": "frozen meals",
+      "category": "breakfast"
+    },
+    {
+      "id": "63ecaca6-7615-487a-aab0-2f7b318a8600",
+      "department": "bulk",
+      "aisle": "coffee",
+      "category": "pantry"
+    },
+    {
+      "id": "a6a0a53e-4967-40da-a8d5-d02a6f229fe1",
+      "department": "dry goods pasta",
+      "aisle": "frozen meals",
+      "category": "pets"
+    },
+    {
+      "id": "d5c385bd-419e-4ebc-a7d8-70cc2c06846e",
+      "department": "produce",
+      "aisle": "energy granola bars",
+      "category": "produce"
+    },
+    {
+      "id": "c44849eb-cd64-4e31-bf01-126cfe6c6b6c",
+      "department": "missing",
+      "aisle": "bread",
+      "category": "missing"
+    },
+    {
+      "id": "d2ed01cc-7612-406a-a54c-96bd4aedeef0",
+      "department": "bakery",
+      "aisle": "fresh fruits",
+      "category": "other"
+    },
+    {
+      "id": "bd2212cb-5ad4-4c22-8515-1fa0d6dcf6e9",
+      "department": "dairy eggs",
+      "aisle": "frozen meals",
+      "category": "personal care"
+    },
+    {
+      "id": "f786ed50-484f-4827-8ba9-308b158ec2e0",
+      "department": "bulk",
+      "aisle": "fresh vegetables",
+      "category": "snacks"
+    },
+    {
+      "id": "3feb4feb-5ad2-42f3-bfab-86a755535cee",
+      "department": "dairy eggs",
+      "aisle": "cookies cakes",
+      "category": "breakfast"
+    },
+    {
+      "id": "f3a6bf6e-13ed-42d6-8163-a4ae90514ec6",
+      "department": "pantry",
+      "aisle": "cereal",
+      "category": "other"
+    },
+    {
+      "id": "9228cf6a-5aee-49c0-b30e-d8744352ef31",
+      "department": "bulk",
+      "aisle": "cookies cakes",
+      "category": "other"
+    },
+    {
+      "id": "b0025069-c360-4376-8bca-1fa50129bb67",
+      "department": "missing",
+      "aisle": "packaged cheese",
+      "category": "other"
+    },
+    {
+      "id": "293f1ac3-7ced-4622-886f-b47091369885",
+      "department": "bulk",
+      "aisle": "yogurt",
+      "category": "babies"
+    },
+    {
+      "id": "10d42bff-a519-4d21-acba-ae14ec4cc12b",
+      "department": "deli",
+      "aisle": "chips pretzels",
+      "category": "missing"
+    },
+    {
+      "id": "c2fa2c5a-5fd7-4863-b8eb-1f07012bae35",
+      "department": "international",
+      "aisle": "fresh vegetables",
+      "category": "bakery"
+    },
+    {
+      "id": "e4a1e231-64e4-4765-9bbf-e555afc2980d",
+      "department": "frozen",
+      "aisle": "frozen meals",
+      "category": "other"
+    },
+    {
+      "id": "0a2d4782-76f5-4576-a7c7-d5f822a3a735",
+      "department": "missing",
+      "aisle": "nuts seeds dried fruit",
+      "category": "missing"
+    },
+    {
+      "id": "b46c6606-5ebb-4204-99ff-173abcb11c22",
+      "department": "other",
+      "aisle": "nuts seeds dried fruit",
+      "category": "bulk"
+    },
+    {
+      "id": "415916a6-6b2f-4ef1-a84a-e267e23af4a7",
+      "department": "pantry",
+      "aisle": "tea",
+      "category": "pantry"
+    },
+    {
+      "id": "2fa0ff9c-3799-4231-ad4e-4422471a9ae5",
+      "department": "missing",
+      "aisle": "packaged cheese",
+      "category": "pets"
+    },
+    {
+      "id": "413a169b-c6f0-4d2b-a83e-3fe7c8031ae1",
+      "department": "canned goods",
+      "aisle": "tea",
+      "category": "bulk"
+    },
+    {
+      "id": "59fa34b3-67de-4d9a-aff1-fbe011594a64",
+      "department": "frozen",
+      "aisle": "cereal",
+      "category": "produce"
+    },
+    {
+      "id": "3a2e951e-a72b-4464-a149-60da3249d279",
+      "department": "produce",
+      "aisle": "fresh vegetables",
+      "category": "bulk"
+    },
+    {
+      "id": "ff0dee1b-1735-4a6c-a290-479b6a6cc59c",
+      "department": "frozen",
+      "aisle": "chips pretzels",
+      "category": "meat seafood"
+    },
+    {
+      "id": "cf634e8d-fa20-4c63-ba59-abf3562b3a11",
+      "department": "deli",
+      "aisle": "energy granola bars",
+      "category": "bakery"
+    },
+    {
+      "id": "4d901c47-ad9d-4975-a6ea-d8ffe7cffd9d",
+      "department": "babies",
+      "aisle": "ice cream",
+      "category": "produce"
+    },
+    {
+      "id": "3f9f493b-4109-439c-b035-3bd1f610ac25",
+      "department": "bulk",
+      "aisle": "energy granola bars",
+      "category": "dairy eggs"
+    },
+    {
+      "id": "52fed724-2179-49ac-a6b3-fe23c0cbcb8b",
+      "department": "missing",
+      "aisle": "water seltzer sparkling water",
+      "category": "breakfast"
+    },
+    {
+      "id": "cc1364da-c037-4e64-8862-44c33526fec7",
+      "department": "babies",
+      "aisle": "frozen meals",
+      "category": "international"
+    }
+  ],
+  "Return": [
+    {
+      "id": "78253712-2858-4caf-828e-7506fe5defc5",
+      "reason": "defective"
+    },
+    {
+      "id": "3e9b95ae-1b63-4a09-8335-8023071154cd",
+      "reason": "defective"
+    },
+    {
+      "id": "ef746d2f-0547-4c62-a96a-cfd5862ace4a",
+      "reason": "quality_not_expected"
+    },
+    {
+      "id": "6f53e6c6-0063-4870-896e-7fe8a5049a3f",
+      "reason": "damaged_in_shipping"
+    },
+    {
+      "id": "ad6dd129-1264-4fea-b46a-3820b16dc48b",
+      "reason": "arrived_late"
+    },
+    {
+      "id": "67c40f2d-ccf8-4f95-b222-e1ad1373e9a7",
+      "reason": "too_large"
+    },
+    {
+      "id": "abb98315-a945-41f7-9cde-5fadaf3f4047",
+      "reason": "damaged_in_shipping"
+    },
+    {
+      "id": "0dc92dc2-fe2c-485d-94a6-1f83ff2f2ae6",
+      "reason": "arrived_late"
+    },
+    {
+      "id": "75ff76dc-7d46-49fe-a380-07cbb298168c",
+      "reason": "not_as_described"
+    },
+    {
+      "id": "2322dd15-5247-4eee-9b86-b0c771d4df11",
+      "reason": "better_price_found"
+    }
+  ],
+  "Shipment": [
+    {
+      "id": "b9dadcf0-e879-446b-a684-27e89ec4cf13",
+      "carrier": "Canada Post",
+      "tracking": "1Z483566694196"
+    },
+    {
+      "id": "21ef6b21-4c3d-4266-adae-b4554f6de5fa",
+      "carrier": "LaserShip",
+      "tracking": "TBA539041850692"
+    },
+    {
+      "id": "269f7913-8b68-4ff5-bbec-484a72fed1d8",
+      "carrier": "Amazon Logistics",
+      "tracking": "JJD103299475941"
+    },
+    {
+      "id": "12480e8f-f250-46f7-9660-7aa335558f29",
+      "carrier": "FedEx",
+      "tracking": "C1278779473684"
+    },
+    {
+      "id": "7210f260-54b4-4af3-b792-ac1b8129a272",
+      "carrier": "FedEx",
+      "tracking": "RR388264772933"
+    },
+    {
+      "id": "b7b6b8d8-4546-469d-bbf5-8a52be12d50b",
+      "carrier": "OnTrac",
+      "tracking": "9400732491379462"
+    },
+    {
+      "id": "8bc2cdb7-9046-4d65-81a6-8e8334ba9fc2",
+      "carrier": "Royal Mail",
+      "tracking": "JJD835403856395"
+    },
+    {
+      "id": "01e91b7a-535b-4117-a70d-8d70c3c17279",
+      "carrier": "DHL",
+      "tracking": "RR259863947083"
+    },
+    {
+      "id": "e63941d2-6e7c-4560-aa09-776a12d61fc1",
+      "carrier": "Amazon Logistics",
+      "tracking": "JJD726015684104"
+    },
+    {
+      "id": "fc2d36d3-bc02-4476-b6cd-c42ef67365cb",
+      "carrier": "DHL",
+      "tracking": "LS974062102548"
+    },
+    {
+      "id": "a3a2941d-83b0-4ed0-9de3-3367c7224444",
+      "carrier": "USPS",
+      "tracking": "9400396853937559"
+    },
+    {
+      "id": "796cdfc2-c7f1-4ca3-922c-a431f1d0a340",
+      "carrier": "LaserShip",
+      "tracking": "C1911911224880"
+    },
+    {
+      "id": "0659657f-8f0c-4df0-a7af-787cf3b09135",
+      "carrier": "Deutsche Post",
+      "tracking": "9400223655516200"
+    },
+    {
+      "id": "3cebbef4-c123-4858-bb35-d138fe23a60e",
+      "carrier": "Deutsche Post",
+      "tracking": "RR917878502052"
+    },
+    {
+      "id": "279a838d-218a-4552-b5e6-acf3d0d24d05",
+      "carrier": "FedEx",
+      "tracking": "9400466264136042"
+    }
+  ]
+}

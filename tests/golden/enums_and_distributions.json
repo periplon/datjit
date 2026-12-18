@@ -1,0 +1,2006 @@
+{
+  "EnumSampler": [
+    {
+      "id": "2722f9ac-69c7-4117-af52-f726c1bfc00e",
+      "color": "green",
+      "tier": "free",
+      "priority": "high",
+      "status": "done",
+      "mood": "sad"
+    },
+    {
+      "id": "7b025b1e-69b5-41f6-8e9d-094b2e1ebd59",
+      "color": "blue",
+      "tier": "free",
+      "priority": "medium",
+      "status": "done",
+      "mood": "neutral"
+    },
+    {
+      "id": "c9c2ad56-4216-428c-9dcc-5f36714bd79c",
+      "color": "red",
+      "tier": "free",
+      "priority": "low",
+      "status": "done",
+      "mood": "sad"
+    },
+    {
+      "id": "778daa55-169f-4f1d-97b8-2b0d56770391",
+      "color": "blue",
+      "tier": "free",
+      "priority": "high",
+      "status": "cancelled",
+      "mood": null
+    },
+    {
+      "id": "865e73ce-2b3e-47a9-a0e4-e4e35f9eb2a8",
+      "color": "green",
+      "tier": "free",
+      "priority": "critical",
+      "status": "done",
+      "mood": "sad"
+    },
+    {
+      "id": "739854af-a267-483a-9885-5cfe14eefd72",
+      "color": "green",
+      "tier": "free",
+      "priority": "critical",
+      "status": "in_progress",
+      "mood": null
+    },
+    {
+      "id": "304a28f4-bee2-40cb-9ac8-f8e150f27904",
+      "color": "yellow",
+      "tier": "enterprise",
+      "priority": "high",
+      "status": "todo",
+      "mood": null
+    },
+    {
+      "id": "be762173-395f-45a9-ab70-e298292209f7",
+      "color": "red",
+      "tier": "free",
+      "priority": "high",
+      "status": "in_progress",
+      "mood": "happy"
+    },
+    {
+      "id": "67551595-4f28-43b0-bb4c-bbede04e785d",
+      "color": "yellow",
+      "tier": "pro",
+      "priority": "critical",
+      "status": "done",
+      "mood": null
+    },
+    {
+      "id": "d6ba110d-2045-4990-8f61-f92184c9cfb4",
+      "color": "green",
+      "tier": "enterprise",
+      "priority": "medium",
+      "status": "in_progress",
+      "mood": null
+    },
+    {
+      "id": "7733de1a-a58f-4ebc-9c73-a1373d5772b3",
+      "color": "blue",
+      "tier": "free",
+      "priority": "critical",
+      "status": "done",
+      "mood": null
+    },
+    {
+      "id": "964f5179-3fab-4e37-b45a-0af522c851be",
+      "color": "yellow",
+      "tier": "free",
+      "priority": "high",
+      "status": "done",
+      "mood": "sad"
+    },
+    {
+      "id": "4faad0ea-b724-4b0d-834b-396d735a7f24",
+      "color": "yellow",
+      "tier": "free",
+      "priority": "high",
+      "status": "todo",
+      "mood": null
+    },
+    {
+      "id": "38b069a9-580c-424d-b22f-cee17480e902",
+      "color": "red",
+      "tier": "pro",
+      "priority": "low",
+      "status": "backlog",
+      "mood": "happy"
+    },
+    {
+      "id": "df76259c-0428-4c92-8e3c-bb5813f05438",
+      "color": "green",
+      "tier": "pro",
+      "priority": "low",
+      "status": "backlog",
+      "mood": "sad"
+    },
+    {
+      "id": "eb009624-22a4-4bcc-84c2-3520c52ea119",
+      "color": "yellow",
+      "tier": "pro",
+      "priority": "high",
+      "status": "in_progress",
+      "mood": null
+    },
+    {
+      "id": "a61c6780-fb59-4245-aff8-fbc8cb590902",
+      "color": "red",
+      "tier": "pro",
+      "priority": "low",
+      "status": "todo",
+      "mood": "happy"
+    },
+    {
+      "id": "68b2918c-0be6-446e-8462-9cd210c9837c",
+      "color": "blue",
+      "tier": "enterprise",
+      "priority": "low",
+      "status": "review",
+      "mood": "sad"
+    },
+    {
+      "id": "f0349c6f-21db-4b45-9c62-ec98a3a21545",
+      "color": "red",
+      "tier": "pro",
+      "priority": "critical",
+      "status": "done",
+      "mood": "sad"
+    },
+    {
+      "id": "66b797fd-c9c1-4b7f-b048-82d0f8e646ac",
+      "color": "green",
+      "tier": "pro",
+      "priority": "high",
+      "status": "review",
+      "mood": "neutral"
+    },
+    {
+      "id": "7572b5eb-9355-4ece-a2e3-15ff6e1e1e12",
+      "color": "green",
+      "tier": "free",
+      "priority": "low",
+      "status": "in_progress",
+      "mood": null
+    },
+    {
+      "id": "6c34b19c-6868-4863-86ad-a18e8eb2b540",
+      "color": "red",
+      "tier": "pro",
+      "priority": "medium",
+      "status": "done",
+      "mood": null
+    },
+    {
+      "id": "080731b2-5214-4336-8092-7ba06256bdb0",
+      "color": "blue",
+      "tier": "free",
+      "priority": "high",
+      "status": "review",
+      "mood": "happy"
+    },
+    {
+      "id": "f4860170-a3bd-4acf-af4e-f2a14f4b0b20",
+      "color": "yellow",
+      "tier": "free",
+      "priority": "critical",
+      "status": "done",
+      "mood": "happy"
+    },
+    {
+      "id": "84b5c299-f8df-4806-8046-3fc7634a0655",
+      "color": "yellow",
+      "tier": "free",
+      "priority": "high",
+      "status": "in_progress",
+      "mood": null
+    },
+    {
+      "id": "29e8248d-213f-416e-be0a-21250a6df57a",
+      "color": "green",
+      "tier": "free",
+      "priority": "critical",
+      "status": "done",
+      "mood": null
+    },
+    {
+      "id": "c15ed2b0-1094-4246-8fed-d0e0a441d4c8",
+      "color": "red",
+      "tier": "enterprise",
+      "priority": "high",
+      "status": "done",
+      "mood": null
+    },
+    {
+      "id": "5a3d4d7c-fd9d-4328-9d4f-abdb003f0b5a",
+      "color": "red",
+      "tier": "free",
+      "priority": "medium",
+      "status": "todo",
+      "mood": null
+    },
+    {
+      "id": "ebab7619-8e3f-4d50-948b-553547e0e7b0",
+      "color": "green",
+      "tier": "pro",
+      "priority": "critical",
+      "status": "in_progress",
+      "mood": "sad"
+    },
+    {
+      "id": "dcc7885f-b0ba-4d55-94aa-7557df468f21",
+      "color": "blue",
+      "tier": "free",
+      "priority": "high",
+      "status": "done",
+      "mood": "neutral"
+    },
+    {
+      "id": "39d9e1f7-8a2c-4de9-a949-2c5edede57ad",
+      "color": "red",
+      "tier": "free",
+      "priority": "medium",
+      "status": "review",
+      "mood": null
+    },
+    {
+      "id": "140cfd6f-9e9b-43fe-b594-c33e9b81b01b",
+      "color": "green",
+      "tier": "free",
+      "priority": "low",
+      "status": "done",
+      "mood": "sad"
+    },
+    {
+      "id": "c935850c-35dd-44a9-bb24-ac42781f8806",
+      "color": "yellow",
+      "tier": "pro",
+      "priority": "low",
+      "status": "in_progress",
+      "mood": "happy"
+    },
+    {
+      "id": "fb923cc4-e793-4293-a8bf-b954099e3067",
+      "color": "green",
+      "tier": "free",
+      "priority": "medium",
+      "status": "cancelled",
+      "mood": "sad"
+    },
+    {
+      "id": "e7929e9d-dc89-4d38-9de9-b13e9cbffee6",
+      "color": "green",
+      "tier": "pro",
+      "priority": "critical",
+      "status": "backlog",
+      "mood": "neutral"
+    },
+    {
+      "id": "88a2663f-7904-468b-8064-e575270c461b",
+      "color": "red",
+      "tier": "free",
+      "priority": "medium",
+      "status": "done",
+      "mood": "neutral"
+    },
+    {
+      "id": "f48145f6-9fa1-4d30-b615-3ca694260016",
+      "color": "yellow",
+      "tier": "free",
+      "priority": "critical",
+      "status": "done",
+      "mood": "sad"
+    },
+    {
+      "id": "aa0dd4dd-da24-4613-8ed8-32b822e530ba",
+      "color": "red",
+      "tier": "free",
+      "priority": "medium",
+      "status": "done",
+      "mood": "sad"
+    },
+    {
+      "id": "2d51a84d-6978-4476-89fa-7d10be9ea21c",
+      "color": "blue",
+      "tier": "free",
+      "priority": "high",
+      "status": "done",
+      "mood": null
+    },
+    {
+      "id": "14efc53e-1878-4b35-9bb6-9509e6c451fe",
+      "color": "blue",
+      "tier": "free",
+      "priority": "low",
+      "status": "backlog",
+      "mood": "neutral"
+    },
+    {
+      "id": "702185bc-6cd9-4668-abfb-b82a74817070",
+      "color": "red",
+      "tier": "free",
+      "priority": "medium",
+      "status": "done",
+      "mood": "sad"
+    },
+    {
+      "id": "4b6dc884-7277-45fb-bec4-76419ebd93b1",
+      "color": "red",
+      "tier": "free",
+      "priority": "low",
+      "status": "backlog",
+      "mood": "neutral"
+    },
+    {
+      "id": "71e11664-4fa0-4724-978a-09023cf56fd1",
+      "color": "yellow",
+      "tier": "free",
+      "priority": "critical",
+      "status": "done",
+      "mood": "sad"
+    },
+    {
+      "id": "b85ff199-369f-4557-93f2-415aa427c27d",
+      "color": "green",
+      "tier": "free",
+      "priority": "high",
+      "status": "done",
+      "mood": "happy"
+    },
+    {
+      "id": "ec732e25-aa65-46b3-9d31-d3d25c5b9bc1",
+      "color": "yellow",
+      "tier": "pro",
+      "priority": "critical",
+      "status": "cancelled",
+      "mood": null
+    },
+    {
+      "id": "ff955b02-cbd4-4a8f-a6fa-e60892902a6d",
+      "color": "red",
+      "tier": "free",
+      "priority": "low",
+      "status": "in_progress",
+      "mood": "neutral"
+    },
+    {
+      "id": "0f36333d-8593-45f9-96d5-ef2919a59fa9",
+      "color": "green",
+      "tier": "free",
+      "priority": "high",
+      "status": "in_progress",
+      "mood": null
+    },
+    {
+      "id": "5970098f-5673-4f90-a33d-45f3aee8f41a",
+      "color": "green",
+      "tier": "free",
+      "priority": "critical",
+      "status": "review",
+      "mood": "happy"
+    },
+    {
+      "id": "0f5b1053-fe02-4a4c-b1b7-6448cb2c391f",
+      "color": "green",
+      "tier": "enterprise",
+      "priority": "high",
+      "status": "in_progress",
+      "mood": null
+    },
+    {
+      "id": "9325a636-133f-4d15-9de9-5428a8f65289",
+      "color": "green",
+      "tier": "free",
+      "priority": "high",
+      "status": "done",
+      "mood": null
+    },
+    {
+      "id": "d4c87ebe-7f79-43c8-b32a-b8eba9db92a2",
+      "color": "red",
+      "tier": "free",
+      "priority": "medium",
+      "status": "done",
+      "mood": "happy"
+    },
+    {
+      "id": "2e053712-8bdd-4b26-b928-7ecfc2a3c287",
+      "color": "yellow",
+      "tier": "free",
+      "priority": "high",
+      "status": "backlog",
+      "mood": null
+    },
+    {
+      "id": "31140655-4bf4-412b-8f9c-9096d7dc8174",
+      "color": "yellow",
+      "tier": "free",
+      "priority": "medium",
+      "status": "in_progress",
+      "mood": "happy"
+    },
+    {
+      "id": "362dc80f-a9d3-40cf-8ef4-6a6fec3c5efe",
+      "color": "green",
+      "tier": "free",
+      "priority": "high",
+      "status": "done",
+      "mood": "happy"
+    },
+    {
+      "id": "7dec9ff1-85c0-4e6d-af99-ee16f33fb84b",
+      "color": "blue",
+      "tier": "free",
+      "priority": "low",
+      "status": "todo",
+      "mood": null
+    },
+    {
+      "id": "9fc84d08-1e81-4ea0-9c29-ca2d8cc10510",
+      "color": "yellow",
+      "tier": "pro",
+      "priority": "critical",
+      "status": "review",
+      "mood": "happy"
+    },
+    {
+      "id": "3253cd06-88b2-4684-a33e-796a02b5336a",
+      "color": "blue",
+      "tier": "free",
+      "priority": "low",
+      "status": "todo",
+      "mood": null
+    },
+    {
+      "id": "9b73da83-bbb8-4096-9660-1bb944f2ecbb",
+      "color": "green",
+      "tier": "free",
+      "priority": "critical",
+      "status": "todo",
+      "mood": "happy"
+    },
+    {
+      "id": "1b29ba2b-67ad-4693-b57e-eb496a137f4d",
+      "color": "green",
+      "tier": "free",
+      "priority": "critical",
+      "status": "in_progress",
+      "mood": "sad"
+    },
+    {
+      "id": "df5019bb-0609-4897-b011-b4c559177a1a",
+      "color": "blue",
+      "tier": "pro",
+      "priority": "high",
+      "status": "done",
+      "mood": null
+    },
+    {
+      "id": "f3365ca9-70bc-4136-a2f0-62722f31c28c",
+      "color": "yellow",
+      "tier": "free",
+      "priority": "low",
+      "status": "todo",
+      "mood": null
+    },
+    {
+      "id": "9f32964b-fd2e-44f3-a602-24afd36efdd0",
+      "color": "red",
+      "tier": "free",
+      "priority": "low",
+      "status": "in_progress",
+      "mood": null
+    },
+    {
+      "id": "1f1f0f51-17a0-409c-8cd9-dcf393db41e3",
+      "color": "yellow",
+      "tier": "free",
+      "priority": "low",
+      "status": "in_progress",
+      "mood": null
+    },
+    {
+      "id": "517928a2-6f91-45a7-93d9-54d39a2a270c",
+      "color": "green",
+      "tier": "free",
+      "priority": "high",
+      "status": "cancelled",
+      "mood": null
+    },
+    {
+      "id": "0e91685a-d377-474c-8f5a-9feb683302f0",
+      "color": "yellow",
+      "tier": "free",
+      "priority": "high",
+      "status": "backlog",
+      "mood": "happy"
+    },
+    {
+      "id": "10243a89-75c9-4def-a5e8-f476cf618359",
+      "color": "green",
+      "tier": "free",
+      "priority": "critical",
+      "status": "review",
+      "mood": null
+    },
+    {
+      "id": "edfee7ee-d143-4c39-9732-d176e807991a",
+      "color": "yellow",
+      "tier": "pro",
+      "priority": "medium",
+      "status": "in_progress",
+      "mood": "sad"
+    },
+    {
+      "id": "90034c58-0f6d-41ef-9e18-64f0debffdea",
+      "color": "green",
+      "tier": "free",
+      "priority": "medium",
+      "status": "done",
+      "mood": null
+    },
+    {
+      "id": "316d9c4c-dd88-4e43-84bd-cd1782f64629",
+      "color": "blue",
+      "tier": "free",
+      "priority": "critical",
+      "status": "todo",
+      "mood": "neutral"
+    },
+    {
+      "id": "5c875d61-42ec-4fe5-9452-17bad6936952",
+      "color": "blue",
+      "tier": "free",
+      "priority": "low",
+      "status": "backlog",
+      "mood": "neutral"
+    },
+    {
+      "id": "02b4247c-fe1c-497b-9f0d-5aacfb20ad48",
+      "color": "red",
+      "tier": "enterprise",
+      "priority": "high",
+      "status": "in_progress",
+      "mood": "neutral"
+    },
+    {
+      "id": "4e1eba4a-aab4-4283-ace2-572275042c93",
+      "color": "yellow",
+      "tier": "enterprise",
+      "priority": "low",
+      "status": "cancelled",
+      "mood": "sad"
+    },
+    {
+      "id": "81ec6671-c2ae-47e7-8822-cf6f373fa2c4",
+      "color": "blue",
+      "tier": "free",
+      "priority": "critical",
+      "status": "done",
+      "mood": "sad"
+    },
+    {
+      "id": "a3ee57b2-23f5-4ace-8b5a-31a8b1373311",
+      "color": "red",
+      "tier": "enterprise",
+      "priority": "medium",
+      "status": "done",
+      "mood": "neutral"
+    },
+    {
+      "id": "a3efa5ee-55c4-4485-a0d2-fecb10f40691",
+      "color": "green",
+      "tier": "free",
+      "priority": "high",
+      "status": "done",
+      "mood": null
+    },
+    {
+      "id": "58036161-0e07-4b7e-9568-3934e3d1a1de",
+      "color": "green",
+      "tier": "free",
+      "priority": "critical",
+      "status": "in_progress",
+      "mood": "neutral"
+    },
+    {
+      "id": "c6ed728d-42a9-4fd7-b729-b7932cfa008c",
+      "color": "blue",
+      "tier": "free",
+      "priority": "high",
+      "status": "backlog",
+      "mood": "sad"
+    },
+    {
+      "id": "9ff1c63c-45f5-4979-b8ba-a04c149d8bd0",
+      "color": "green",
+      "tier": "pro",
+      "priority": "critical",
+      "status": "done",
+      "mood": null
+    },
+    {
+      "id": "7f6365dd-6b12-4753-b790-93660943890b",
+      "color": "blue",
+      "tier": "free",
+      "priority": "high",
+      "status": "backlog",
+      "mood": null
+    },
+    {
+      "id": "4bfe537f-83cd-419f-a2c5-5bf7833e4598",
+      "color": "blue",
+      "tier": "free",
+      "priority": "high",
+      "status": "backlog",
+      "mood": null
+    },
+    {
+      "id": "25459adc-6364-441d-ae98-efffa45a5556",
+      "color": "green",
+      "tier": "pro",
+      "priority": "medium",
+      "status": "cancelled",
+      "mood": "sad"
+    },
+    {
+      "id": "7ab7247e-6556-4e5b-900a-eb6bf95be485",
+      "color": "red",
+      "tier": "free",
+      "priority": "medium",
+      "status": "done",
+      "mood": "neutral"
+    },
+    {
+      "id": "faf18b33-9628-4db0-9179-325b0787b4a1",
+      "color": "yellow",
+      "tier": "free",
+      "priority": "high",
+      "status": "in_progress",
+      "mood": null
+    },
+    {
+      "id": "1b60c62f-18c6-4500-a66e-bc40e3edd286",
+      "color": "yellow",
+      "tier": "pro",
+      "priority": "high",
+      "status": "todo",
+      "mood": "happy"
+    },
+    {
+      "id": "e2e762e8-2ad3-4251-8e60-5e7ba2243a69",
+      "color": "yellow",
+      "tier": "pro",
+      "priority": "medium",
+      "status": "done",
+      "mood": null
+    },
+    {
+      "id": "7f435aa9-b380-47b0-b4c3-93555117dc77",
+      "color": "blue",
+      "tier": "pro",
+      "priority": "critical",
+      "status": "review",
+      "mood": "happy"
+    },
+    {
+      "id": "fc67e80f-53bc-4417-8084-e93e166f1d08",
+      "color": "yellow",
+      "tier": "pro",
+      "priority": "critical",
+      "status": "in_progress",
+      "mood": null
+    },
+    {
+      "id": "a65cf4cd-6369-4e55-9625-313e57b65247",
+      "color": "yellow",
+      "tier": "pro",
+      "priority": "high",
+      "status": "done",
+      "mood": "happy"
+    },
+    {
+      "id": "4c92abd4-8feb-4287-be53-15fa3fccd612",
+      "color": "green",
+      "tier": "enterprise",
+      "priority": "low",
+      "status": "in_progress",
+      "mood": "sad"
+    },
+    {
+      "id": "e25b52bd-afa7-4d0f-8dbb-bf6b5a758226",
+      "color": "blue",
+      "tier": "pro",
+      "priority": "medium",
+      "status": "backlog",
+      "mood": null
+    },
+    {
+      "id": "ff3c345e-8364-4525-85ec-4c960e60f3c3",
+      "color": "yellow",
+      "tier": "free",
+      "priority": "high",
+      "status": "done",
+      "mood": null
+    },
+    {
+      "id": "909f2ca3-7ed3-482b-922e-8d9b0365b948",
+      "color": "red",
+      "tier": "free",
+      "priority": "medium",
+      "status": "done",
+      "mood": "sad"
+    },
+    {
+      "id": "1f0e9023-5e13-44e9-9e0b-dd893dd149e6",
+      "color": "yellow",
+      "tier": "free",
+      "priority": "high",
+      "status": "done",
+      "mood": "sad"
+    },
+    {
+      "id": "0c0f7458-0019-4ee0-8515-0559382d2284",
+      "color": "red",
+      "tier": "free",
+      "priority": "medium",
+      "status": "in_progress",
+      "mood": null
+    },
+    {
+      "id": "e082b2b1-7b95-4117-af4d-6fb0231eef08",
+      "color": "blue",
+      "tier": "pro",
+      "priority": "medium",
+      "status": "done",
+      "mood": "sad"
+    },
+    {
+      "id": "87de25cd-2ac4-4edf-8795-d646a811314e",
+      "color": "red",
+      "tier": "free",
+      "priority": "high",
+      "status": "done",
+      "mood": null
+    },
+    {
+      "id": "85ed6e2d-6f88-4356-8f36-de0e37fc6ed1",
+      "color": "blue",
+      "tier": "free",
+      "priority": "low",
+      "status": "todo",
+      "mood": "neutral"
+    },
+    {
+      "id": "cf04ffef-9089-45ac-8089-82a22a414269",
+      "color": "yellow",
+      "tier": "free",
+      "priority": "medium",
+      "status": "in_progress",
+      "mood": "neutral"
+    },
+    {
+      "id": "a4a90499-9e09-48f3-8579-1223010f95b9",
+      "color": "blue",
+      "tier": "free",
+      "priority": "medium",
+      "status": "in_progress",
+      "mood": "sad"
+    },
+    {
+      "id": "56266f54-56fd-4010-a2fd-6dda1fd54c64",
+      "color": "yellow",
+      "tier": "free",
+      "priority": "high",
+      "status": "backlog",
+      "mood": "sad"
+    }
+  ],
+  "DistSampler": [
+    {
+      "id": "8eab1d4a-7584-482a-a612-52e9def6a445",
+      "score": 45,
+      "income": 1900.59,
+      "wait_time": 0.51,
+      "attempts": 1,
+      "rank": 2,
+      "temperature": 36,
+      "optional_name": "Handler action cloud display",
+      "optional_score": 65,
+      "optional_flag": true
+    },
+    {
+      "id": "1dea0168-15ca-427a-9d97-24b46bde85bb",
+      "score": 71,
+      "income": 150.48,
+      "wait_time": 1.62,
+      "attempts": 1,
+      "rank": 4,
+      "temperature": 78,
+      "optional_name": null,
+      "optional_score": 32,
+      "optional_flag": true
+    },
+    {
+      "id": "2bd9f08f-4098-4855-91d7-e17d3258c197",
+      "score": 36,
+      "income": 130.32,
+      "wait_time": 1.51,
+      "attempts": 9,
+      "rank": 7,
+      "temperature": 44,
+      "optional_name": null,
+      "optional_score": 20,
+      "optional_flag": null
+    },
+    {
+      "id": "b39a8ff6-522f-472a-9b33-5ce96e6784ee",
+      "score": 42,
+      "income": 79.51,
+      "wait_time": 0.86,
+      "attempts": 1,
+      "rank": 8,
+      "temperature": 0,
+      "optional_name": "Quota version parser snapshot",
+      "optional_score": 3,
+      "optional_flag": false
+    },
+    {
+      "id": "26ebcf7d-a055-4797-a4ca-d44b05199580",
+      "score": 33,
+      "income": 2067.81,
+      "wait_time": 0.96,
+      "attempts": 1,
+      "rank": 1,
+      "temperature": 18,
+      "optional_name": "Alert market path setup secure",
+      "optional_score": 86,
+      "optional_flag": null
+    },
+    {
+      "id": "b8aede46-7211-436f-9da6-d97bd7ab468e",
+      "score": 55,
+      "income": 5468.37,
+      "wait_time": 0.82,
+      "attempts": 1,
+      "rank": 2,
+      "temperature": 20,
+      "optional_name": "Batch request note network",
+      "optional_score": 34,
+      "optional_flag": true
+    },
+    {
+      "id": "7c94ed25-9e29-49d3-8ff7-75e854cc51c8",
+      "score": 41,
+      "income": 165.52,
+      "wait_time": 0.69,
+      "attempts": 1,
+      "rank": 1,
+      "temperature": 32,
+      "optional_name": null,
+      "optional_score": null,
+      "optional_flag": null
+    },
+    {
+      "id": "40585cd7-3fa3-49c1-a841-dbb22d150b92",
+      "score": 34,
+      "income": 645.99,
+      "wait_time": 0.85,
+      "attempts": 1,
+      "rank": 2,
+      "temperature": 22,
+      "optional_name": "Review process design standard",
+      "optional_score": 13,
+      "optional_flag": false
+    },
+    {
+      "id": "26fa5ac8-fcd5-4f04-95c2-f972ec93e0ca",
+      "score": 43,
+      "income": 1078.33,
+      "wait_time": 0.21,
+      "attempts": 2,
+      "rank": 3,
+      "temperature": 22,
+      "optional_name": null,
+      "optional_score": null,
+      "optional_flag": false
+    },
+    {
+      "id": "4376e167-abe0-4013-bf53-1d73a2ac354f",
+      "score": 70,
+      "income": 40.19,
+      "wait_time": 0.24,
+      "attempts": 1,
+      "rank": 1,
+      "temperature": 72,
+      "optional_name": null,
+      "optional_score": null,
+      "optional_flag": null
+    },
+    {
+      "id": "ca98fbd9-7d3e-476d-8f4c-949ecc14e536",
+      "score": 24,
+      "income": 3.77,
+      "wait_time": 0.1,
+      "attempts": 2,
+      "rank": 1,
+      "temperature": 28,
+      "optional_name": "Vendor link handler launch",
+      "optional_score": 69,
+      "optional_flag": false
+    },
+    {
+      "id": "78a1eb36-4f94-423e-9efd-70c028f349bf",
+      "score": 77,
+      "income": 1.52,
+      "wait_time": 0.07,
+      "attempts": 1,
+      "rank": 1,
+      "temperature": 6,
+      "optional_name": "Display trigger upload item",
+      "optional_score": 14,
+      "optional_flag": false
+    },
+    {
+      "id": "a944aaee-763e-49c5-ba2d-d77c4393e313",
+      "score": 73,
+      "income": 123.83,
+      "wait_time": 0.42,
+      "attempts": 1,
+      "rank": 4,
+      "temperature": 96,
+      "optional_name": null,
+      "optional_score": null,
+      "optional_flag": null
+    },
+    {
+      "id": "e1b7a773-3371-440d-9e52-4c28af61a719",
+      "score": 79,
+      "income": 4912.27,
+      "wait_time": 2.39,
+      "attempts": 3,
+      "rank": 2,
+      "temperature": 53,
+      "optional_name": "Job query audit static notify",
+      "optional_score": null,
+      "optional_flag": true
+    },
+    {
+      "id": "5506ea96-f5a8-4a9f-85fe-211398bf0617",
+      "score": 47,
+      "income": 251.7,
+      "wait_time": 0.12,
+      "attempts": 1,
+      "rank": 11,
+      "temperature": 81,
+      "optional_name": null,
+      "optional_score": null,
+      "optional_flag": false
+    },
+    {
+      "id": "5f4e7cbb-3d91-449c-880f-e392644c6efa",
+      "score": 42,
+      "income": 54.13,
+      "wait_time": 0.25,
+      "attempts": 1,
+      "rank": 4,
+      "temperature": 70,
+      "optional_name": "Launch main trigger output",
+      "optional_score": 82,
+      "optional_flag": null
+    },
+    {
+      "id": "84a27c4b-1eaa-4cb6-841a-3762df5c81de",
+      "score": 55,
+      "income": 1365.15,
+      "wait_time": 0.02,
+      "attempts": 3,
+      "rank": 1,
+      "temperature": 71,
+      "optional_name": "Batch order batch stream beta",
+      "optional_score": 72,
+      "optional_flag": null
+    },
+    {
+      "id": "14ccaac5-bad7-4e70-bd4e-d9c546fb0650",
+      "score": 31,
+      "income": 11089.25,
+      "wait_time": 0.12,
+      "attempts": 1,
+      "rank": 1,
+      "temperature": 72,
+      "optional_name": null,
+      "optional_score": 85,
+      "optional_flag": true
+    },
+    {
+      "id": "99e0c79e-b0de-431b-80a5-1bbb419d6f27",
+      "score": 42,
+      "income": 118.07,
+      "wait_time": 0.18,
+      "attempts": 1,
+      "rank": 1,
+      "temperature": 3,
+      "optional_name": "Input task simple cache",
+      "optional_score": 68,
+      "optional_flag": null
+    },
+    {
+      "id": "71ba99ff-51e2-4c55-8034-d84fafceaa93",
+      "score": 47,
+      "income": 242.01,
+      "wait_time": 0.86,
+      "attempts": 11,
+      "rank": 1,
+      "temperature": 37,
+      "optional_name": null,
+      "optional_score": 95,
+      "optional_flag": null
+    },
+    {
+      "id": "3d2902f3-18de-4b15-b860-5da320698fb0",
+      "score": 46,
+      "income": 380.35,
+      "wait_time": 0.03,
+      "attempts": 1,
+      "rank": 2,
+      "temperature": 86,
+      "optional_name": "Platform resource manual build",
+      "optional_score": null,
+      "optional_flag": true
+    },
+    {
+      "id": "1cdebc96-3dd5-4a2d-9814-6ab1845f289b",
+      "score": 34,
+      "income": 100.04,
+      "wait_time": 0.47,
+      "attempts": 1,
+      "rank": 1,
+      "temperature": 70,
+      "optional_name": null,
+      "optional_score": 83,
+      "optional_flag": null
+    },
+    {
+      "id": "3303484d-6ef4-4caa-990a-4850d9ae1589",
+      "score": 65,
+      "income": 3309.79,
+      "wait_time": 2.15,
+      "attempts": 4,
+      "rank": 12,
+      "temperature": 8,
+      "optional_name": null,
+      "optional_score": null,
+      "optional_flag": true
+    },
+    {
+      "id": "47fe4126-787f-426a-a650-d3026207ec40",
+      "score": 32,
+      "income": 993.1,
+      "wait_time": 0.28,
+      "attempts": 1,
+      "rank": 2,
+      "temperature": 20,
+      "optional_name": "Stream project index archive",
+      "optional_score": 18,
+      "optional_flag": null
+    },
+    {
+      "id": "4205974c-8747-4dd4-a3fb-2df993d2c46c",
+      "score": 33,
+      "income": 78.71,
+      "wait_time": 0.12,
+      "attempts": 1,
+      "rank": 1,
+      "temperature": 70,
+      "optional_name": "Config panel service file",
+      "optional_score": 91,
+      "optional_flag": null
+    },
+    {
+      "id": "bae884bd-9cbb-4096-bd3e-f4143a33320a",
+      "score": 48,
+      "income": 24004.72,
+      "wait_time": 1.05,
+      "attempts": 1,
+      "rank": 7,
+      "temperature": 17,
+      "optional_name": "Domain version storage launch",
+      "optional_score": 46,
+      "optional_flag": false
+    },
+    {
+      "id": "ca269852-72bd-46d9-b30c-fac64571ab1e",
+      "score": 49,
+      "income": 5743.07,
+      "wait_time": 0.67,
+      "attempts": 5,
+      "rank": 8,
+      "temperature": 12,
+      "optional_name": "Market install default",
+      "optional_score": null,
+      "optional_flag": false
+    },
+    {
+      "id": "fd13b065-ed0e-4107-92c4-2d72ff546f4b",
+      "score": 33,
+      "income": 328.59,
+      "wait_time": 0.51,
+      "attempts": 1,
+      "rank": 34,
+      "temperature": 24,
+      "optional_name": null,
+      "optional_score": null,
+      "optional_flag": false
+    },
+    {
+      "id": "ccc9fd1c-1bcf-4991-b760-e3fcc1146d68",
+      "score": 64,
+      "income": 3755.24,
+      "wait_time": 0.31,
+      "attempts": 7,
+      "rank": 2,
+      "temperature": 81,
+      "optional_name": null,
+      "optional_score": 27,
+      "optional_flag": true
+    },
+    {
+      "id": "79310131-3b1b-4e3d-8f97-916ac0168c8f",
+      "score": 61,
+      "income": 71.46,
+      "wait_time": 0.49,
+      "attempts": 1,
+      "rank": 49,
+      "temperature": 69,
+      "optional_name": "Open trace form view local",
+      "optional_score": 79,
+      "optional_flag": null
+    },
+    {
+      "id": "79893be6-7310-4809-b942-5cbcef6519da",
+      "score": 38,
+      "income": 135.63,
+      "wait_time": 0.87,
+      "attempts": 1,
+      "rank": 79,
+      "temperature": 75,
+      "optional_name": null,
+      "optional_score": null,
+      "optional_flag": false
+    },
+    {
+      "id": "abaf08b9-de9e-4611-b5f9-744736c53321",
+      "score": 28,
+      "income": 7.3,
+      "wait_time": 0.04,
+      "attempts": 6,
+      "rank": 1,
+      "temperature": 72,
+      "optional_name": null,
+      "optional_score": 86,
+      "optional_flag": null
+    },
+    {
+      "id": "6b0badc8-07b2-4a8b-8216-0a8ac6712cbe",
+      "score": 72,
+      "income": 500.85,
+      "wait_time": 1.57,
+      "attempts": 1,
+      "rank": 16,
+      "temperature": 62,
+      "optional_name": "Plugin path global admin view",
+      "optional_score": null,
+      "optional_flag": false
+    },
+    {
+      "id": "734f7a1a-ccbb-4eb8-8359-4f040fe28c47",
+      "score": 52,
+      "income": 116423.73,
+      "wait_time": 0.04,
+      "attempts": 1,
+      "rank": 18,
+      "temperature": 18,
+      "optional_name": null,
+      "optional_score": 26,
+      "optional_flag": false
+    },
+    {
+      "id": "69146648-051d-4bbc-b1a6-380060e6fa75",
+      "score": 39,
+      "income": 821.98,
+      "wait_time": 0.88,
+      "attempts": 1,
+      "rank": 1,
+      "temperature": 4,
+      "optional_name": "Market simple mobile product",
+      "optional_score": 43,
+      "optional_flag": true
+    },
+    {
+      "id": "38e00392-0fd0-48ad-9593-c2b4e81f14b9",
+      "score": 39,
+      "income": 3658.62,
+      "wait_time": 0.69,
+      "attempts": 10,
+      "rank": 1,
+      "temperature": 18,
+      "optional_name": "Token release scope deploy",
+      "optional_score": 40,
+      "optional_flag": null
+    },
+    {
+      "id": "433d9d97-83a0-45b7-8cc6-693308cdd1c4",
+      "score": 67,
+      "income": 220.49,
+      "wait_time": 1.44,
+      "attempts": 1,
+      "rank": 1,
+      "temperature": 25,
+      "optional_name": "Product batch object build",
+      "optional_score": 31,
+      "optional_flag": false
+    },
+    {
+      "id": "c6a91406-6a1b-4313-baa7-bf2fc51b49ae",
+      "score": 53,
+      "income": 2800.04,
+      "wait_time": 0.9,
+      "attempts": 1,
+      "rank": 2,
+      "temperature": 88,
+      "optional_name": null,
+      "optional_score": 24,
+      "optional_flag": true
+    },
+    {
+      "id": "f6201fd9-f0c3-4d22-8af0-23a78bf8d15c",
+      "score": 55,
+      "income": 8.92,
+      "wait_time": 0.04,
+      "attempts": 1,
+      "rank": 3,
+      "temperature": 14,
+      "optional_name": "Input cluster asset template",
+      "optional_score": 30,
+      "optional_flag": true
+    },
+    {
+      "id": "1c11c7d4-ef7a-404d-a571-948d3ab3831b",
+      "score": 51,
+      "income": 2457.89,
+      "wait_time": 0.31,
+      "attempts": 1,
+      "rank": 3,
+      "temperature": 79,
+      "optional_name": "Final payment state upload",
+      "optional_score": null,
+      "optional_flag": false
+    },
+    {
+      "id": "ffeb7655-df3b-42fc-a91a-205c664222d9",
+      "score": 47,
+      "income": 2236.92,
+      "wait_time": 1.81,
+      "attempts": 2,
+      "rank": 87,
+      "temperature": 23,
+      "optional_name": "Field snapshot input engine",
+      "optional_score": null,
+      "optional_flag": true
+    },
+    {
+      "id": "45125eff-e0a4-4e18-b169-b65aa8030970",
+      "score": 53,
+      "income": 15.99,
+      "wait_time": 0.55,
+      "attempts": 1,
+      "rank": 6,
+      "temperature": 38,
+      "optional_name": "Local secure data note source",
+      "optional_score": 99,
+      "optional_flag": null
+    },
+    {
+      "id": "777cefe7-b339-48c7-93f0-449475035a23",
+      "score": 39,
+      "income": 282.94,
+      "wait_time": 0.01,
+      "attempts": 1,
+      "rank": 1,
+      "temperature": 72,
+      "optional_name": null,
+      "optional_score": 54,
+      "optional_flag": null
+    },
+    {
+      "id": "cced2b93-5b4f-4749-960c-7f49147f51c2",
+      "score": 54,
+      "income": 11.63,
+      "wait_time": 0.28,
+      "attempts": 1,
+      "rank": 3,
+      "temperature": 94,
+      "optional_name": "Flow manage profile sync draft",
+      "optional_score": 57,
+      "optional_flag": false
+    },
+    {
+      "id": "b1e075a2-bf89-446c-91fd-b5347a7d680d",
+      "score": 40,
+      "income": 107562.57,
+      "wait_time": 0.83,
+      "attempts": 1,
+      "rank": 2,
+      "temperature": 29,
+      "optional_name": "Simple match stage render",
+      "optional_score": 13,
+      "optional_flag": false
+    },
+    {
+      "id": "b3cbbd04-989f-45c9-bb06-4b7f6f6d7edb",
+      "score": 69,
+      "income": 243.32,
+      "wait_time": 1.11,
+      "attempts": 1,
+      "rank": 3,
+      "temperature": 81,
+      "optional_name": "Scope error layer parser state",
+      "optional_score": 16,
+      "optional_flag": null
+    },
+    {
+      "id": "3839100d-5475-4e53-ab1b-ae2464b6b039",
+      "score": 53,
+      "income": 82.02,
+      "wait_time": 0.11,
+      "attempts": 2,
+      "rank": 2,
+      "temperature": 1,
+      "optional_name": "Load record role master setup",
+      "optional_score": 88,
+      "optional_flag": false
+    },
+    {
+      "id": "1c769fed-5af5-42e1-a0d0-f58b4db7d2dd",
+      "score": 27,
+      "income": 180.13,
+      "wait_time": 0.18,
+      "attempts": 1,
+      "rank": 3,
+      "temperature": 12,
+      "optional_name": "Version session style package",
+      "optional_score": 70,
+      "optional_flag": null
+    },
+    {
+      "id": "32971198-3fe8-46ef-89a1-4817b6d3f020",
+      "score": 22,
+      "income": 1050.16,
+      "wait_time": 0.11,
+      "attempts": 1,
+      "rank": 7,
+      "temperature": 0,
+      "optional_name": null,
+      "optional_score": 44,
+      "optional_flag": false
+    },
+    {
+      "id": "ef14088c-b967-47eb-9804-e68bbddad3f4",
+      "score": 33,
+      "income": 15.44,
+      "wait_time": 0.16,
+      "attempts": 1,
+      "rank": 1,
+      "temperature": 37,
+      "optional_name": null,
+      "optional_score": 93,
+      "optional_flag": null
+    },
+    {
+      "id": "db6a1b24-a0ce-4ad0-a47b-ef6391c20f9a",
+      "score": 27,
+      "income": 60.51,
+      "wait_time": 1.26,
+      "attempts": 1,
+      "rank": 1,
+      "temperature": 82,
+      "optional_name": "Script host backup field",
+      "optional_score": 5,
+      "optional_flag": false
+    },
+    {
+      "id": "b41963f1-5e50-40f6-a2ac-de053b0f9133",
+      "score": 53,
+      "income": 4542.29,
+      "wait_time": 0.89,
+      "attempts": 8,
+      "rank": 1,
+      "temperature": 26,
+      "optional_name": "Scope import initial model",
+      "optional_score": null,
+      "optional_flag": false
+    },
+    {
+      "id": "fa18768e-3548-43e6-85d3-5b8c58fa8b88",
+      "score": 47,
+      "income": 7635.77,
+      "wait_time": 0.02,
+      "attempts": 5,
+      "rank": 1,
+      "temperature": 15,
+      "optional_name": null,
+      "optional_score": 91,
+      "optional_flag": null
+    },
+    {
+      "id": "af36c074-2565-49a0-9fa6-b528b56ffd25",
+      "score": 48,
+      "income": 11301.54,
+      "wait_time": 1.1,
+      "attempts": 8,
+      "rank": 1,
+      "temperature": 21,
+      "optional_name": "Route config log reset handler",
+      "optional_score": null,
+      "optional_flag": null
+    },
+    {
+      "id": "22abc1a7-1313-45c9-834b-7c812c9ff324",
+      "score": 30,
+      "income": 38.0,
+      "wait_time": 0.7,
+      "attempts": 11,
+      "rank": 17,
+      "temperature": 37,
+      "optional_name": null,
+      "optional_score": 38,
+      "optional_flag": true
+    },
+    {
+      "id": "4815b8ee-a39d-40d2-9ab2-93cb43dab690",
+      "score": 68,
+      "income": 24086.89,
+      "wait_time": 0.36,
+      "attempts": 1,
+      "rank": 8,
+      "temperature": 14,
+      "optional_name": null,
+      "optional_score": 35,
+      "optional_flag": true
+    },
+    {
+      "id": "c7c32068-0003-457b-b8bf-3023bedbd8fa",
+      "score": 41,
+      "income": 2606.69,
+      "wait_time": 0.04,
+      "attempts": 1,
+      "rank": 5,
+      "temperature": 20,
+      "optional_name": null,
+      "optional_score": 0,
+      "optional_flag": null
+    },
+    {
+      "id": "475d992b-42f9-4333-84b1-452958254f79",
+      "score": 43,
+      "income": 3.42,
+      "wait_time": 0.02,
+      "attempts": 8,
+      "rank": 6,
+      "temperature": 11,
+      "optional_name": "Tenant query simple portal",
+      "optional_score": 29,
+      "optional_flag": null
+    },
+    {
+      "id": "0625f2f8-df8e-4b9d-858d-687e772a01b0",
+      "score": 60,
+      "income": 1371.72,
+      "wait_time": 0.88,
+      "attempts": 1,
+      "rank": 215,
+      "temperature": 24,
+      "optional_name": "Metric legacy label value",
+      "optional_score": null,
+      "optional_flag": true
+    },
+    {
+      "id": "bc67d4e1-ff2a-47d6-9c2d-2fe5fd20e008",
+      "score": 60,
+      "income": 1861.73,
+      "wait_time": 0.33,
+      "attempts": 1,
+      "rank": 1,
+      "temperature": 82,
+      "optional_name": null,
+      "optional_score": 73,
+      "optional_flag": null
+    },
+    {
+      "id": "8e059005-617f-4a2a-90f7-abbee3d596db",
+      "score": 59,
+      "income": 2489.81,
+      "wait_time": 1.37,
+      "attempts": 1,
+      "rank": 1,
+      "temperature": 84,
+      "optional_name": null,
+      "optional_score": 92,
+      "optional_flag": null
+    },
+    {
+      "id": "afd676e5-13df-4339-8318-5f5f8866d1da",
+      "score": 46,
+      "income": 246.22,
+      "wait_time": 0.13,
+      "attempts": 1,
+      "rank": 12,
+      "temperature": 25,
+      "optional_name": null,
+      "optional_score": 50,
+      "optional_flag": true
+    },
+    {
+      "id": "ddbdcf54-3907-4cfa-9821-28b138d0203a",
+      "score": 79,
+      "income": 1698.15,
+      "wait_time": 0.45,
+      "attempts": 1,
+      "rank": 862,
+      "temperature": 9,
+      "optional_name": null,
+      "optional_score": 35,
+      "optional_flag": true
+    },
+    {
+      "id": "2f6b02c9-f2d0-4614-bed2-2820f21fda3e",
+      "score": 60,
+      "income": 25.55,
+      "wait_time": 0.22,
+      "attempts": 2,
+      "rank": 7,
+      "temperature": 67,
+      "optional_name": "Source open auto primary log",
+      "optional_score": 61,
+      "optional_flag": true
+    },
+    {
+      "id": "f1f31c48-8432-4b65-a886-bd56279b5c68",
+      "score": 48,
+      "income": 40.3,
+      "wait_time": 0.56,
+      "attempts": 1,
+      "rank": 125,
+      "temperature": 84,
+      "optional_name": null,
+      "optional_score": null,
+      "optional_flag": null
+    },
+    {
+      "id": "a8f57327-adac-4c5b-bb73-9bef17749718",
+      "score": 0,
+      "income": 397.87,
+      "wait_time": 0.53,
+      "attempts": 1,
+      "rank": 1,
+      "temperature": 27,
+      "optional_name": null,
+      "optional_score": 20,
+      "optional_flag": false
+    },
+    {
+      "id": "f83ddc48-9354-48d6-93f5-fc95da7ce7dd",
+      "score": 36,
+      "income": 4285.59,
+      "wait_time": 0.02,
+      "attempts": 3,
+      "rank": 1,
+      "temperature": 5,
+      "optional_name": "Cache global account health",
+      "optional_score": 59,
+      "optional_flag": null
+    },
+    {
+      "id": "346e9d9f-bc90-4207-959e-96e7dbc2d1a8",
+      "score": 47,
+      "income": 504.48,
+      "wait_time": 0.07,
+      "attempts": 6,
+      "rank": 1,
+      "temperature": 18,
+      "optional_name": "Region manual resource server",
+      "optional_score": 23,
+      "optional_flag": null
+    },
+    {
+      "id": "80c54842-abf3-4c4d-8d7b-fdd8a504f93a",
+      "score": 63,
+      "income": 5041.37,
+      "wait_time": 0.64,
+      "attempts": 1,
+      "rank": 2,
+      "temperature": 27,
+      "optional_name": "Engine note plugin metric list",
+      "optional_score": 41,
+      "optional_flag": false
+    },
+    {
+      "id": "ab9af781-d61e-4436-a167-3973835bd171",
+      "score": 50,
+      "income": 299.49,
+      "wait_time": 0.36,
+      "attempts": 2,
+      "rank": 17,
+      "temperature": 83,
+      "optional_name": "First form theme open form",
+      "optional_score": null,
+      "optional_flag": null
+    },
+    {
+      "id": "13eb721f-e897-4351-9af8-ec6733e615ff",
+      "score": 44,
+      "income": 948.22,
+      "wait_time": 0.03,
+      "attempts": 7,
+      "rank": 3,
+      "temperature": 18,
+      "optional_name": "Target schema edge beta error",
+      "optional_score": 52,
+      "optional_flag": false
+    },
+    {
+      "id": "9cb034fa-44b0-4ac8-8ba2-dc1e37bcf7d2",
+      "score": 33,
+      "income": 884.16,
+      "wait_time": 0.95,
+      "attempts": 1,
+      "rank": 1,
+      "temperature": 25,
+      "optional_name": null,
+      "optional_score": null,
+      "optional_flag": true
+    },
+    {
+      "id": "dede24f9-b46f-442a-b993-4d64940420bc",
+      "score": 36,
+      "income": 37.64,
+      "wait_time": 0.27,
+      "attempts": 5,
+      "rank": 4,
+      "temperature": 28,
+      "optional_name": "Table internal plugin team",
+      "optional_score": 26,
+      "optional_flag": false
+    },
+    {
+      "id": "3d8f56d3-d0fd-4b0e-9c72-593f09772785",
+      "score": 38,
+      "income": 638.32,
+      "wait_time": 0.33,
+      "attempts": 1,
+      "rank": 28,
+      "temperature": 29,
+      "optional_name": null,
+      "optional_score": 11,
+      "optional_flag": null
+    },
+    {
+      "id": "5d8f791b-9a7e-4483-9a26-0c78cfa16363",
+      "score": 51,
+      "income": 187.02,
+      "wait_time": 2.79,
+      "attempts": 4,
+      "rank": 2,
+      "temperature": 77,
+      "optional_name": "Event route policy key index",
+      "optional_score": 53,
+      "optional_flag": null
+    },
+    {
+      "id": "f40e25ca-74f5-42d2-b436-51b4ebb1300e",
+      "score": 37,
+      "income": 2751.24,
+      "wait_time": 0.92,
+      "attempts": 1,
+      "rank": 5,
+      "temperature": 79,
+      "optional_name": null,
+      "optional_score": 65,
+      "optional_flag": false
+    },
+    {
+      "id": "12fdf650-ec16-47b2-aa04-116b2478a9b3",
+      "score": 47,
+      "income": 21817.07,
+      "wait_time": 0.0,
+      "attempts": 1,
+      "rank": 1,
+      "temperature": 73,
+      "optional_name": null,
+      "optional_score": 14,
+      "optional_flag": true
+    },
+    {
+      "id": "9920ddd3-dbf8-4ac8-89c0-e15f6a0660fb",
+      "score": 65,
+      "income": 697.62,
+      "wait_time": 0.72,
+      "attempts": 1,
+      "rank": 2,
+      "temperature": 29,
+      "optional_name": null,
+      "optional_score": 31,
+      "optional_flag": null
+    },
+    {
+      "id": "f467dbf3-5d28-4491-a97e-0fa8849e5b27",
+      "score": 40,
+      "income": 9.54,
+      "wait_time": 0.18,
+      "attempts": 1,
+      "rank": 4,
+      "temperature": 27,
+      "optional_name": "Start data process storage",
+      "optional_score": 66,
+      "optional_flag": null
+    },
+    {
+      "id": "2da4eaba-a8e4-40c4-a21d-ac83e46a1460",
+      "score": 26,
+      "income": 5647.41,
+      "wait_time": 0.06,
+      "attempts": 11,
+      "rank": 28,
+      "temperature": 8,
+      "optional_name": "Account open verify local",
+      "optional_score": 81,
+      "optional_flag": null
+    },
+    {
+      "id": "ed174d1a-58d8-4e44-be90-15e2651462c9",
+      "score": 52,
+      "income": 515.73,
+      "wait_time": 0.42,
+      "attempts": 7,
+      "rank": 21,
+      "temperature": 87,
+      "optional_name": "Local device test report sync",
+      "optional_score": 61,
+      "optional_flag": true
+    },
+    {
+      "id": "6359f25d-7567-4c46-8ed6-93dd7df89f2c",
+      "score": 73,
+      "income": 2420.95,
+      "wait_time": 0.46,
+      "attempts": 13,
+      "rank": 29,
+      "temperature": 72,
+      "optional_name": null,
+      "optional_score": null,
+      "optional_flag": null
+    },
+    {
+      "id": "2173ee85-7d15-4e24-8750-20f0e35d2908",
+      "score": 54,
+      "income": 2567.9,
+      "wait_time": 0.38,
+      "attempts": 2,
+      "rank": 1,
+      "temperature": 72,
+      "optional_name": null,
+      "optional_score": 6,
+      "optional_flag": null
+    },
+    {
+      "id": "9dd36f80-4272-4372-b9ae-82fc4d72e934",
+      "score": 50,
+      "income": 285.66,
+      "wait_time": 0.18,
+      "attempts": 2,
+      "rank": 659,
+      "temperature": 76,
+      "optional_name": null,
+      "optional_score": 45,
+      "optional_flag": true
+    },
+    {
+      "id": "40542af9-fc7b-47a7-8108-69ef79c1dbe0",
+      "score": 46,
+      "income": 212.33,
+      "wait_time": 0.05,
+      "attempts": 1,
+      "rank": 3,
+      "temperature": 26,
+      "optional_name": null,
+      "optional_score": null,
+      "optional_flag": true
+    },
+    {
+      "id": "6dd4b939-1987-46a4-8a3b-fcee1c8a42a2",
+      "score": 43,
+      "income": 163.88,
+      "wait_time": 1.43,
+      "attempts": 1,
+      "rank": 1,
+      "temperature": 65,
+      "optional_name": null,
+      "optional_score": 11,
+      "optional_flag": null
+    },
+    {
+      "id": "22e04a8f-e6d7-4af7-8cfb-1fcb7322d75d",
+      "score": 72,
+      "income": 81.54,
+      "wait_time": 0.01,
+      "attempts": 7,
+      "rank": 1,
+      "temperature": 11,
+      "optional_name": null,
+      "optional_score": 73,
+      "optional_flag": false
+    },
+    {
+      "id": "58e4bef7-c521-4074-a8b5-129ff26b0349",
+      "score": 45,
+      "income": 79959.42,
+      "wait_time": 0.12,
+      "attempts": 1,
+      "rank": 1,
+      "temperature": 77,
+      "optional_name": null,
+      "optional_score": 100,
+      "optional_flag": true
+    },
+    {
+      "id": "82493028-b500-4e58-8698-eff1444ade24",
+      "score": 47,
+      "income": 878.4,
+      "wait_time": 0.38,
+      "attempts": 5,
+      "rank": 9,
+      "temperature": 25,
+      "optional_name": null,
+      "optional_score": null,
+      "optional_flag": null
+    },
+    {
+      "id": "566ef874-32a8-4663-9202-5fe9083a641b",
+      "score": 40,
+      "income": 9464.83,
+      "wait_time": 0.75,
+      "attempts": 1,
+      "rank": 3,
+      "temperature": 83,
+      "optional_name": "Build config health edge admin",
+      "optional_score": 12,
+      "optional_flag": null
+    },
+    {
+      "id": "6b00d525-a28c-405a-9c43-62c7a858686f",
+      "score": 22,
+      "income": 9.47,
+      "wait_time": 0.06,
+      "attempts": 2,
+      "rank": 1,
+      "temperature": 10,
+      "optional_name": "Request module engine job",
+      "optional_score": 83,
+      "optional_flag": null
+    },
+    {
+      "id": "1d329097-2ba3-4411-8e27-ed0a8a6528e4",
+      "score": 27,
+      "income": 145.32,
+      "wait_time": 0.02,
+      "attempts": 1,
+      "rank": 5,
+      "temperature": 81,
+      "optional_name": null,
+      "optional_score": 55,
+      "optional_flag": false
+    },
+    {
+      "id": "c1637997-b6fe-4883-8ba8-b4e9ef3ebeda",
+      "score": 42,
+      "income": 1145.86,
+      "wait_time": 0.12,
+      "attempts": 1,
+      "rank": 190,
+      "temperature": 83,
+      "optional_name": null,
+      "optional_score": 20,
+      "optional_flag": true
+    },
+    {
+      "id": "374d0f8d-b168-4b61-a927-f55ea6e50b6e",
+      "score": 22,
+      "income": 44311.17,
+      "wait_time": 0.53,
+      "attempts": 2,
+      "rank": 5,
+      "temperature": 78,
+      "optional_name": "Index queue option schema",
+      "optional_score": 26,
+      "optional_flag": null
+    },
+    {
+      "id": "2b2fbec5-9baf-471c-9d4e-fbbacae1f641",
+      "score": 56,
+      "income": 61.79,
+      "wait_time": 0.45,
+      "attempts": 1,
+      "rank": 1,
+      "temperature": 74,
+      "optional_name": "Start standard gateway error",
+      "optional_score": 42,
+      "optional_flag": true
+    },
+    {
+      "id": "bdfcc700-4019-4ac4-9aa9-af737a24281d",
+      "score": 69,
+      "income": 178.53,
+      "wait_time": 0.02,
+      "attempts": 2,
+      "rank": 1,
+      "temperature": 11,
+      "optional_name": null,
+      "optional_score": 88,
+      "optional_flag": null
+    },
+    {
+      "id": "e7aaeab9-ae6a-4bfb-a644-81c8f6482a22",
+      "score": 44,
+      "income": 559.23,
+      "wait_time": 0.41,
+      "attempts": 1,
+      "rank": 20,
+      "temperature": 5,
+      "optional_name": null,
+      "optional_score": 87,
+      "optional_flag": null
+    },
+    {
+      "id": "4b7a5065-5cd5-4795-892e-e6c00b8818e5",
+      "score": 32,
+      "income": 5787.08,
+      "wait_time": 0.77,
+      "attempts": 1,
+      "rank": 6,
+      "temperature": 25,
+      "optional_name": null,
+      "optional_score": null,
+      "optional_flag": true
+    },
+    {
+      "id": "c0737868-a7e8-4c64-8b56-5ab4af15ce55",
+      "score": 41,
+      "income": 69086.42,
+      "wait_time": 1.16,
+      "attempts": 1,
+      "rank": 1,
+      "temperature": 6,
+      "optional_name": null,
+      "optional_score": 26,
+      "optional_flag": true
+    },
+    {
+      "id": "0fb0d339-2208-4c53-824f-f561d7acafe3",
+      "score": 58,
+      "income": 2422.51,
+      "wait_time": 1.38,
+      "attempts": 5,
+      "rank": 1,
+      "temperature": 86,
+      "optional_name": "Sync tenant cloud merge flow",
+      "optional_score": 66,
+      "optional_flag": false
+    }
+  ]
+}

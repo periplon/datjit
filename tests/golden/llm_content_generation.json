@@ -1,0 +1,209 @@
+{
+  "Author": [
+    {
+      "id": "ca815eef-d5c0-4516-baa3-742687f09872",
+      "name": "Jerry Rodriguez",
+      "bio": "Software is a conversation with the future.",
+      "expertise": "backend"
+    },
+    {
+      "id": "96610136-02bb-47bd-8d1c-66ba35d9a63a",
+      "name": "Patricia Johnson",
+      "bio": "Collaboration across teams produced a surprisingly elegant result.",
+      "expertise": "backend"
+    },
+    {
+      "id": "7d646e17-8601-4fc5-b73d-1d319f331739",
+      "name": "Carolyn Lewis",
+      "bio": "Success usually follows a long, quiet period of effort.",
+      "expertise": "mobile"
+    }
+  ],
+  "BlogPost": [
+    {
+      "id": "00505d67-a1ea-48f4-94fe-879e4571c582",
+      "author": "96610136-02bb-47bd-8d1c-66ba35d9a63a",
+      "title": "Reliability begins with simplicity and ends with empathy.",
+      "slug": "head-level-minute-level",
+      "excerpt": "Good design disappears into the user experience.",
+      "body": "Users surprise you if you actually listen to them.",
+      "tags": [
+        "Service style note package",
+        "Region internal secure design",
+        "Group secure action export",
+        "Online target storage entry",
+        "Asset legacy content feature"
+      ],
+      "published_at": "2025-10-14T09:25:31",
+      "read_time_minutes": 5
+    },
+    {
+      "id": "b2ae9f93-627c-4e42-b00f-9479ec05df30",
+      "author": "96610136-02bb-47bd-8d1c-66ba35d9a63a",
+      "title": "People remember how you made them feel, not what you said.",
+      "slug": "plan-study",
+      "excerpt": "Shipping small, meaningful improvements beats waiting for perfection.",
+      "body": "The best feedback is specific, kind, and on time.",
+      "tags": [
+        "Index route record archive",
+        "Value media review form",
+        "Market verify verify online"
+      ],
+      "published_at": "2024-09-25T10:55:58",
+      "read_time_minutes": 3
+    },
+    {
+      "id": "0e30ae5b-7f1f-43d1-b27c-4bdbaa69e2ee",
+      "author": "ca815eef-d5c0-4516-baa3-742687f09872",
+      "title": "Writing clearly is thinking clearly, one word at a time.",
+      "slug": "city-history-guy",
+      "excerpt": "Experimentation is the fastest path to understanding.",
+      "body": "Team culture shapes every decision in subtle ways.",
+      "tags": [
+        "Target primary static public",
+        "Beta entry key team channel",
+        "Status content channel secure"
+      ],
+      "published_at": "2025-06-07T14:30:50",
+      "read_time_minutes": 14
+    },
+    {
+      "id": "adb11581-c0f1-4939-bfda-43c67503e34a",
+      "author": "96610136-02bb-47bd-8d1c-66ba35d9a63a",
+      "title": "After careful review, the committee approved the revised proposal.",
+      "slug": "government-room",
+      "excerpt": "Writing clearly is thinking clearly, one word at a time.",
+      "body": "Every solved problem reveals a new one to tackle.",
+      "tags": [
+        "Device monitor draft display",
+        "Package plan initial simple",
+        "Merge plugin sync device"
+      ],
+      "published_at": "2025-09-30T07:04:12",
+      "read_time_minutes": 11
+    },
+    {
+      "id": "8c6275fc-d5a8-41e2-ad6d-566164059408",
+      "author": "96610136-02bb-47bd-8d1c-66ba35d9a63a",
+      "title": "The team celebrated a long-awaited milestone with quiet pride.",
+      "slug": "part-health-history-nature",
+      "excerpt": "The quick brown fox jumps over the lazy dog.",
+      "body": "Well-tested foundations make bold architectural changes feel routine.",
+      "tags": [
+        "Package signal link master",
+        "Limit flow output data update",
+        "Status review alert limit",
+        "Match online notify media"
+      ],
+      "published_at": "2025-10-27T11:24:35",
+      "read_time_minutes": 18
+    }
+  ],
+  "Comment": [
+    {
+      "id": "3af1ca24-6ca7-4f21-8678-a3a37e426f0a",
+      "post": "8c6275fc-d5a8-41e2-ad6d-566164059408",
+      "commenter_name": "Dorothy Rodriguez",
+      "body": "Good design disappears into the user experience.",
+      "created_at": "2025-11-26T11:24:35"
+    },
+    {
+      "id": "f0dfd9af-0358-4d9b-8c35-c1399e919d16",
+      "post": "0e30ae5b-7f1f-43d1-b27c-4bdbaa69e2ee",
+      "commenter_name": "Janet Martinez",
+      "body": "Process is important, but outcomes matter more.",
+      "created_at": "2025-06-07T14:30:50"
+    },
+    {
+      "id": "35eedb98-da4f-4ceb-a288-a2f4b3207aa9",
+      "post": "8c6275fc-d5a8-41e2-ad6d-566164059408",
+      "commenter_name": "Kimberly Rivera",
+      "body": "Good design disappears into the user experience.",
+      "created_at": "2025-11-08T11:24:35"
+    },
+    {
+      "id": "7383971d-8112-4cb7-b21b-23d9d156c536",
+      "post": "00505d67-a1ea-48f4-94fe-879e4571c582",
+      "commenter_name": "Gregory Perez",
+      "body": "Quality is rarely accidental; it follows intention.",
+      "created_at": "2025-10-26T09:25:31"
+    },
+    {
+      "id": "0b162652-9315-486e-a9cb-ac4f0353d201",
+      "post": "0e30ae5b-7f1f-43d1-b27c-4bdbaa69e2ee",
+      "commenter_name": "Mark Hill",
+      "body": "Collaboration across teams produced a surprisingly elegant result.",
+      "created_at": "2025-06-20T14:30:50"
+    },
+    {
+      "id": "0c32bd72-d405-4237-9a2f-80ac4109ad2c",
+      "post": "00505d67-a1ea-48f4-94fe-879e4571c582",
+      "commenter_name": "Jack Torres",
+      "body": "Success usually follows a long, quiet period of effort.",
+      "created_at": "2025-10-15T09:25:31"
+    },
+    {
+      "id": "46fa606e-330e-4625-9061-65a1de477cb2",
+      "post": "8c6275fc-d5a8-41e2-ad6d-566164059408",
+      "commenter_name": "Karen Mitchell",
+      "body": "After careful review, the committee approved the revised proposal.",
+      "created_at": "2025-11-21T11:24:35"
+    },
+    {
+      "id": "c00f34d3-b2f4-4913-b2c0-a43aa6c28b57",
+      "post": "b2ae9f93-627c-4e42-b00f-9479ec05df30",
+      "commenter_name": "Christopher Roberts",
+      "body": "Every solved problem reveals a new one to tackle.",
+      "created_at": "2024-10-06T10:55:58"
+    },
+    {
+      "id": "df7a3933-b878-4a4f-b0d0-1d2dff78ee8d",
+      "post": "8c6275fc-d5a8-41e2-ad6d-566164059408",
+      "commenter_name": "Pamela Liu",
+      "body": "Focus on the fundamentals and the rest tends to follow.",
+      "created_at": "2025-11-23T11:24:35"
+    },
+    {
+      "id": "89a4060b-dee0-48b4-b830-abfa18d79699",
+      "post": "8c6275fc-d5a8-41e2-ad6d-566164059408",
+      "commenter_name": "Joshua Zhang",
+      "body": "Success usually follows a long, quiet period of effort.",
+      "created_at": "2025-11-03T11:24:35"
+    },
+    {
+      "id": "8f0bb2fb-197d-4116-b851-a6a54ff42089",
+      "post": "adb11581-c0f1-4939-bfda-43c67503e34a",
+      "commenter_name": "Justin Moore",
+      "body": "A small team delivered outsized impact on the quarterly roadmap.",
+      "created_at": "2025-10-11T07:04:12"
+    },
+    {
+      "id": "29107042-630a-463d-ad84-8186597a7070",
+      "post": "b2ae9f93-627c-4e42-b00f-9479ec05df30",
+      "commenter_name": "Emma Thompson",
+      "body": "Documentation matters more than most people realize.",
+      "created_at": "2024-10-20T10:55:58"
+    },
+    {
+      "id": "059c9564-4ad8-4ca5-ba6c-fcf7a8459837",
+      "post": "adb11581-c0f1-4939-bfda-43c67503e34a",
+      "commenter_name": "Elizabeth Allen",
+      "body": "The quick brown fox jumps over the lazy dog.",
+      "created_at": "2025-09-30T07:04:12"
+    },
+    {
+      "id": "e21e6d5a-a651-432d-bf83-0996f1535c44",
+      "post": "8c6275fc-d5a8-41e2-ad6d-566164059408",
+      "commenter_name": "Scott Li",
+      "body": "Software is a conversation with the future.",
+      "created_at": "2025-11-23T11:24:35"
+    },
+    {
+      "id": "e8e24118-c33e-4455-b8e6-59a73bf47eab",
+      "post": "0e30ae5b-7f1f-43d1-b27c-4bdbaa69e2ee",
+      "commenter_name": "Sarah Anderson",
+      "body": "Process is important, but outcomes matter more.",
+      "created_at": "2025-06-24T14:30:50"
+    }
+  ]
+}

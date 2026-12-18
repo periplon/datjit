@@ -1,0 +1,136 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+# Least-privilege default; write access is scoped exclusively to the release job.
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+            cross: false
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+            cross: false
+          - target: aarch64-apple-darwin
+            os: macos-latest
+            cross: false
+          - target: x86_64-apple-darwin
+            os: macos-latest
+            cross: true
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+      - name: Add cross-compilation target
+        if: matrix.cross
+        run: rustup target add ${{ matrix.target }}
+      - name: Build and package
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          CROSS: ${{ matrix.cross }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          pkg_version="$(cargo metadata --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "datjit-cli") | .version')"
+          if [ "${pkg_version}" != "${version}" ]; then
+            echo "error: git tag version '${version}' does not match datjit-cli Cargo.toml version '${pkg_version}'" >&2
+            exit 1
+          fi
+          if [ "${CROSS}" = "true" ]; then
+            cargo build --release --locked -p datjit-cli --target "${TARGET}"
+            bin_dir="target/${TARGET}/release"
+          else
+            cargo build --release --locked -p datjit-cli
+            bin_dir="target/release"
+          fi
+
+          archive="datjit_${version}_${TARGET}.tar.gz"
+          tar -C "${bin_dir}" -czf "${archive}" datjit
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "${archive}" > "${archive}.sha256"
+          else
+            shasum -a 256 "${archive}" > "${archive}.sha256"
+          fi
+          echo "ARCHIVE=${archive}" >> "$GITHUB_ENV"
+      - name: Upload archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.ARCHIVE }}
+          path: |
+            ${{ env.ARCHIVE }}
+            ${{ env.ARCHIVE }}.sha256
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - name: Download artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Assemble checksums and release notes
+        shell: bash
+        env:
+          GH_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          cd dist
+          LC_ALL=C sort -k2,2 ./*.sha256 > SHA256SUMS
+          rm -f ./*.sha256
+
+          version="${GH_TAG#v}"
+          # Extract the CHANGELOG section for this version: everything between
+          # the "## [x.y.z]" header and the next "## [" header. Matched as a
+          # literal prefix (index, not regex) so version metacharacters such as
+          # "+" in build metadata cannot corrupt the pattern.
+          notes_file="$RUNNER_TEMP/release-notes.md"
+          awk -v pfx="## [${version}]" '
+            index($0, pfx) == 1 { capture=1; next }
+            capture && index($0, "## [") == 1 { exit }
+            capture { print }
+          ' "$GITHUB_WORKSPACE/CHANGELOG.md" > "${notes_file}"
+          if [ ! -s "${notes_file}" ]; then
+            printf 'Release %s.\n\nSee CHANGELOG.md for details.\n' "${GH_TAG}" > "${notes_file}"
+          fi
+          echo "NOTES_FILE=${notes_file}" >> "$GITHUB_ENV"
+      - name: Create GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          extra_args=()
+          case "${GH_TAG}" in
+            *-*) extra_args+=(--prerelease) ;;
+          esac
+          gh release create "${GH_TAG}" \
+            --title "${GH_TAG}" \
+            --notes-file "${NOTES_FILE}" \
+            --verify-tag \
+            "${extra_args[@]}" \
+            dist/*

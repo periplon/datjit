@@ -1,0 +1,531 @@
+{
+  "Region": [
+    {
+      "id": "REG-597",
+      "tax_rate": 0.05058468692685906,
+      "regulatory_code": "RELAXED"
+    },
+    {
+      "id": "REG-070",
+      "tax_rate": 0.07984892351572238,
+      "regulatory_code": "STANDARD"
+    },
+    {
+      "id": "REG-034",
+      "tax_rate": 0.04740240004641133,
+      "regulatory_code": "STRICT"
+    }
+  ],
+  "Agent": [
+    {
+      "id": "4f1cf59a-45a2-43c9-8d1e-43c01c575f75",
+      "region": "REG-070",
+      "license_number": "AGT-559023",
+      "commission_tier": "T2"
+    },
+    {
+      "id": "a05562f0-9ee2-49ca-974a-95b78e906610",
+      "region": "REG-597",
+      "license_number": "AGT-224434",
+      "commission_tier": "T2"
+    },
+    {
+      "id": "fb55ebdb-5dd2-4f1e-9576-85e1f3845304",
+      "region": "REG-070",
+      "license_number": "AGT-575293",
+      "commission_tier": "T1"
+    },
+    {
+      "id": "739e7d25-001b-482c-9b9f-61fd47462b6f",
+      "region": "REG-034",
+      "license_number": "AGT-702897",
+      "commission_tier": "T2"
+    },
+    {
+      "id": "131f35c2-23fd-42d0-ad06-85f6c059fdb9",
+      "region": "REG-034",
+      "license_number": "AGT-768700",
+      "commission_tier": "T3"
+    }
+  ],
+  "Policyholder": [
+    {
+      "id": "778d4eec-8d64-408a-a08d-7c651ac0e555",
+      "region": "REG-597",
+      "risk_score": 100,
+      "is_corporate": false
+    },
+    {
+      "id": "0e34167a-b414-4099-901e-84ec6b499a3b",
+      "region": "REG-034",
+      "risk_score": 327,
+      "is_corporate": false
+    },
+    {
+      "id": "01bc52c1-76da-47c5-b25d-b4164ad8eabf",
+      "region": "REG-034",
+      "risk_score": 732,
+      "is_corporate": true
+    },
+    {
+      "id": "c4948404-6c5a-49b8-a0ab-125a93e304c0",
+      "region": "REG-034",
+      "risk_score": 737,
+      "is_corporate": false
+    },
+    {
+      "id": "acc28460-aea6-43b3-ae38-029eb5b42f49",
+      "region": "REG-034",
+      "risk_score": 311,
+      "is_corporate": false
+    },
+    {
+      "id": "91eaf507-acdc-45b2-b890-3b00aacda460",
+      "region": "REG-034",
+      "risk_score": 284,
+      "is_corporate": false
+    }
+  ],
+  "Policy": [
+    {
+      "id": "POL-012934",
+      "policyholder": "778d4eec-8d64-408a-a08d-7c651ac0e555",
+      "agent": "739e7d25-001b-482c-9b9f-61fd47462b6f",
+      "coverage_level": "SILVER",
+      "annual_premium": 16562.31,
+      "deductible": 5000.0,
+      "max_coverage": 250000.0,
+      "is_active": true,
+      "fraud_flag": 619560
+    },
+    {
+      "id": "POL-205956",
+      "policyholder": "0e34167a-b414-4099-901e-84ec6b499a3b",
+      "agent": "131f35c2-23fd-42d0-ad06-85f6c059fdb9",
+      "coverage_level": "BRONZE",
+      "annual_premium": 9763.74,
+      "deductible": 5000.0,
+      "max_coverage": 1000000.0,
+      "is_active": false,
+      "fraud_flag": 867833
+    },
+    {
+      "id": "POL-453225",
+      "policyholder": "91eaf507-acdc-45b2-b890-3b00aacda460",
+      "agent": "131f35c2-23fd-42d0-ad06-85f6c059fdb9",
+      "coverage_level": "GOLD",
+      "annual_premium": 20705.52,
+      "deductible": 5000.0,
+      "max_coverage": 100000.0,
+      "is_active": true,
+      "fraud_flag": -5686
+    },
+    {
+      "id": "POL-887664",
+      "policyholder": "acc28460-aea6-43b3-ae38-029eb5b42f49",
+      "agent": "131f35c2-23fd-42d0-ad06-85f6c059fdb9",
+      "coverage_level": "SILVER",
+      "annual_premium": 11310.12,
+      "deductible": 1000.0,
+      "max_coverage": 50000.0,
+      "is_active": true,
+      "fraud_flag": 160351
+    },
+    {
+      "id": "POL-453643",
+      "policyholder": "0e34167a-b414-4099-901e-84ec6b499a3b",
+      "agent": "739e7d25-001b-482c-9b9f-61fd47462b6f",
+      "coverage_level": "GOLD",
+      "annual_premium": 18410.08,
+      "deductible": 250.0,
+      "max_coverage": 250000.0,
+      "is_active": false,
+      "fraud_flag": 502776
+    },
+    {
+      "id": "POL-138129",
+      "policyholder": "acc28460-aea6-43b3-ae38-029eb5b42f49",
+      "agent": "131f35c2-23fd-42d0-ad06-85f6c059fdb9",
+      "coverage_level": "BRONZE",
+      "annual_premium": 19674.32,
+      "deductible": 250.0,
+      "max_coverage": 50000.0,
+      "is_active": false,
+      "fraud_flag": 431551
+    },
+    {
+      "id": "POL-272515",
+      "policyholder": "c4948404-6c5a-49b8-a0ab-125a93e304c0",
+      "agent": "4f1cf59a-45a2-43c9-8d1e-43c01c575f75",
+      "coverage_level": "PLATINUM",
+      "annual_premium": 19745.5,
+      "deductible": 1000.0,
+      "max_coverage": 250000.0,
+      "is_active": false,
+      "fraud_flag": -214774
+    },
+    {
+      "id": "POL-833976",
+      "policyholder": "c4948404-6c5a-49b8-a0ab-125a93e304c0",
+      "agent": null,
+      "coverage_level": "GOLD",
+      "annual_premium": 1943.7,
+      "deductible": 250.0,
+      "max_coverage": 250000.0,
+      "is_active": true,
+      "fraud_flag": -204169
+    }
+  ],
+  "Claim": [
+    {
+      "id": "CLM-655197",
+      "policy": "POL-833976",
+      "claim_type": "MEDICAL",
+      "status": "APPEALED",
+      "submitted_amount": 57648.31,
+      "currency_mismatch": 279804,
+      "approved_amount": 250000.0,
+      "assigned_adjuster": null,
+      "payout_pct": 0.6,
+      "risk_category": "LOW",
+      "sla_days": 14
+    },
+    {
+      "id": "CLM-703721",
+      "policy": "POL-205956",
+      "claim_type": "MEDICAL",
+      "status": "UNDER_REVIEW",
+      "submitted_amount": 43772.12,
+      "currency_mismatch": -609405,
+      "approved_amount": 1000000.0,
+      "assigned_adjuster": null,
+      "payout_pct": 0.0,
+      "risk_category": "LOW",
+      "sla_days": 14
+    },
+    {
+      "id": "CLM-554462",
+      "policy": "POL-138129",
+      "claim_type": "MEDICAL",
+      "status": "UNDER_REVIEW",
+      "submitted_amount": 23750.95,
+      "currency_mismatch": -87612,
+      "approved_amount": 50000.0,
+      "assigned_adjuster": null,
+      "payout_pct": 0.0,
+      "risk_category": "LOW",
+      "sla_days": 14
+    },
+    {
+      "id": "CLM-385316",
+      "policy": "POL-205956",
+      "claim_type": "MEDICAL",
+      "status": "APPROVED",
+      "submitted_amount": 17811.65,
+      "currency_mismatch": -185330,
+      "approved_amount": 1000000.0,
+      "assigned_adjuster": null,
+      "payout_pct": 0.85,
+      "risk_category": "LOW",
+      "sla_days": 14
+    },
+    {
+      "id": "CLM-516630",
+      "policy": "POL-887664",
+      "claim_type": "AUTO",
+      "status": "UNDER_REVIEW",
+      "submitted_amount": 502.65,
+      "currency_mismatch": 457131,
+      "approved_amount": 50000.0,
+      "assigned_adjuster": "AGT-768700",
+      "payout_pct": 0.0,
+      "risk_category": "MEDIUM",
+      "sla_days": 21
+    },
+    {
+      "id": "CLM-700610",
+      "policy": "POL-887664",
+      "claim_type": "PROPERTY",
+      "status": "APPROVED",
+      "submitted_amount": 39045.3,
+      "currency_mismatch": -368930,
+      "approved_amount": 50000.0,
+      "assigned_adjuster": null,
+      "payout_pct": 0.85,
+      "risk_category": "MEDIUM",
+      "sla_days": 30
+    },
+    {
+      "id": "CLM-909309",
+      "policy": "POL-272515",
+      "claim_type": "PROPERTY",
+      "status": "APPEALED",
+      "submitted_amount": 73635.57,
+      "currency_mismatch": -746024,
+      "approved_amount": 250000.0,
+      "assigned_adjuster": null,
+      "payout_pct": 0.6,
+      "risk_category": "MEDIUM",
+      "sla_days": 30
+    },
+    {
+      "id": "CLM-474294",
+      "policy": "POL-138129",
+      "claim_type": "MEDICAL",
+      "status": "DENIED",
+      "submitted_amount": 43690.73,
+      "currency_mismatch": -604763,
+      "approved_amount": 50000.0,
+      "assigned_adjuster": null,
+      "payout_pct": 0.0,
+      "risk_category": "LOW",
+      "sla_days": 14
+    },
+    {
+      "id": "CLM-034013",
+      "policy": "POL-138129",
+      "claim_type": "MEDICAL",
+      "status": "APPROVED",
+      "submitted_amount": 33398.79,
+      "currency_mismatch": -814549,
+      "approved_amount": 50000.0,
+      "assigned_adjuster": null,
+      "payout_pct": 0.85,
+      "risk_category": "LOW",
+      "sla_days": 14
+    },
+    {
+      "id": "CLM-525502",
+      "policy": "POL-138129",
+      "claim_type": "MEDICAL",
+      "status": "APPROVED",
+      "submitted_amount": 35647.95,
+      "currency_mismatch": 227343,
+      "approved_amount": 50000.0,
+      "assigned_adjuster": null,
+      "payout_pct": 0.85,
+      "risk_category": "LOW",
+      "sla_days": 14
+    },
+    {
+      "id": "CLM-810298",
+      "policy": "POL-453225",
+      "claim_type": "MEDICAL",
+      "status": "DENIED",
+      "submitted_amount": 19570.07,
+      "currency_mismatch": 251402,
+      "approved_amount": 100000.0,
+      "assigned_adjuster": null,
+      "payout_pct": 0.0,
+      "risk_category": "LOW",
+      "sla_days": 14
+    },
+    {
+      "id": "CLM-602276",
+      "policy": "POL-138129",
+      "claim_type": "MEDICAL",
+      "status": "APPROVED",
+      "submitted_amount": 52342.23,
+      "currency_mismatch": 1,
+      "approved_amount": 50000.0,
+      "assigned_adjuster": null,
+      "payout_pct": 0.85,
+      "risk_category": "LOW",
+      "sla_days": 14
+    }
+  ],
+  "ClaimLine": [
+    {
+      "id": "e1b6f783-796d-45ec-b36e-485a4dea0971",
+      "claim": "CLM-474294",
+      "service_category": "INPATIENT",
+      "procedure_code": "CPT-67606",
+      "line_amount": 3432.28,
+      "currency": "EUR",
+      "is_duplicate": true,
+      "billing_region": "REG-034",
+      "copay_amount": 500.0,
+      "network_modifier": "OUT_OF_NETWORK"
+    },
+    {
+      "id": "4860c70e-dbd3-4195-ad71-95cdfddb8f83",
+      "claim": "CLM-554462",
+      "service_category": "PRESCRIPTION",
+      "procedure_code": "CPT-21442",
+      "line_amount": 4961.57,
+      "currency": "CAD",
+      "is_duplicate": true,
+      "billing_region": "REG-034",
+      "copay_amount": 25.0,
+      "network_modifier": "OUT_OF_NETWORK"
+    },
+    {
+      "id": "5800d29d-afe0-43b2-8ea9-a0ad36793ef7",
+      "claim": "CLM-474294",
+      "service_category": "OUTPATIENT",
+      "procedure_code": "CPT-65073",
+      "line_amount": 10471.73,
+      "currency": "USD",
+      "is_duplicate": true,
+      "billing_region": "REG-034",
+      "copay_amount": 75.0,
+      "network_modifier": "IN_NETWORK"
+    },
+    {
+      "id": "69a7e624-56d1-49c3-96f0-e8d2e40ff44f",
+      "claim": "CLM-655197",
+      "service_category": "PRESCRIPTION",
+      "procedure_code": "CPT-57466",
+      "line_amount": 13641.55,
+      "currency": "USD",
+      "is_duplicate": false,
+      "billing_region": "REG-034",
+      "copay_amount": 25.0,
+      "network_modifier": "IN_NETWORK"
+    },
+    {
+      "id": "5bcfb1e4-35cf-4d7b-9b1c-4ab0a0f50351",
+      "claim": "CLM-525502",
+      "service_category": "OUTPATIENT",
+      "procedure_code": "CPT-92920",
+      "line_amount": 3774.36,
+      "currency": "CAD",
+      "is_duplicate": true,
+      "billing_region": "REG-034",
+      "copay_amount": 75.0,
+      "network_modifier": "OUT_OF_NETWORK"
+    },
+    {
+      "id": "9a218364-f35c-4ede-9c27-4febe4407bff",
+      "claim": "CLM-516630",
+      "service_category": "OUTPATIENT",
+      "procedure_code": "CPT-66622",
+      "line_amount": 13603.51,
+      "currency": "CAD",
+      "is_duplicate": false,
+      "billing_region": "REG-034",
+      "copay_amount": 75.0,
+      "network_modifier": "OUT_OF_NETWORK"
+    },
+    {
+      "id": "cec305d1-835b-4832-bda9-71721640c6de",
+      "claim": "CLM-516630",
+      "service_category": "PRESCRIPTION",
+      "procedure_code": "CPT-24932",
+      "line_amount": 5291.85,
+      "currency": "CAD",
+      "is_duplicate": false,
+      "billing_region": "REG-034",
+      "copay_amount": 25.0,
+      "network_modifier": "OUT_OF_NETWORK"
+    },
+    {
+      "id": "6fe04323-30de-48ab-ac22-14b8b9c0e4e5",
+      "claim": "CLM-602276",
+      "service_category": "INPATIENT",
+      "procedure_code": "CPT-55815",
+      "line_amount": 3743.27,
+      "currency": "GBP",
+      "is_duplicate": true,
+      "billing_region": "REG-034",
+      "copay_amount": 500.0,
+      "network_modifier": "OUT_OF_NETWORK"
+    },
+    {
+      "id": "cdb0ad59-37d1-48bb-bf57-61fccf8db253",
+      "claim": "CLM-909309",
+      "service_category": "DIAGNOSTIC",
+      "procedure_code": "CPT-02159",
+      "line_amount": 13574.21,
+      "currency": "CAD",
+      "is_duplicate": true,
+      "billing_region": "REG-034",
+      "copay_amount": 50.0,
+      "network_modifier": "OUT_OF_NETWORK"
+    },
+    {
+      "id": "e6f4a47e-4b53-4d97-a791-d0eedc9282a5",
+      "claim": "CLM-602276",
+      "service_category": "PRESCRIPTION",
+      "procedure_code": "CPT-11527",
+      "line_amount": 8048.49,
+      "currency": "EUR",
+      "is_duplicate": false,
+      "billing_region": "REG-034",
+      "copay_amount": 25.0,
+      "network_modifier": "OUT_OF_NETWORK"
+    },
+    {
+      "id": "2a64341a-0c60-4d6c-90b5-2e95ef398a3f",
+      "claim": "CLM-385316",
+      "service_category": "INPATIENT",
+      "procedure_code": "CPT-48207",
+      "line_amount": 13933.98,
+      "currency": "CAD",
+      "is_duplicate": true,
+      "billing_region": "REG-034",
+      "copay_amount": 500.0,
+      "network_modifier": "OUT_OF_NETWORK"
+    },
+    {
+      "id": "932751de-1bb5-40a5-99fd-4cae61085a6d",
+      "claim": "CLM-655197",
+      "service_category": "EMERGENCY",
+      "procedure_code": "CPT-77003",
+      "line_amount": 10179.34,
+      "currency": "GBP",
+      "is_duplicate": false,
+      "billing_region": "REG-034",
+      "copay_amount": 150.0,
+      "network_modifier": "IN_NETWORK"
+    },
+    {
+      "id": "9c6b04a4-7038-4791-88bd-b0b40b1b70c7",
+      "claim": "CLM-655197",
+      "service_category": "INPATIENT",
+      "procedure_code": "CPT-82810",
+      "line_amount": 6779.12,
+      "currency": "EUR",
+      "is_duplicate": true,
+      "billing_region": "REG-034",
+      "copay_amount": 500.0,
+      "network_modifier": "OUT_OF_NETWORK"
+    },
+    {
+      "id": "e1adb1dd-57d6-436f-b74e-c0a3000bc02c",
+      "claim": "CLM-525502",
+      "service_category": "OUTPATIENT",
+      "procedure_code": "CPT-96401",
+      "line_amount": 2966.39,
+      "currency": "EUR",
+      "is_duplicate": true,
+      "billing_region": "REG-034",
+      "copay_amount": 75.0,
+      "network_modifier": "OUT_OF_NETWORK"
+    },
+    {
+      "id": "5058efd5-0ecc-439f-948a-a93fe633532d",
+      "claim": "CLM-602276",
+      "service_category": "DIAGNOSTIC",
+      "procedure_code": "CPT-23835",
+      "line_amount": 1530.46,
+      "currency": "GBP",
+      "is_duplicate": false,
+      "billing_region": "REG-034",
+      "copay_amount": 50.0,
+      "network_modifier": "OUT_OF_NETWORK"
+    },
+    {
+      "id": "6ca08c1d-9aad-4ac4-bd2f-a7d2b8d67705",
+      "claim": "CLM-525502",
+      "service_category": "OUTPATIENT",
+      "procedure_code": "CPT-99521",
+      "line_amount": 10950.94,
+      "currency": "CAD",
+      "is_duplicate": false,
+      "billing_region": "REG-034",
+      "copay_amount": 75.0,
+      "network_modifier": "OUT_OF_NETWORK"
+    }
+  ]
+}

@@ -1,14 +1,21 @@
 # datjit
 
-Synthetic data generation from declarative schemas. Define your data domain in YAML, get realistic test data in JSON, CSV, SQL, YAML, or NDJSON.
+Deterministic synthetic data generation from declarative YAML schemas (**DDL** — Data Domain Language). Define entities, relationships, statistical distributions, temporal sequences, schema-fidelity rules, and negative-testing profiles once, then emit reproducible datasets in **JSON**, **CSV**, **NDJSON/JSONL**, **YAML**, or **SQL** (`postgres`, `mysql`, `sqlite`).
+
+- **Offline-by-default & deterministic**: seeded `ChaCha8Rng` with per-entity substreams and zero RNG draws for disabled opt-in features.
+- **Memory-safe & formally verified**: `#![forbid(unsafe_code)]` across all 11 workspace crates and **16 Verus proof modules (385 verified obligations, 0 errors)** covering core algorithms and security boundaries.
+- **Multi-surface**: CLI binary (`datjit`), embeddable Rust facade & runtime (`datjit`), golden-testing crate (`datjit-test`), hardened offline MCP server (`datjit mcp`), and interactive/scripted REPL (`datjit repl`).
 
 ## Quick Start
 
+Install from source (MSRV **Rust 1.87**):
+
 ```bash
-cargo build --release
+cargo install --path crates/datjit-cli
+# or: just install
 ```
 
-Define a schema:
+Define a schema (`schema.yaml`):
 
 ```yaml
 domain: my_app
@@ -21,7 +28,7 @@ entities:
   User:
     id: uuid @primary
     name: person.full
-    email: email @unique
+    email: email @unique @from(name)
     age: int @range(18..65)
     active: bool
 ```
@@ -29,252 +36,256 @@ entities:
 Generate data:
 
 ```bash
-datjit generate schema.yaml                    # JSON to stdout
-datjit generate schema.yaml -f csv -o out.csv  # CSV to file
-datjit generate schema.yaml -f sql             # SQL INSERT statements
-datjit generate schema.yaml --seed 42          # Deterministic output
+datjit generate schema.yaml --seed 42                           # Compact JSON to stdout
+datjit generate schema.yaml --seed 42 --pretty                  # Pretty JSON
+datjit generate schema.yaml -f csv -o out.csv                   # CSV to file
+datjit generate schema.yaml -f sql --sql-indexes auto           # SQL DDL + indexes + INSERTs
+datjit generate schema.yaml --profile hostile --dirty-rate 0.1  # Negative-testing & messy data
 ```
 
 ## The DDL Language
 
-DDL (Data Domain Language) is a compact YAML-based language for defining data domains. Fields combine a **type** with **decorators** that control generation.
+Fields combine a **type expression** with **decorators** that control distribution, constraints, cross-field fidelity, stateful sequences, and corruption.
 
 ### Types
 
 | Category | Examples |
-|----------|---------|
-| Primitives | `string`, `int`, `float`, `bool`, `datetime`, `date`, `uuid`, `decimal(10,2)` |
-| Semantic | `person.full`, `email`, `phone`, `address.city`, `company.name`, `job.title`, `color.hex` |
-| Enums | `enum(active, inactive, suspended)` |
-| References | `->User`, `->User?`, `<->Tag`, `->self?` |
-| Compound | `[int]`, `{string: int}`, `string?`, `string \| int` |
-| Named | `Address` (from `types:` section) |
+|----------|----------|
+| Primitives | `string`, `string(50)`, `int`, `int(32)`, `float`, `float(32)`, `decimal(10, 2)`, `bool`, `datetime`, `date`, `time`, `duration`, `uuid`, `bytes`, `json` (alias `object`) |
+| Semantic | `person.full`, `email`, `phone`, `address.city`, `company.name`, `job.title`, `currency.usd`, `ecommerce.order_status`, `accounting.group`, custom overlays (`custom.planet`) |
+| Enums | `enum(active, inactive, suspended)` or named `enums:` blocks |
+| References | `->User`, `->User?`, `->User.custom_userid` (alternate key), `->[Tag]`, `<->Tag`, `->self?`, `->User \| ->Org` (polymorphic with automatic `<field>_type` discriminator) |
+| Compound | `[int]`, `[json]`, `{string: int}`, `(float, float)`, `string?`, `string \| int` |
+| Named | `Address` (reusable structs declared under `types:`) |
 
-### Decorators
+### Core Decorators & Distributions
 
 ```yaml
-id: uuid @primary                                    # primary key
-name: person.full @unique                            # all values unique
-email: email @from(name)                             # derived from name
-age: int @range(18..95) @dist(normal, mu=35, sigma=12)  # constrained + distributed
-tier: enum(free, pro, enterprise) @dist(70, 25, 5)   # weighted enum
-sku: string @pattern("SKU-{AA}-{0000}")              # template pattern
-price: currency.usd @range(1..5000) @dist(lognormal) # log-normal pricing
-avatar: url.avatar? @null_rate(0.3)                  # 30% null
-created_at: datetime @auto @immutable                # system-generated
-total: currency.usd @derived(sum(items.subtotal))    # computed field
+id: uuid @primary                                        # primary key
+email: email @unique @from(name)                         # unique + derived from sibling
+age: int @range(18..95) @dist(normal, mu=35, sigma=12)   # constrained + distributed
+tier: enum(free, pro, enterprise) @dist(70, 25, 5)       # weighted enum
+sku: string @pattern("SKU-{AA}-{0000}")                  # template pattern
+price: decimal(10, 2) @range(0.05..5000) @multiple_of(0.05)
+score: float @emin(0) @emax(10)                          # exclusive bounds
+tags: "[string] @count(1..5) @unique_items"              # bounded unique array
+avatar: url.avatar? @null_rate(0.3)                      # 30% null
+api_version: string @values("v2")                        # constant / enumerated values
+total: float @derived(base_price + tax_amount)           # computed expression
 ```
 
-### Relationships
+Supported distributions: `uniform`, `normal`, `lognormal`, `exponential`, `geometric`, `zipf`, `bimodal`, `weighted`.
+
+### Schema-Fidelity Primitives
+
+Opt-in decorators keep replicated or all-text schemas typed during generation (consuming zero RNG draws when unused):
+
+- `@render(text)` — sample through the typed generator, then stringify at emit (e.g., stringified dates or amounts).
+- `@lookup(refField, takeField)` — copy a column from the target row referenced by `refField` (including across to-many references).
+- `->Entity.column` + `@coverage(all)` — join on an alternate business key and guarantee every target row is referenced (bijection when volumes match).
+- `@min` / `@max` / `@emin` / `@emax` (literal or sibling field) and `@after` / `@before(src[, lo..hi])` — cross-field numeric and date ordering, plus expression helpers `add_days(date, n)` and `date_diff(a, b)`.
+- `@map(srcField, k=v, ..., default=...)` — deterministic in-row lookup table.
+
+### Time-Series & Stateful Sequences
+
+Generate ordered temporal/stateful progressions per entity from isolated seeded substreams:
 
 ```yaml
 entities:
-  User:
+  Metric:
     id: uuid @primary
-    orders: [Order] @count(0..50)           # has-many
-
-  Order:
-    id: uuid @primary
-    customer: ->User                         # belongs-to (required)
-    reviewer: ->User?                        # belongs-to (optional)
-    parent: ->self?                          # self-referential
-
-  Post:
-    tags: <->Tag @count(1..5)               # many-to-many
-    commentable: ->Post | ->Photo | ->Video  # polymorphic
+    ts: datetime @series(start=2026-01-01T00:00:00Z, interval=1m, jitter=10s)
+    value: float @walk(start=100, drift=0.5, volatility=2.5, min=0, max=200)
+    status: OrderStatus @chain("pending>shipped:0.8, pending>cancelled:0.2, shipped>delivered:1.0", start=pending)
 ```
 
-### Full Example
+### Negative-Testing Profiles & Dirty-Data Injection
 
-```yaml
-domain: project_management
-version: 0.1.0
-seed: 42
-locale: en-US
+- **Generation profiles** (`--profile realistic|edge|hostile`):
+  - `realistic` (default): normal statistical sampling.
+  - `edge`: boundary values (empty/long strings, RTL/emoji/combining Unicode, numeric min/max honoring `@range`, epoch dates, all-zero UUIDs).
+  - `hostile`: adds adversarial SQL/CSV/spreadsheet injection shapes, 4 KiB payloads, and mixed-script homoglyphs (no NUL bytes).
+  - Keys, references, discriminators, coherence members, `@unique`, `@pattern`, `@derived`, and `@profile(realistic)` fields remain protected.
+- **Dirty data** (`@dirty(rate=0.2, typo, case, whitespace, null, format_mix, duplicate)` per field or entity `_meta`, or global `--dirty-rate R`): injects deterministic real-world messiness while protecting primary keys, references, and rolling back `@unique` collisions.
 
-volume:
-  Organization: 5
-  User: 50
-  Project: 20
-  Task: 200
+### Indexes, Coherence, Rules, and LLM Fields
 
-enums:
-  Priority: [critical, high, medium, low]
-  TaskStatus: [backlog, todo, in_progress, review, done, cancelled]
-
-entities:
-  Organization:
-    id: uuid @primary
-    name: company.name @unique
-    plan: enum(free, team, business, enterprise) @dist(40, 30, 20, 10)
-
-  User:
-    id: uuid @primary
-    org: ->Organization
-    name: person.full
-    email: email @unique
-    role: enum(admin, manager, member, viewer) @dist(5, 15, 70, 10)
-
-  Project:
-    id: uuid @primary
-    org: ->Organization
-    name: string @len(3..60)
-    lead: ->User
-    status: enum(planning, active, paused, completed, archived) @dist(10, 50, 10, 20, 10)
-
-  Task:
-    id: uuid @primary
-    project: ->Project
-    title: string @len(5..120)
-    status: TaskStatus @dist(10, 15, 20, 15, 35, 5)
-    priority: Priority @dist(5, 15, 50, 30)
-    assignee: ->User? @null_rate(0.15)
-
-rules:
-  - Task.assignee.org == Task.project.org @strict
-```
+- **`_indexes`**: declare entity SQL indexes (`fields`, `unique`, `where`, `method`) emitted by the SQL writer under `--sql-indexes manual|auto|none` (`auto` also infers indexes for `@unique` fields, references, and polymorphic discriminators).
+- **`_coherence`**: correlate sibling fields (e.g., `location: [city, state, zip, timezone, phone]` or `identity: [first_name, last_name, email]`).
+- **`rules:`**: cross-field and cross-entity invariants with `@strict` (transactional row retry with rollback) or `@warn` (diagnostics emitted to stderr / `WarningSink`).
+- **`@llm("...")` & `@llm_values(...)`**: offline-by-default deterministic stub synthesis; pass `--llm-live` to call a configured OpenAI-compatible HTTP endpoint via `datjit-llm` (with response caching and a 4 MiB body cap).
 
 ## CLI Reference
 
-### generate
+`datjit` ships **8 subcommands** with structured exit codes (`0` success, `1` runtime/validation error, `2` CLI usage error):
 
-```
+### `generate`
+
+```text
 datjit generate <schema.yaml> [OPTIONS]
 
 Options:
-  -o, --output <path>           Output file (default: stdout)
-  -f, --format <fmt>            json | csv | ndjson | yaml | sql (default: json)
-      --seed <N>                Override schema seed
-      --locale <bcp47>          Override locale
-      --volume <Entity=N,...>   Override volume per entity
-      --entity <name>           Generate only this entity (+ dependencies)
-      --sql-dialect <dialect>   postgres | mysql | sqlite (default: postgres)
-      --pretty                  Pretty-print JSON/YAML
-      --dry-run                 Show generation plan without generating
+  -o, --output <path>           Output file (default or '-': stdout; auto-creates parent dirs)
+  -f, --format <fmt>            json | csv | ndjson (jsonl) | yaml (yml) | sql (default: json)
+      --seed <N>                Override seed (signed or unsigned integer)
+      --locale <bcp47>          Override locale (e.g. en-US)
+      --profile <profile>       realistic | edge | hostile (default: realistic)
+      --volume <Entity=N,...>   Override row count per entity (repeatable or comma-separated)
+      --entity <name>           Emit only this entity (full graph generated for determinism)
+      --sql-dialect <dialect>   postgres (pg/postgresql) | mysql | sqlite (default: postgres)
+      --sql-indexes <mode>      manual | auto | none (default: manual)
+      --pretty                  Pretty-print output where supported
+      --dry-run                 Validate and print generation plan without emitting data
+      --corpus-dir <dir>        Load custom corpus JSON overlays from this directory
+      --llm-live                Enable live HTTP LLM calls instead of offline stubs
+      --dirty-rate <0..1>       Global dirty-data corruption rate (default: 0.0)
 ```
 
-### validate
+### `validate`
 
+```bash
+datjit validate <schema.yaml> [--corpus-dir <dir>]
 ```
-datjit validate <schema.yaml>
-```
 
-Checks schema for parse and validation errors. Exits 0 if valid, 1 with error messages if not.
+Parses and statically validates a DDL schema (cycles with explicit paths, unknown references, type/decorator compatibility, corpus keys). Prints `OK` and exits `0` on success.
 
-### inspect
+### `inspect`
 
-```
+```bash
 datjit inspect <schema.yaml> [--infer-tools]
 ```
 
-Prints parsed schema summary: entities, fields, dependency graph, volume plan, enums.
-With `--infer-tools`, also prints the auto-generated CRUD tool surface per entity.
+Prints domain metadata, entities, fields/decorators, dependency graph, volume plan (`DEFAULT_ENTITY_VOLUME = 100`), enums, rules, and (with `--infer-tools`) inferred CRUD & MCP tool definitions.
 
-### corpus
+### `schema`
 
-```
-datjit corpus list      # Show known data sources
-datjit corpus info      # Show installed corpus data
-datjit corpus update    # Download/refresh corpus sources
-```
-
-## Output Formats
-
-**JSON** (default) — single object with entity arrays:
-```json
-{
-  "User": [
-    {"id": "abc-123", "name": "Sofia Patel", "email": "user3506@test.org", "age": 18, "active": false},
-    ...
-  ]
-}
+```bash
+datjit schema export <schema.yaml> [-o <path>] [--format json|yaml]
+datjit schema diff <old> <new> [--format text|json] [--strict]
+datjit schema deps <schema.yaml> [--format text|dot|mermaid]
 ```
 
-**CSV** — one header + data rows per entity:
-```
-id,name,email,age,active
-abc-123,Sofia Patel,user3506@test.org,18,false
-```
+- `export`: writes a canonical, CI-committable schema summary signature.
+- `diff`: compares YAML schemas or exported JSON summaries, classifying each change as breaking or compatible (`--strict` exits `1` on breaking changes).
+- `deps`: prints the entity dependency graph in text, Graphviz `dot`, or Mermaid `flowchart LR`.
 
-**SQL** — CREATE TABLE + batched INSERT statements:
-```sql
-CREATE TABLE "User" (
-  "id" UUID,
-  "name" TEXT,
-  "email" TEXT,
-  "age" BIGINT,
-  "active" BOOLEAN
-);
+### `corpus`
 
-INSERT INTO "User" ("id", "name", "email", "age", "active") VALUES
-  ('abc-123', 'Sofia Patel', 'user3506@test.org', 18, FALSE),
-  ...
+```bash
+datjit corpus list [--corpus-dir <dir>]
+datjit corpus info [--corpus-dir <dir>]
+datjit corpus update [--corpus-dir <dir>] [--source key=url,...]
 ```
 
-**NDJSON** — one JSON object per line.
+Lists active embedded and overlay corpus keys, reports installed data statistics, or downloads built-in / custom overlay JSON sources (subject to `valid_locale` / `valid_overlay_key` traversal guards and a 16 MiB cap).
 
-**YAML** — single YAML document with all entities.
+### `mcp`
+
+```bash
+datjit mcp
+```
+
+Runs a hardened, permanently offline **Model Context Protocol (MCP)** server over stdio using newline-delimited JSON-RPC 2.0. Exposes four tools:
+
+| Tool | Purpose |
+|------|---------|
+| `generate` | Parse, validate, and generate formatted output (seed defaults to `0`, never wall-clock) |
+| `validate` | Statically validate a YAML DDL schema |
+| `inspect` | Inspect schema summary, volumes, and dependency graph |
+| `sample` | Sample `1..=100` deterministic values for any semantic type |
+
+Hard safety limits enforced on every request: **4 MiB** JSON-RPC line cap, **512 KiB** schema cap, and **100,000** total rows per call.
+
+### `repl`
+
+```bash
+datjit repl [schema.yaml]
+```
+
+Starts an interactive `rustyline` shell (with tab completion and persistent history) when stdin is a TTY, or executes newline-delimited scripts when stdin is piped. Supported commands: `load`, `reload`, `show`, `set`, `generate`, `validate`, `inspect`, `schema`, `corpus`, `formats`, `sample`, `help`, `history`, `clear`, `exit`/`quit`.
+
+### `version`
+
+```bash
+datjit version
+```
+
+Prints `datjit v<version>` and exits.
+
+## Rust Library API
+
+Depend on the root `datjit` facade crate (and `datjit-test` in `[dev-dependencies]`):
+
+```rust
+use datjit::{DatjitRuntime, DatjitService, RunOptions, Runtime, ValueRequest};
+
+// High-level service facade
+let svc = DatjitService::builder().with_seed(42).build()?;
+let doc = svc.parse(schema_yaml)?;
+svc.validate(&doc)?;
+let dataset = svc.generate(&doc)?;
+
+// Immutable Send + Sync embeddable runtime
+let runtime = DatjitRuntime::new_default();
+let rows = runtime.generate_entity(&doc, "User", &RunOptions::new().with_seed(42))?;
+let mut req = ValueRequest::semantic("email");
+req.seed = Some(42);
+let email = runtime.generate_value(&req)?;
+```
+
+In integration tests, `datjit-test` provides `must_generate`, `must_rows`, `assert_golden_json`, and `update_golden_json` (refreshable via `UPDATE_GOLDENS=1`).
 
 ## Architecture
 
-Hexagonal architecture with 6 Cargo workspace crates:
+Hexagonal architecture across **11 Cargo workspace crates** (`unsafe_code = "forbid"`):
 
-```
-datjit-core        Domain types, port traits, errors (zero infra deps)
-datjit-parser      YAML + embedded DSL parsing (recursive descent)
-datjit-generator   Data generation engine (topological sort, distributions, coherence)
-datjit-output      Format writers (JSON, CSV, SQL, YAML, NDJSON)
-datjit-corpus      Corpus data management (embedded + downloadable)
-datjit-cli         CLI entry point (clap)
-```
-
-Dependencies flow inward: adapters depend on core, core depends on nothing internal.
-
-## Semantic Types
-
-60+ built-in semantic types organized by namespace:
-
-| Namespace | Types |
-|-----------|-------|
-| `person` | `full`, `first`, `last`, `prefix`, `username`, `gender`, `dob`, `age`, `bio`, `avatar` |
-| `email`, `phone`, `url` | top-level contact types, `phone.mobile`, `url.image` |
-| `address` | `full`, `street`, `city`, `state`, `zip`, `country` |
-| `geo` | `lat`, `lng` |
-| `currency` | `usd`, `eur`, `currency(CODE)` |
-| `text` | `word`, `sentence`, `paragraph`, `slug`, `markdown` |
-| `product` | `title`, `description`, `sku` |
-| `company` | `name`, `industry`, `catch_phrase` |
-| `job` | `title`, `department` |
-| `color` | `hex`, `rgb`, `name` |
-| `file` | `name`, `extension`, `mime` |
-| `hash` | `md5`, `sha256` |
-
-## Distributions
-
-Control the statistical shape of generated data:
-
-```yaml
-age: int @range(18..95) @dist(normal, mu=35, sigma=12)
-price: float @range(1..5000) @dist(lognormal, mu=3.5, sigma=1.2)
-wait_time: float @dist(exponential, lambda=0.5)
-popularity: int @dist(zipf, s=1.5)
-tier: enum(free, pro, enterprise) @dist(70, 25, 5)
+```text
+datjit-core        Domain model, value types, pure domain logic, errors, port traits (zero infra deps)
+datjit-parser      YAML + recursive-descent DDL type, decorator, and rule parser
+datjit-corpus      Embedded & filesystem overlay corpus registry + remote source updater
+datjit-generator   Seeded ChaCha8Rng engine (toposort, coherence, passes, time-series, dirty, profiles)
+datjit-output      Format writers implementing OutputWriter (JSON, CSV, SQL, YAML, NDJSON)
+datjit-llm         Optional live OpenAI-compatible HTTP LLM provider & cache
+datjit             Public facade (DatjitService), helpers, and Send+Sync DatjitRuntime
+datjit-test        Reusable test helpers & golden JSON snapshot assertions
+datjit-mcp         Hardened offline stdio JSON-RPC 2.0 MCP server
+datjit-repl        Interactive (rustyline) and scripted REPL
+datjit-cli         Clap CLI binary exposing all 8 subcommands
 ```
 
-Supported: `uniform`, `normal`, `lognormal`, `exponential`, `geometric`, `zipf`, `bimodal`, `weighted`.
+Dependencies strictly flow inward: adapters depend on `datjit-core` (or the `datjit` facade), and `datjit-core` depends on no internal workspace crates.
 
-## Development
+## Formal Verification (Verus)
+
+`datjit` includes a machine-checked [Verus](https://github.com/verus-lang/verus) formal verification suite under [`proofs/`](proofs/README.md):
+
+- **16 proof modules**, **385 verified obligations**, **0 errors**, **0 `assume`/`admit`/`external` bypasses**.
+- Covers Kahn topological sort & constructive cycle witnesses, numeric bounds & Euclidean multiple snapping, weighted CDF equivalence, Fisher-Yates `@coverage(all)` bijections, `@series`/`@walk`/`@chain` state machines, dirty-data rollback & profile substitution, SQL escaping & UTF-8 identifier clamping, ISO/IEC 7812 Luhn check digits, schema-diff algebra, index/discriminator normalization idempotence, MCP framing/dispatch & overlay path-traversal safety, bounded JSON trees, transactional `@strict`/`@unique` rollback, `@lookup`/date offsets, and YAML/pattern expansion.
+
+Run locally with:
 
 ```bash
-cargo build              # Build all crates
-cargo test               # Run all 193 tests
-cargo run -- --help      # Run CLI
+just verify
+# or: ./scripts/verify-verus.sh
 ```
 
-## Specification
+## Development & Governance
 
-The full DDL language specification is in [docs/datjit-spec.md](docs/datjit-spec.md).
-Corpus data sources are documented in [docs/datjit-sources.md](docs/datjit-sources.md).
+```bash
+just ci              # fmt-check + clippy (-D warnings) + cargo test --workspace --all-features
+just test-golden     # Run all 33 deterministic golden JSON snapshots
+just update-golden   # Refresh golden snapshots (UPDATE_GOLDENS=1)
+just verify          # Run all 16 Verus formal proof modules
+just ci-full         # Full CI + Verus verification
+just cover           # Workspace line coverage (requires cargo-llvm-cov)
+```
+
+- [CHANGELOG.md](CHANGELOG.md) — release history and notable changes
+- [CONTRIBUTING.md](CONTRIBUTING.md) — architecture rules, workflow, and PR conventions
+- [SECURITY.md](SECURITY.md) — vulnerability reporting, offline threat model, and safety caps
+- [proofs/README.md](proofs/README.md) — Verus theorem index and verified invariants
+- [docs/datjit-spec.md](docs/datjit-spec.md) — full DDL language specification
+- [docs/datjit-sources.md](docs/datjit-sources.md) — corpus data sources
 
 ## License
 

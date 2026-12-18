@@ -1,0 +1,311 @@
+{
+  "Customer": [
+    {
+      "id": "29a91f5c-d110-4517-a61c-39d8392e31d9",
+      "name": "Amanda Thomas",
+      "tier": "free",
+      "billing_address": {
+        "street": "6485 Sunset Ave",
+        "city": "Sacramento",
+        "state": "OR",
+        "zip": "23219",
+        "country": "Germany"
+      },
+      "shipping_address": {
+        "street": "8705 Sunset Ln",
+        "city": "Sacramento",
+        "state": "WI",
+        "zip": "10001",
+        "country": "South Africa"
+      },
+      "contact": {
+        "email": "donald.taylor@gmail.com",
+        "phone": "+1-312-702-5008"
+      }
+    },
+    {
+      "id": "d458e6cd-1f9f-4bf5-a709-fcc06b79fcfe",
+      "name": "George Hall",
+      "tier": "basic",
+      "billing_address": {
+        "street": "8819 Highland Ct",
+        "city": "San Francisco",
+        "state": "FL",
+        "zip": "19101",
+        "country": "Vietnam"
+      },
+      "shipping_address": {
+        "street": "3030 Park Way",
+        "city": "Charlotte",
+        "state": "PA",
+        "zip": "92101",
+        "country": "Singapore"
+      },
+      "contact": {
+        "email": "samuel.lewis@outlook.com",
+        "phone": "+1-408-636-6344"
+      }
+    },
+    {
+      "id": "d31b33c7-141e-4209-a6df-fdf897a2bee8",
+      "name": "John Rodriguez",
+      "tier": "free",
+      "billing_address": {
+        "street": "4061 Main Ln",
+        "city": "Tucson",
+        "state": "IL",
+        "zip": "80901",
+        "country": "Sweden"
+      },
+      "shipping_address": {
+        "street": "3441 Highland Way",
+        "city": "Fort Worth",
+        "state": "CA",
+        "zip": "84101",
+        "country": "Mexico"
+      },
+      "contact": {
+        "email": "donald.lee@hotmail.com",
+        "phone": "+1-619-508-6413"
+      }
+    },
+    {
+      "id": "16828424-b4c4-486b-a319-fe901e8bc00a",
+      "name": "Brenda Hall",
+      "tier": "basic",
+      "billing_address": {
+        "street": "7313 Hill Ct",
+        "city": "Louisville",
+        "state": "TX",
+        "zip": "30301",
+        "country": "Hungary"
+      },
+      "shipping_address": {
+        "street": "1299 Washington Rd",
+        "city": "New Orleans",
+        "state": "OR",
+        "zip": "90001",
+        "country": "Japan"
+      },
+      "contact": {
+        "email": "patrick.campbell@mail.com",
+        "phone": "+1-617-204-8858"
+      }
+    },
+    {
+      "id": "0b7e353b-9728-42ac-9232-7d68ff2d9630",
+      "name": "Joseph Williams",
+      "tier": "premium",
+      "billing_address": {
+        "street": "7112 Meadow Ave",
+        "city": "San Antonio",
+        "state": "FL",
+        "zip": "30301",
+        "country": "Sweden"
+      },
+      "shipping_address": {
+        "street": "3919 Garden Pl",
+        "city": "Nashville",
+        "state": "CO",
+        "zip": "98101",
+        "country": "Philippines"
+      },
+      "contact": {
+        "email": "jeffrey.scott@example.com",
+        "phone": "+1-502-975-3835"
+      }
+    },
+    {
+      "id": "f4fb27fb-6acd-4a9d-a782-4ad87ed50971",
+      "name": "Mark Hall",
+      "tier": "free",
+      "billing_address": {
+        "street": "5584 Cedar Cir",
+        "city": "Los Angeles",
+        "state": "NC",
+        "zip": "27601",
+        "country": "Uruguay"
+      },
+      "shipping_address": {
+        "street": "2028 Highland Way",
+        "city": "Charlotte",
+        "state": "UT",
+        "zip": "23219",
+        "country": "Brazil"
+      },
+      "contact": {
+        "email": "carolyn.flores@example.com",
+        "phone": "+1-614-753-7033"
+      }
+    },
+    {
+      "id": "588819c8-b931-4c51-b439-ec5bffb34ea6",
+      "name": "Christine Garcia",
+      "tier": "basic",
+      "billing_address": {
+        "street": "3061 Elm Pl",
+        "city": "Cincinnati",
+        "state": "NV",
+        "zip": "30301",
+        "country": "Nigeria"
+      },
+      "shipping_address": {
+        "street": "8828 Washington Way",
+        "city": "Honolulu",
+        "state": "AZ",
+        "zip": "90001",
+        "country": "United Arab Emirates"
+      },
+      "contact": {
+        "email": "susan.martin@outlook.com",
+        "phone": "+1-206-774-1300"
+      }
+    },
+    {
+      "id": "74af7783-d503-425b-b3bd-c7a656d297b0",
+      "name": "Brenda Brown",
+      "tier": "free",
+      "billing_address": {
+        "street": "1030 Cedar St",
+        "city": "Detroit",
+        "state": "AZ",
+        "zip": "85201",
+        "country": "Russia"
+      },
+      "shipping_address": {
+        "street": "1927 Maple St",
+        "city": "Austin",
+        "state": "NE",
+        "zip": "89101",
+        "country": "Finland"
+      },
+      "contact": {
+        "email": "helen.clark@icloud.com",
+        "phone": "+1-619-316-2115"
+      }
+    },
+    {
+      "id": "774858c7-1dc8-497b-9d41-3b6020f6f034",
+      "name": "Stephen Rivera",
+      "tier": "basic",
+      "billing_address": {
+        "street": "7755 Church Ln",
+        "city": "Cincinnati",
+        "state": "CA",
+        "zip": "95801",
+        "country": "Ukraine"
+      },
+      "shipping_address": {
+        "street": "1599 River Way",
+        "city": "Nashville",
+        "state": "HI",
+        "zip": "92101",
+        "country": "Uruguay"
+      },
+      "contact": {
+        "email": "andrew.lee@test.org",
+        "phone": "+1-714-272-6503"
+      }
+    },
+    {
+      "id": "7614287f-db58-419d-a5ea-b25482c98bb9",
+      "name": "Jacob Mitchell",
+      "tier": "basic",
+      "billing_address": {
+        "street": "122 Highland Ln",
+        "city": "Minneapolis",
+        "state": "MI",
+        "zip": "93701",
+        "country": "Thailand"
+      },
+      "shipping_address": {
+        "street": "8974 Lake Pl",
+        "city": "Charlotte",
+        "state": "AZ",
+        "zip": "63101",
+        "country": "Austria"
+      },
+      "contact": {
+        "email": "thomas.garcia@hotmail.com",
+        "phone": "+1-510-515-3300"
+      }
+    }
+  ],
+  "Vendor": [
+    {
+      "id": "1243f226-b44f-4564-8435-69217924e109",
+      "company": "Pulse Cloud LLC",
+      "hq_address": {
+        "street": "8861 Oak Blvd",
+        "city": "New Orleans",
+        "state": "PA",
+        "zip": "70112",
+        "country": "Israel"
+      },
+      "support": {
+        "email": "andrew.chen@gmail.com",
+        "phone": "+1-314-929-3605"
+      }
+    },
+    {
+      "id": "f6beddaa-d893-4341-89b5-1e19bb4cbb0e",
+      "company": "Dynamo Dynamics Labs",
+      "hq_address": {
+        "street": "9089 Sunset Blvd",
+        "city": "Cincinnati",
+        "state": "MO",
+        "zip": "19101",
+        "country": "Greece"
+      },
+      "support": {
+        "email": "sharon.zhang@test.org",
+        "phone": "+1-714-204-8160"
+      }
+    },
+    {
+      "id": "5b6b1567-a9fd-4881-b2c3-109ec21fa989",
+      "company": "Prism Insights Corp.",
+      "hq_address": {
+        "street": "5515 Hill Ct",
+        "city": "Omaha",
+        "state": "AZ",
+        "zip": "94101",
+        "country": "Israel"
+      },
+      "support": {
+        "email": "pamela.rivera@protonmail.com",
+        "phone": "+1-718-817-8586"
+      }
+    },
+    {
+      "id": "39e7222c-e39f-4157-9dff-941583f03028",
+      "company": "Nova Systems Labs",
+      "hq_address": {
+        "street": "3008 Oak Blvd",
+        "city": "Cleveland",
+        "state": "NV",
+        "zip": "19101",
+        "country": "Finland"
+      },
+      "support": {
+        "email": "dennis.gonzalez@yahoo.com",
+        "phone": "+1-415-242-1498"
+      }
+    },
+    {
+      "id": "1d18ec00-94d0-48ad-b5b6-ca0f7a883c24",
+      "company": "Apex Labs Co.",
+      "hq_address": {
+        "street": "5275 Highland Rd",
+        "city": "San Diego",
+        "state": "TX",
+        "zip": "46201",
+        "country": "Romania"
+      },
+      "support": {
+        "email": "sandra.king@example.com",
+        "phone": "+1-215-918-1014"
+      }
+    }
+  ]
+}

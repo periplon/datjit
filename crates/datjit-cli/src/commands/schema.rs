@@ -105,7 +105,15 @@ fn run_export(args: SchemaExportArgs) -> CliResult {
             handle.flush()?;
         }
         Some(path) => {
-            fs::write(path, encoded.as_bytes())
+            let out_path = PathBuf::from(path);
+            if let Some(parent) = out_path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    fs::create_dir_all(parent).map_err(|e| {
+                        CliExit::runtime(format!("create dir {}: {e}", parent.display()))
+                    })?;
+                }
+            }
+            fs::write(&out_path, encoded.as_bytes())
                 .map_err(|e| CliExit::runtime(format!("write {path}: {e}")))?;
         }
     }

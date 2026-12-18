@@ -1,0 +1,870 @@
+{
+  "Person": [
+    {
+      "id": "1af9573a-18cc-4871-b395-c883e8c207b8",
+      "full_name": "Elizabeth Perez",
+      "first_name": "Maria",
+      "last_name": "Lopez",
+      "prefix": "Ms.",
+      "username": "jordan604",
+      "bio": "Product manager bridging design, engineering, and customers.",
+      "avatar": "https://i.pravatar.cc/150?u=3773",
+      "gender": "female",
+      "dob": "1962-01-21",
+      "age": 48
+    },
+    {
+      "id": "28ba37ec-418a-4815-b5f7-244931c1e407",
+      "full_name": "Jason Sanchez",
+      "first_name": "Jack",
+      "last_name": "Sanchez",
+      "prefix": "Dr.",
+      "username": "dakota827",
+      "bio": "Board member and startup mentor in free time.",
+      "avatar": "https://i.pravatar.cc/150?u=6997",
+      "gender": "male",
+      "dob": "1953-06-21",
+      "age": 19
+    },
+    {
+      "id": "99afac55-99a1-4dbc-b0a8-ac467fac32f0",
+      "full_name": "Kathleen Baker",
+      "first_name": "Jerry",
+      "last_name": "Wilson",
+      "prefix": "Prof.",
+      "username": "shadow947",
+      "bio": "Longtime knitter, short-form fiction author.",
+      "avatar": "https://i.pravatar.cc/150?u=5084",
+      "gender": "male",
+      "dob": "1995-02-20",
+      "age": 79
+    },
+    {
+      "id": "8b9122f3-dd10-4cc6-a7c5-18dc9bb3fb73",
+      "full_name": "Pamela White",
+      "first_name": "Jennifer",
+      "last_name": "King",
+      "prefix": "Dr.",
+      "username": "gray433",
+      "bio": "Dedicated educator empowering the next generation.",
+      "avatar": "https://i.pravatar.cc/150?u=4094",
+      "gender": "female",
+      "dob": "1955-04-14",
+      "age": 40
+    },
+    {
+      "id": "06dbd4f8-b6b0-4e49-88ea-25a4c848dce5",
+      "full_name": "Raymond Rodriguez",
+      "first_name": "Stephen",
+      "last_name": "Hall",
+      "prefix": "Mrs.",
+      "username": "raven43",
+      "bio": "Photographer with a love for the mountains.",
+      "avatar": "https://i.pravatar.cc/150?u=6959",
+      "gender": "nonbinary",
+      "dob": "1966-11-13",
+      "age": 50
+    },
+    {
+      "id": "4dae4114-df9d-49c4-9362-9f649cb42adb",
+      "full_name": "Patricia Sanchez",
+      "first_name": "Kathleen",
+      "last_name": "Flores",
+      "prefix": "Mrs.",
+      "username": "saturn388",
+      "bio": "Designer crafting delightful digital experiences.",
+      "avatar": "https://i.pravatar.cc/150?u=1301",
+      "gender": "male",
+      "dob": "1998-10-15",
+      "age": 73
+    },
+    {
+      "id": "3d4f8a86-0ec9-48de-ad6b-d6ff775acca0",
+      "full_name": "Gregory Clark",
+      "first_name": "Pamela",
+      "last_name": "Lewis",
+      "prefix": "Prof.",
+      "username": "diesel498",
+      "bio": "Avid coffee drinker and open-source contributor.",
+      "avatar": "https://i.pravatar.cc/150?u=6906",
+      "gender": "nonbinary",
+      "dob": "1971-10-20",
+      "age": 85
+    },
+    {
+      "id": "98ad4540-5857-401b-a57a-cfe087079fae",
+      "full_name": "Stephen Flores",
+      "first_name": "Larry",
+      "last_name": "Hall",
+      "prefix": "Mrs.",
+      "username": "shadow869",
+      "bio": "Researcher at the intersection of AI and ethics.",
+      "avatar": "https://i.pravatar.cc/150?u=6028",
+      "gender": "female",
+      "dob": "1976-12-27",
+      "age": 51
+    },
+    {
+      "id": "beaf694c-d896-4cc8-9df3-4b838bef7825",
+      "full_name": "Donna Scott",
+      "first_name": "Cynthia",
+      "last_name": "Thompson",
+      "prefix": "Ms.",
+      "username": "dash552",
+      "bio": "Researcher at the intersection of AI and ethics.",
+      "avatar": "https://i.pravatar.cc/150?u=6409",
+      "gender": "female",
+      "dob": "1975-10-24",
+      "age": 65
+    },
+    {
+      "id": "df88933d-4741-4c77-b09f-c91796b1d7da",
+      "full_name": "Margaret Ramirez",
+      "first_name": "Emma",
+      "last_name": "Martin",
+      "prefix": "Mrs.",
+      "username": "alpha34",
+      "bio": "Researcher at the intersection of AI and ethics.",
+      "avatar": "https://i.pravatar.cc/150?u=3462",
+      "gender": "female",
+      "dob": "1980-07-10",
+      "age": 53
+    }
+  ],
+  "Contact": [
+    {
+      "id": "ef9e3618-98ac-4fc5-9642-57385731a0eb",
+      "email": "frank.jones@gmail.com",
+      "phone": "+1-512-709-5137",
+      "mobile": "(213) 533-2446",
+      "landline": "(929) 223-2331",
+      "website": "https://president.example.com/line-air-head",
+      "photo_url": "https://picsum.photos/seed/8196/800/600",
+      "avatar_url": "https://i.pravatar.cc/150?u=7881"
+    },
+    {
+      "id": "3ad70ef8-b0de-460b-9d19-de6ecd27b08e",
+      "email": "michael.young@example.com",
+      "phone": "+1-832-833-3975",
+      "mobile": "(904) 427-4293",
+      "landline": "(929) 253-1353",
+      "website": "https://back.example.com/information-water-law-time",
+      "photo_url": "https://picsum.photos/seed/3283/800/600",
+      "avatar_url": "https://i.pravatar.cc/150?u=8883"
+    },
+    {
+      "id": "bd70207a-6d54-444f-842f-11e6232827f5",
+      "email": "joshua.li@example.com",
+      "phone": "+1-404-257-1014",
+      "mobile": "(323) 402-6367",
+      "landline": "(215) 938-7589",
+      "website": "https://change.example.com/health-music-research-study",
+      "photo_url": "https://picsum.photos/seed/9983/800/600",
+      "avatar_url": "https://i.pravatar.cc/150?u=5377"
+    },
+    {
+      "id": "ddace8d9-3088-4fc1-aff4-de08db660431",
+      "email": "deborah.liu@icloud.com",
+      "phone": "+1-858-879-9279",
+      "mobile": "(202) 448-2730",
+      "landline": "(415) 228-5543",
+      "website": "https://child.example.com/music-system-view",
+      "photo_url": "https://picsum.photos/seed/7345/800/600",
+      "avatar_url": "https://i.pravatar.cc/150?u=3991"
+    },
+    {
+      "id": "f7a061c0-f26a-4a86-85ac-9319760a2f34",
+      "email": "emily.martin@example.org",
+      "phone": "+1-818-996-4741",
+      "mobile": "(602) 445-2441",
+      "landline": "(303) 367-5056",
+      "website": "https://friend.example.com/child-money-energy",
+      "photo_url": "https://picsum.photos/seed/4823/800/600",
+      "avatar_url": "https://i.pravatar.cc/150?u=9027"
+    },
+    {
+      "id": "c004b5c9-42af-4fb3-8e1c-74e19e8f86fb",
+      "email": "nicole.zhang@example.com",
+      "phone": "+1-408-418-6837",
+      "mobile": "(404) 475-1420",
+      "landline": "(404) 651-2798",
+      "website": "https://face.example.com/house-service",
+      "photo_url": "https://picsum.photos/seed/1505/800/600",
+      "avatar_url": "https://i.pravatar.cc/150?u=7011"
+    },
+    {
+      "id": "097000cf-b018-4f65-80ff-586edcdf1558",
+      "email": "laura.sanchez@outlook.com",
+      "phone": "+1-469-722-5461",
+      "mobile": "(858) 322-8326",
+      "landline": "(602) 587-3868",
+      "website": "https://girl.example.com/week-side-part",
+      "photo_url": "https://picsum.photos/seed/1038/800/600",
+      "avatar_url": "https://i.pravatar.cc/150?u=5241"
+    },
+    {
+      "id": "fc747165-39f0-42e1-9adb-89f2c9874da1",
+      "email": "linda.johnson@icloud.com",
+      "phone": "+1-602-456-8110",
+      "mobile": "(312) 678-1279",
+      "landline": "(602) 892-4540",
+      "website": "https://moment.example.com/guy-father",
+      "photo_url": "https://picsum.photos/seed/9993/800/600",
+      "avatar_url": "https://i.pravatar.cc/150?u=4972"
+    },
+    {
+      "id": "2fa45ae9-b0eb-4baf-aecc-4405b8df2788",
+      "email": "angela.lopez@fastmail.com",
+      "phone": "+1-206-298-7339",
+      "mobile": "(415) 367-9338",
+      "landline": "(323) 578-6515",
+      "website": "https://body.example.com/program-house-head",
+      "photo_url": "https://picsum.photos/seed/1269/800/600",
+      "avatar_url": "https://i.pravatar.cc/150?u=8309"
+    },
+    {
+      "id": "bf69fbfb-5a30-4a8e-8f0b-4a710ace9cb4",
+      "email": "nancy.hernandez@gmail.com",
+      "phone": "+1-415-506-2376",
+      "mobile": "(617) 226-4320",
+      "landline": "(510) 431-2759",
+      "website": "https://parent.example.com/money-service-morning-part",
+      "photo_url": "https://picsum.photos/seed/5441/800/600",
+      "avatar_url": "https://i.pravatar.cc/150?u=6067"
+    }
+  ],
+  "Location": [
+    {
+      "id": "5f3e2e0f-ebfc-4d06-981f-f4f9de2e19b5",
+      "full_address": "2053 Washington Cir, Dallas, TX 75201",
+      "street": "9136 Garden Way",
+      "city": "Detroit",
+      "state": "AZ",
+      "zip": "02101",
+      "country": "Ukraine",
+      "lat": 6.465251,
+      "lng": -86.725207,
+      "tz": "America/New_York"
+    },
+    {
+      "id": "31fa6412-002e-49b3-8a3f-0823b802a97c",
+      "full_address": "3690 Valley Way, Atlanta, GA 30301",
+      "street": "175 Forest Dr",
+      "city": "Orlando",
+      "state": "AZ",
+      "zip": "95101",
+      "country": "United Arab Emirates",
+      "lat": 72.908138,
+      "lng": 0.200456,
+      "tz": "America/Los_Angeles"
+    },
+    {
+      "id": "95279e4f-edbd-4838-99d0-3aea6cda9070",
+      "full_address": "8923 Highland Rd, Atlanta, GA 30301",
+      "street": "5238 Pine Way",
+      "city": "Dallas",
+      "state": "AZ",
+      "zip": "27601",
+      "country": "Italy",
+      "lat": 68.079724,
+      "lng": 44.329723,
+      "tz": "America/Chicago"
+    },
+    {
+      "id": "da206ade-d925-4d43-b76e-dec8a8818490",
+      "full_address": "7320 Lake Ct, Cleveland, OH 44101",
+      "street": "7780 Hill Way",
+      "city": "Milwaukee",
+      "state": "VA",
+      "zip": "48201",
+      "country": "Austria",
+      "lat": -7.012071,
+      "lng": 119.360991,
+      "tz": "America/New_York"
+    },
+    {
+      "id": "c910d08c-27e3-4d90-9584-2632edd312b9",
+      "full_address": "6636 Valley Way, Columbus, OH 43085",
+      "street": "7463 Oak Blvd",
+      "city": "Nashville",
+      "state": "IN",
+      "zip": "70112",
+      "country": "Czech Republic",
+      "lat": 28.579381,
+      "lng": 31.117841,
+      "tz": "America/Chicago"
+    },
+    {
+      "id": "256f356a-d54e-45c2-aa3a-7192fd213020",
+      "full_address": "9963 Oak Pl, Dallas, TX 75201",
+      "street": "9490 Highland Way",
+      "city": "Tampa",
+      "state": "NE",
+      "zip": "10001",
+      "country": "Belgium",
+      "lat": -33.155604,
+      "lng": 31.737732,
+      "tz": "America/Chicago"
+    },
+    {
+      "id": "8ca69387-3a61-42d6-82e6-a174b42eb959",
+      "full_address": "968 Sunset St, Omaha, NE 68101",
+      "street": "8408 Forest St",
+      "city": "Houston",
+      "state": "TX",
+      "zip": "97201",
+      "country": "Chile",
+      "lat": 59.636803,
+      "lng": -135.230412,
+      "tz": "America/New_York"
+    },
+    {
+      "id": "86723e08-b20e-4038-8215-ba39e565380c",
+      "full_address": "6520 Main St, Cleveland, OH 44101",
+      "street": "1392 Church Blvd",
+      "city": "Honolulu",
+      "state": "PA",
+      "zip": "10001",
+      "country": "Canada",
+      "lat": 14.217521,
+      "lng": 28.574262,
+      "tz": "America/Chicago"
+    },
+    {
+      "id": "5901c98c-33ea-47b7-a9f9-8bc46f76ba7c",
+      "full_address": "2939 Sunset Ln, Fort Worth, TX 76101",
+      "street": "5940 River Blvd",
+      "city": "Dallas",
+      "state": "MI",
+      "zip": "23219",
+      "country": "Thailand",
+      "lat": 38.311767,
+      "lng": 107.743118,
+      "tz": "America/Chicago"
+    },
+    {
+      "id": "d0c2ad24-23f9-4bab-a35c-9c7ccead20b2",
+      "full_address": "771 Washington Dr, Seattle, WA 98101",
+      "street": "4534 Hill Ct",
+      "city": "Fort Worth",
+      "state": "FL",
+      "zip": "73301",
+      "country": "Switzerland",
+      "lat": 85.722714,
+      "lng": 52.387357,
+      "tz": "America/New_York"
+    }
+  ],
+  "Finance": [
+    {
+      "id": "2f6838a8-42d4-4946-b7ab-b86ddce7b427",
+      "price_usd": 7323.17,
+      "price_eur": 5963.35,
+      "card_number": "6732-5512-5734-2950",
+      "card_type": "mastercard",
+      "iban_code": "GB23LZCX85882984172377",
+      "swift_code": "ZFOACC10"
+    },
+    {
+      "id": "1247fcce-0914-40c7-9d75-34c93793f99b",
+      "price_usd": 2308.41,
+      "price_eur": 6306.82,
+      "card_number": "4826-9548-0687-1119",
+      "card_type": "mastercard",
+      "iban_code": "GB59URSJ92753692363259",
+      "swift_code": "RZHCFO83"
+    },
+    {
+      "id": "e7c2029a-2e01-452c-b0cb-19800e186f57",
+      "price_usd": 9570.83,
+      "price_eur": 214.9,
+      "card_number": "3162-0306-1028-9303",
+      "card_type": "visa",
+      "iban_code": "GB48ASHX11415543374322",
+      "swift_code": "IBKQEY87"
+    },
+    {
+      "id": "d94c2f8e-b6ac-4320-afdb-d0f831fb982c",
+      "price_usd": 3699.13,
+      "price_eur": 4888.96,
+      "card_number": "5025-9573-7730-7989",
+      "card_type": "visa",
+      "iban_code": "GB80YIFO28037385137150",
+      "swift_code": "IAMWFR31"
+    },
+    {
+      "id": "bf08b3c5-4437-4e82-a17e-c4b3d8a01db7",
+      "price_usd": 2509.89,
+      "price_eur": 3756.3,
+      "card_number": "4634-0315-3532-3951",
+      "card_type": "discover",
+      "iban_code": "GB56TRXF02389757103466",
+      "swift_code": "NCSGUQ60"
+    },
+    {
+      "id": "c83b90ee-4add-4f36-8218-fede69a788b6",
+      "price_usd": 5290.98,
+      "price_eur": 7616.12,
+      "card_number": "3147-5878-1032-8363",
+      "card_type": "visa",
+      "iban_code": "GB10RIHY70845216240615",
+      "swift_code": "PBMTKJ76"
+    },
+    {
+      "id": "9f424717-48f5-4314-9157-9557499c3513",
+      "price_usd": 6230.85,
+      "price_eur": 8908.11,
+      "card_number": "6312-9017-4088-1577",
+      "card_type": "amex",
+      "iban_code": "GB21BXVX08635879506074",
+      "swift_code": "DQTULV06"
+    },
+    {
+      "id": "71dfbc08-d4ad-4d17-baaa-9afc84996a96",
+      "price_usd": 6043.82,
+      "price_eur": 6527.03,
+      "card_number": "4454-7361-0101-1338",
+      "card_type": "discover",
+      "iban_code": "GB40ZWEE62286764750688",
+      "swift_code": "FIHOQQ27"
+    },
+    {
+      "id": "b988fb60-0a14-4c6f-ab05-fde3fa82f9ac",
+      "price_usd": 2978.58,
+      "price_eur": 68.93,
+      "card_number": "6012-3120-5068-4259",
+      "card_type": "discover",
+      "iban_code": "GB55WDYD95517147653291",
+      "swift_code": "XIZXKP53"
+    },
+    {
+      "id": "8a6d9693-61fc-4b3c-861b-87ecfdc79305",
+      "price_usd": 7175.99,
+      "price_eur": 3157.98,
+      "card_number": "4075-4130-6163-0080",
+      "card_type": "visa",
+      "iban_code": "GB84VQRV65760472372940",
+      "swift_code": "UYHTXL12"
+    }
+  ],
+  "Content": [
+    {
+      "id": "b3242baa-3e89-4fae-8a98-9d16cef07eac",
+      "word": "research",
+      "sentence": "Careful planning saved the project from an expensive detour.",
+      "paragraph": "Trust compounds like interest. Every interaction either deposits or withdraws, and the balance determines how far your ideas can travel. Consistency in small things is what makes the big things possible.",
+      "url_slug": "face-party-back-lot"
+    },
+    {
+      "id": "6b044dac-9d4a-48d6-9a42-124889bcf649",
+      "word": "parent",
+      "sentence": "Great systems emerge from countless small, careful choices.",
+      "paragraph": "In the long run, boring technology is a superpower. Established tools come with documentation, community, and hard-won stability. Novelty has its place, but reliability is what earns trust across years of operation.",
+      "url_slug": "point-parent-water"
+    },
+    {
+      "id": "19e7da95-53db-442a-9c4f-5b89fb7a65d7",
+      "word": "reason",
+      "sentence": "The team celebrated a long-awaited milestone with quiet pride.",
+      "paragraph": "Habits quietly shape careers. The engineer who reads one paper a week, the designer who sketches daily, the manager who invests in one-on-ones: all of them accumulate advantages that become undeniable over time.",
+      "url_slug": "work-history-life-water"
+    },
+    {
+      "id": "526d021d-ce23-4685-bde9-b20351ba534d",
+      "word": "party",
+      "sentence": "Time spent on clarity is always repaid later.",
+      "paragraph": "Every line of production code is a promise to maintain it. Think carefully before adding, and more carefully before removing. Respect the work that came before, even as you improve upon it.",
+      "url_slug": "point-issue"
+    },
+    {
+      "id": "fd4e36e7-606a-4c08-8b4c-8ae976575e3d",
+      "word": "people",
+      "sentence": "Data drives decisions in every part of the business.",
+      "paragraph": "The best systems are designed to be understood. Every file, every function, every name is an opportunity to make a future reader's life a little easier. Favor clarity over cleverness and your future self will thank you.",
+      "url_slug": "side-member-week"
+    },
+    {
+      "id": "5b46d057-2365-4c33-b22f-e431a976f71d",
+      "word": "minute",
+      "sentence": "Quality is rarely accidental; it follows intention.",
+      "paragraph": "You cannot optimize what you cannot measure, but not everything that matters can be measured. The best teams hold both truths at once and make peace with the ambiguity. Rigor and intuition coexist in a healthy practice.",
+      "url_slug": "market-study"
+    },
+    {
+      "id": "f87edfb3-6a8f-4ef3-a394-9391c05da929",
+      "word": "light",
+      "sentence": "Trust is the currency of great engineering teams.",
+      "paragraph": "Time spent listening to users is rarely wasted. They will tell you, in their own words, where your product breaks down. The craft is in translating their frustrations into features that actually help.",
+      "url_slug": "work-number"
+    },
+    {
+      "id": "2f990e8c-6cbe-443b-b978-f7921ce69d82",
+      "word": "teacher",
+      "sentence": "Users surprise you if you actually listen to them.",
+      "paragraph": "Teams that feel safe ask better questions. When people believe they can admit confusion without penalty, the whole group learns faster. Psychological safety is not a nice-to-have; it is the substrate of effective collaboration.",
+      "url_slug": "day-day-case-friend"
+    },
+    {
+      "id": "406ccdd0-b69e-428f-a005-4987e9648e66",
+      "word": "view",
+      "sentence": "Documentation matters more than most people realize.",
+      "paragraph": "Trust compounds like interest. Every interaction either deposits or withdraws, and the balance determines how far your ideas can travel. Consistency in small things is what makes the big things possible.",
+      "url_slug": "education-world-place"
+    },
+    {
+      "id": "7fc52dd7-7bdb-4932-b564-799b78f06972",
+      "word": "president",
+      "sentence": "Good design disappears into the user experience.",
+      "paragraph": "Every line of production code is a promise to maintain it. Think carefully before adding, and more carefully before removing. Respect the work that came before, even as you improve upon it.",
+      "url_slug": "report-parent"
+    }
+  ],
+  "Product": [
+    {
+      "id": "44d5f1f1-ce74-4a7c-bd67-4b9173ab162d",
+      "title": "Rustic Ceramic Organizer",
+      "description": "Offers a comfortable grip and satisfying tactile feedback with every use.",
+      "sku": "SKU-OD-6520",
+      "company": "Quantum Labs Technologies",
+      "industry": "Manufacturing",
+      "catch_phrase": "Simplify scalable partnerships.",
+      "role": "Sales Representative",
+      "department": "Operations"
+    },
+    {
+      "id": "54534201-6910-4470-9480-60211f634abe",
+      "title": "Sleek Marble Stand",
+      "description": "Finished with attention to detail for a refined, upscale look.",
+      "sku": "SKU-PN-7845",
+      "company": "Catalyst Analytics Technologies",
+      "industry": "Consulting",
+      "catch_phrase": "Empower cutting-edge workflows.",
+      "role": "Cloud Architect",
+      "department": "Data"
+    },
+    {
+      "id": "50798f71-5360-4809-a766-eaf494fdbf3b",
+      "title": "Heavy-Duty Titanium Notebook",
+      "description": "Wireless convenience combined with long-lasting battery life.",
+      "sku": "SKU-CD-6530",
+      "company": "Nova Logic Partners",
+      "industry": "Automotive",
+      "catch_phrase": "Empower next-generation strategies.",
+      "role": "Sales Representative",
+      "department": "Engineering"
+    },
+    {
+      "id": "7a8ecf01-6756-44ec-8232-615a41f260f7",
+      "title": "Organic Carbon Fiber Notebook",
+      "description": "Thoughtfully engineered with an eye toward sustainability and durability.",
+      "sku": "SKU-CF-7652",
+      "company": "Stellar Networks Partners",
+      "industry": "Consulting",
+      "catch_phrase": "Accelerate sustainable experiences.",
+      "role": "Sales Representative",
+      "department": "Operations"
+    },
+    {
+      "id": "cfb6025b-3fbb-41ae-b41b-e84cf34057d1",
+      "title": "Handcrafted Glass Wallet",
+      "description": "Sleek and durable, this accessory is ready for any adventure.",
+      "sku": "SKU-CK-4733",
+      "company": "Pinnacle Innovations Ltd.",
+      "industry": "Entertainment",
+      "catch_phrase": "Empower sustainable synergies.",
+      "role": "Full Stack Developer",
+      "department": "Engineering"
+    },
+    {
+      "id": "4b0e5d50-4f7b-403f-bebb-944fdb6c83ec",
+      "title": "Vintage Bamboo Watch",
+      "description": "A reliable companion that balances durability with elegance.",
+      "sku": "SKU-US-4450",
+      "company": "Quantum Intelligence Partners",
+      "industry": "Technology",
+      "catch_phrase": "Revolutionize agile workflows.",
+      "role": "Senior Software Engineer",
+      "department": "Engineering"
+    },
+    {
+      "id": "59a6b644-55ae-4247-b8f7-c81fffbfd8ee",
+      "title": "Lightweight Oak Pen",
+      "description": "A timeless accessory that pairs effortlessly with any wardrobe.",
+      "sku": "SKU-FX-8758",
+      "company": "Nova Labs Co.",
+      "industry": "Education",
+      "catch_phrase": "Empower intuitive ecosystems.",
+      "role": "Backend Developer",
+      "department": "Sales"
+    },
+    {
+      "id": "d6cbad89-b796-4598-b77a-d3cbd000b4c0",
+      "title": "Organic Rubber Blanket",
+      "description": "A timeless accessory that pairs effortlessly with any wardrobe.",
+      "sku": "SKU-JW-5873",
+      "company": "Fusion Innovations Ltd.",
+      "industry": "Pharmaceuticals",
+      "catch_phrase": "Transform holistic frameworks.",
+      "role": "Software Engineer",
+      "department": "Product"
+    },
+    {
+      "id": "688288b3-052b-4d38-9883-bf0233113fad",
+      "title": "Classic Marble Cushion",
+      "description": "Ergonomically designed for all-day comfort and ease of use.",
+      "sku": "SKU-LK-5347",
+      "company": "Vertex Networks Group",
+      "industry": "Hospitality",
+      "catch_phrase": "Revolutionize cutting-edge frameworks.",
+      "role": "QA Engineer",
+      "department": "Data"
+    },
+    {
+      "id": "a5111326-6ab0-423b-9f3b-1fed7f1f2529",
+      "title": "Handcrafted Granite Watch",
+      "description": "A lightweight, compact choice perfect for travel and daily commutes.",
+      "sku": "SKU-UB-4793",
+      "company": "Pinnacle Dynamics LLC",
+      "industry": "Construction",
+      "catch_phrase": "Elevate scalable workflows.",
+      "role": "Cloud Architect",
+      "department": "Data"
+    }
+  ],
+  "Identity": [
+    {
+      "id": "e0690404-7c37-4a60-869f-823fad1dfeff",
+      "sku_code": "SKU-FW-8097",
+      "slug_id": "money-moment-end-kind",
+      "alpha_code": "HRB474",
+      "md5": "3fdd76c54ce9435d583c1f704b86adc8",
+      "sha256": "282fd94a4b5cadf2536ac7086b11c82796612f75026f1c5cf3f38430a58ab921"
+    },
+    {
+      "id": "ad3a42ef-1470-47eb-81dc-9e090dbd99c5",
+      "sku_code": "SKU-WZ-1253",
+      "slug_id": "research-minute-life-change",
+      "alpha_code": "WQI853",
+      "md5": "b3402abfc465e6b55f71702ae4e8151e",
+      "sha256": "5fc5427fe70287cc24447b70e0f1a65efe989dcb40dce2adeef629705c3db115"
+    },
+    {
+      "id": "bf43d21d-ae0d-4255-8164-d8191e83a6b1",
+      "sku_code": "SKU-RV-1669",
+      "slug_id": "friend-kind-fact",
+      "alpha_code": "OEN535",
+      "md5": "724b064811a704ce17d09977dfe749e3",
+      "sha256": "022c557c1d27d9d94127c1811019bf4756dfa25d1e85de4b434665b2638624ce"
+    },
+    {
+      "id": "af4100d1-f0ef-4890-a831-2e97140ea484",
+      "sku_code": "SKU-MS-9666",
+      "slug_id": "president-game-question",
+      "alpha_code": "JXI744",
+      "md5": "b2a66be8320914bab453541f38fa9868",
+      "sha256": "8394d583f3b031eaa586a934b5ec669df49f6569e667d7004fe2e43a7f5dc6de"
+    },
+    {
+      "id": "b46f0a9b-59e3-42c1-bff4-631e34979215",
+      "sku_code": "SKU-WM-7650",
+      "slug_id": "girl-parent-face-number",
+      "alpha_code": "VUQ557",
+      "md5": "4d244c744be7cf723715c681babcb7ef",
+      "sha256": "865b9032287b2b7be88acd32c6138775a0c64399a367f876499a3be4019a8d28"
+    },
+    {
+      "id": "a8b40823-3a61-489b-920d-187d43610131",
+      "sku_code": "SKU-DA-7423",
+      "slug_id": "study-government",
+      "alpha_code": "WCK771",
+      "md5": "bd2fe5b92ca47a6ab3976ae506e7ded4",
+      "sha256": "24be4d57e7e2865599d4bdfad6dcc4540a1a5914744f0498e4f3d4a8e95e1a13"
+    },
+    {
+      "id": "b0946589-0d07-4c67-9b65-11cc247904b7",
+      "sku_code": "SKU-KV-8735",
+      "slug_id": "force-body-center-music",
+      "alpha_code": "UJB197",
+      "md5": "24104cd72e69435f61d01ae1a53446aa",
+      "sha256": "9e81aea02d93753b2b43c238bef9ba2008b24bc0ba11ee5839cf63a91c426a0c"
+    },
+    {
+      "id": "41d7513c-5cf5-4b12-a018-53ba246b6990",
+      "sku_code": "SKU-JV-8306",
+      "slug_id": "music-change",
+      "alpha_code": "LKT822",
+      "md5": "e2752fb84e8bad8bbce9bfef400db0c2",
+      "sha256": "a57abc30514b665e1c9f1fbe45cf4869e14028fd71b085f7ca41568d363d0542"
+    },
+    {
+      "id": "344f2e6b-650d-44b8-b3b7-e7af76821928",
+      "sku_code": "SKU-LE-4716",
+      "slug_id": "force-issue",
+      "alpha_code": "LVK911",
+      "md5": "d6f80ec85ee4992f09fe428af53f4a8b",
+      "sha256": "fdf356c908aa1fa2a49893f51d32a99e16ad527859aae5585c00b12d893cd7b7"
+    },
+    {
+      "id": "f17c8f0d-140c-4bd9-8b8e-c67a4e399792",
+      "sku_code": "SKU-RZ-4959",
+      "slug_id": "party-information",
+      "alpha_code": "BIN399",
+      "md5": "403bb9d321cad7772511e6d1981941b4",
+      "sha256": "55a1bc7fcf5fa8cc401c6dfea0863521bad9788b688795ea206f7b9ecd8c942b"
+    }
+  ],
+  "Network": [
+    {
+      "id": "fdb9af10-d34c-4b5c-81b0-9d225141818a",
+      "ipv4_addr": "249.89.108.53",
+      "ipv6_addr": "fc2e:15f1:7340:7222:a6f6:d5bc:bb46:2f2e",
+      "mac_addr": "78:54:28:36:BE:59"
+    },
+    {
+      "id": "8dd1fdd8-43d7-49c1-9661-fc9b292ab9f3",
+      "ipv4_addr": "144.168.219.188",
+      "ipv6_addr": "78d5:2a78:c037:6748:f797:0821:1c1c:57aa",
+      "mac_addr": "16:49:3A:13:AB:C7"
+    },
+    {
+      "id": "d616c6d7-5e54-4bdc-9a92-1516dda2598f",
+      "ipv4_addr": "64.156.48.147",
+      "ipv6_addr": "82fa:8029:60cf:779c:058f:22e4:9a43:3335",
+      "mac_addr": "FA:77:F2:4A:7C:B1"
+    },
+    {
+      "id": "d59c97d7-adb8-4de9-9a50-4bc87e6c4f68",
+      "ipv4_addr": "27.214.26.59",
+      "ipv6_addr": "c1fe:ef7e:b83d:a407:2ff8:39df:fb52:1e6e",
+      "mac_addr": "73:9A:BD:2A:EF:66"
+    },
+    {
+      "id": "2c5eab9f-98d1-4708-849e-bb7653396acd",
+      "ipv4_addr": "180.200.188.243",
+      "ipv6_addr": "7a5b:2fdb:1b89:350a:029d:15ae:1bdd:b6ad",
+      "mac_addr": "D4:68:9E:09:10:2B"
+    },
+    {
+      "id": "616367d5-cce0-443a-86cb-73cb06d713eb",
+      "ipv4_addr": "245.59.150.138",
+      "ipv6_addr": "2bc4:c185:7e83:0f84:be3d:e285:4b6d:3a69",
+      "mac_addr": "49:23:4A:FB:69:BF"
+    },
+    {
+      "id": "b8cfc2e8-a968-48a4-96fd-546a347ead6d",
+      "ipv4_addr": "235.20.92.76",
+      "ipv6_addr": "b750:3660:9b2c:109f:82e3:f379:36ad:f132",
+      "mac_addr": "01:84:8B:1C:8A:D0"
+    },
+    {
+      "id": "e5b39ff8-0191-406e-a269-2fbbefe91dcb",
+      "ipv4_addr": "130.240.172.138",
+      "ipv6_addr": "5ae3:2efb:1bf5:9ba6:782d:8bed:a276:c70a",
+      "mac_addr": "20:30:97:9C:7B:74"
+    },
+    {
+      "id": "d2dfc510-36b7-4fd9-bf37-0bbaaa63dc27",
+      "ipv4_addr": "214.91.229.146",
+      "ipv6_addr": "627b:c216:c6f8:e4f7:4bf9:2cbf:c306:4baa",
+      "mac_addr": "BA:C4:2F:66:3A:74"
+    },
+    {
+      "id": "d1c97d98-d9a5-4bfd-ac94-34f70c0d73e1",
+      "ipv4_addr": "225.74.27.177",
+      "ipv6_addr": "b099:f85c:94e2:4fcb:26b4:800d:a146:40b8",
+      "mac_addr": "D0:56:9E:B3:FE:C6"
+    }
+  ],
+  "FileInfo": [
+    {
+      "id": "5f9be461-d018-4cd8-b6b2-332b60c725d7",
+      "filename": "member_mother.zip",
+      "ext": ".docx",
+      "mime": "text/html",
+      "color_hex": "#000000",
+      "color_rgb": "rgb(218, 7, 234)",
+      "color_name": "slate"
+    },
+    {
+      "id": "35c61439-7090-45fa-8706-bd86cf789ca6",
+      "filename": "eye_room.json",
+      "ext": ".png",
+      "mime": "text/plain",
+      "color_hex": "#800000",
+      "color_rgb": "rgb(94, 186, 124)",
+      "color_name": "gray"
+    },
+    {
+      "id": "530dd152-956a-48b1-8fc2-28149f83faae",
+      "filename": "lot_health.xls",
+      "ext": ".jpg",
+      "mime": "image/png",
+      "color_hex": "#000080",
+      "color_rgb": "rgb(225, 118, 142)",
+      "color_name": "coral"
+    },
+    {
+      "id": "7a256d76-f950-4d11-84e6-f14c756f7f65",
+      "filename": "area_company.png",
+      "ext": ".txt",
+      "mime": "image/gif",
+      "color_hex": "#808000",
+      "color_rgb": "rgb(16, 3, 29)",
+      "color_name": "black"
+    },
+    {
+      "id": "1d55257c-4b48-4b05-aa5b-9205bf2c5376",
+      "filename": "area_program.png",
+      "ext": ".docx",
+      "mime": "image/jpeg",
+      "color_hex": "#00FF00",
+      "color_rgb": "rgb(255, 126, 96)",
+      "color_name": "salmon"
+    },
+    {
+      "id": "633883d2-368d-40cb-b1e5-8cfd1d268968",
+      "filename": "air_time.mp3",
+      "ext": ".txt",
+      "mime": "video/mp4",
+      "color_hex": "#EE82EE",
+      "color_rgb": "rgb(102, 146, 129)",
+      "color_name": "crimson"
+    },
+    {
+      "id": "b4abf6bf-0825-4148-b972-2ae212d83e39",
+      "filename": "area_month.docx",
+      "ext": ".xls",
+      "mime": "application/msword",
+      "color_hex": "#000080",
+      "color_rgb": "rgb(123, 88, 95)",
+      "color_name": "indigo"
+    },
+    {
+      "id": "4b3439e5-a3b0-41ae-9e91-e123041ecfe5",
+      "filename": "energy_information.svg",
+      "ext": ".svg",
+      "mime": "text/plain",
+      "color_hex": "#808080",
+      "color_rgb": "rgb(237, 109, 137)",
+      "color_name": "magenta"
+    },
+    {
+      "id": "0ecfe2e5-377a-430c-bd8d-5a3b4815e0d7",
+      "filename": "action_man.jpg",
+      "ext": ".mp3",
+      "mime": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "color_hex": "#EE82EE",
+      "color_rgb": "rgb(84, 23, 226)",
+      "color_name": "violet"
+    },
+    {
+      "id": "46bed36f-466e-4cf7-a86f-949debddd8e2",
+      "filename": "level_health.docx",
+      "ext": ".mp3",
+      "mime": "text/html",
+      "color_hex": "#FF7F50",
+      "color_rgb": "rgb(251, 49, 118)",
+      "color_name": "yellow"
+    }
+  ]
+}
