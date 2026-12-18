@@ -8,6 +8,7 @@ pub mod engine;
 pub mod expr_eval;
 pub mod field_gen;
 pub mod llm;
+pub mod passes;
 pub mod pattern;
 pub mod plan;
 pub mod primitive_gen;

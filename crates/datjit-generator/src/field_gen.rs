@@ -27,6 +27,7 @@ use crate::distribution::{sample_distribution, sample_weighted_index};
 use crate::llm::{
     find_entity_llm, generate_llm_value, generate_llm_values, should_inherit_entity_llm,
 };
+use crate::passes::profile::apply_profile_substitution;
 use crate::pattern::expand_pattern;
 use crate::primitive_gen::{generate_primitive_at, scale_decimal_bound, to_exact_scale};
 use crate::rng::SeededRng;
@@ -68,6 +69,25 @@ pub fn generate_field(
 }
 
 fn generate_field_inner(
+    field: &Field,
+    entity: &Entity,
+    ctx: &mut GenerationContext<'_>,
+    rng: &mut SeededRng,
+    depth: usize,
+) -> Result<FieldGenOutcome, DatjitError> {
+    let mut outcome = generate_field_value_inner(field, entity, ctx, rng, depth)?;
+    outcome.value = apply_profile_substitution(
+        Some(entity),
+        field,
+        outcome.value,
+        ctx.profile,
+        ctx.clock.now(),
+        rng,
+    );
+    Ok(outcome)
+}
+
+fn generate_field_value_inner(
     field: &Field,
     entity: &Entity,
     ctx: &mut GenerationContext<'_>,

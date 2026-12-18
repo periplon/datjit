@@ -13,6 +13,7 @@ use datjit_core::ports::generator::{DataGenerator, EntityData, GeneratedDataSet}
 use datjit_core::ports::{
     Clock, CorpusProvider, FixedClock, GenerateOptions, LlmProvider, NoopWarningSink, WarningSink,
 };
+use datjit_core::stateful::{is_stateful, validate_stateful};
 use datjit_core::types::{PrimitiveType, TypeExpr};
 use datjit_core::value::Value;
 
@@ -23,6 +24,13 @@ use crate::constraint::{
 use crate::context::GenerationContext;
 use crate::expr_eval::{evaluate_expr, is_truthy, resolve_field_path};
 use crate::field_gen::generate_field;
+use crate::passes::bounds::{apply_date_offsets, apply_numeric_bounds};
+use crate::passes::coverage::apply_coverage;
+use crate::passes::dirty::apply_dirty;
+use crate::passes::lookup::{apply_lookups, reapply_lookups_for_refs};
+use crate::passes::maps::apply_value_maps;
+use crate::passes::render::{apply_render_text_row, apply_render_text_value, is_render_text};
+use crate::passes::stateful::apply_stateful_sequences;
 use crate::plan::GenerationPlan;
 use crate::rng::{random_uuid_v4, SeededRng};
 
@@ -143,6 +151,9 @@ impl DataGenerator for GenerationEngine {
             }
         }
 
+        // Validate all `@series` / `@walk` / `@chain` declarations before generating any rows.
+        validate_stateful(doc)?;
+
         let seed = self.resolve_seed(doc, opts);
         let locale = self.resolve_locale(doc, opts);
 
@@ -157,7 +168,8 @@ impl DataGenerator for GenerationEngine {
             self.llm.clone(),
             self.clock.clone(),
             self.warnings.clone(),
-        );
+        )
+        .with_profile(opts.profile);
 
         let mut dataset = GeneratedDataSet::new();
 
@@ -219,9 +231,6 @@ impl DataGenerator for GenerationEngine {
                     }
                 }
 
-                // Strip `@internal` fields at the end of row generation (after derived/compute/default_chain/rules).
-                strip_internal_fields(entity, &mut row);
-
                 entity_data.rows.push(row.clone());
                 ctx.generated
                     .entry(entity_name.clone())
@@ -229,7 +238,36 @@ impl DataGenerator for GenerationEngine {
                     .push(row);
             }
 
-            // Cross-row validation post-pass (deterministic IndexMap grouping).
+            // Entity post-pass 1: stateful time-series sequences (`@series`, `@walk`, `@chain`).
+            if apply_stateful_sequences(entity, &mut entity_data.rows, &ent_rng, &ctx)? {
+                ctx.generated
+                    .insert(entity_name.clone(), entity_data.rows.clone());
+            }
+
+            // Entity post-pass 2: `@coverage(all)` single belongs-to reference coverage.
+            let reassigned_refs = apply_coverage(entity, &mut entity_data.rows, &ent_rng, &ctx);
+            if !reassigned_refs.is_empty() {
+                for row in &mut entity_data.rows {
+                    let updated_lookups =
+                        reapply_lookups_for_refs(entity, row, &mut ctx, &reassigned_refs);
+                    for fname in updated_lookups.iter().chain(reassigned_refs.iter()) {
+                        if let Some(field) = entity.fields.get(fname) {
+                            if !field.is_internal() && is_render_text(field) {
+                                if let Some(val) = row.get(fname).cloned() {
+                                    row.insert(fname.clone(), apply_render_text_value(val, field));
+                                }
+                            }
+                        }
+                    }
+                }
+                ctx.generated
+                    .insert(entity_name.clone(), entity_data.rows.clone());
+            }
+
+            // Entity post-pass 3: dataset-level `@warn` rules (no retry spam).
+            enforce_warn_rules(&compiled_rules, entity_name, &entity_data.rows, &ctx);
+
+            // Entity post-pass 4: cross-row rules (deterministic IndexMap grouping).
             let mut cross_rng = ent_rng.substream("cross_row");
             enforce_cross_row_rules(
                 &doc.rules,
@@ -240,9 +278,14 @@ impl DataGenerator for GenerationEngine {
                 &mut cross_rng,
             );
 
-            // Dataset-level `@warn` post-pass emitting to `WarningSink` (no retry spam).
-            enforce_warn_rules(&compiled_rules, entity_name, &entity_data.rows, &ctx);
+            // Entity post-pass 5: dirty-data injection (`@dirty` / `--dirty-rate`).
+            if apply_dirty(entity, &mut entity_data.rows, &ent_rng, opts, &mut ctx) {
+                ctx.generated
+                    .insert(entity_name.clone(), entity_data.rows.clone());
+            }
 
+            // Mark entity complete so downstream lookups may safely memoize its index.
+            ctx.mark_completed(entity_name);
             dataset.entities.insert(entity_name.clone(), entity_data);
         }
 
@@ -324,8 +367,12 @@ fn generate_row(
             continue;
         }
 
-        // Deferred evaluation fields
-        if field.is_derived() || field.is_computed() || field.is_default_chain() {
+        // Deferred evaluation fields and stateful sequence fields (populated in entity post-pass)
+        if field.is_derived()
+            || field.is_computed()
+            || field.is_default_chain()
+            || is_stateful(field)
+        {
             row.insert(field_name.clone(), Value::Null);
             continue;
         }
@@ -428,7 +475,28 @@ fn generate_row(
         }
     }
 
-    // Step 2.6: Evaluate `@default_chain` fields
+    // Step 3: Schema-fidelity passes (pass 1) before derived / default_chain / compute
+    apply_lookups(entity, &mut row, ctx, Some(&coherence_field_set));
+    apply_date_offsets(entity, &mut row, ctx, rng, Some(&coherence_field_set));
+    apply_numeric_bounds(entity, &mut row, Some(&coherence_field_set));
+    apply_value_maps(entity, &mut row, Some(&coherence_field_set));
+
+    // Step 4a: Evaluate `@derived` fields
+    for (field_name, field) in &entity.fields {
+        if !field.is_derived() {
+            continue;
+        }
+        for dec in &field.decorators {
+            if let Decorator::Derived(expr) = dec {
+                let env = ctx.eval_env(Some(entity.name.as_str()), &row);
+                let derived_val = evaluate_expr(expr, &env)?;
+                row.insert(field_name.clone(), derived_val);
+                break;
+            }
+        }
+    }
+
+    // Step 4b: Evaluate `@default_chain` fields
     for (field_name, field) in &entity.fields {
         if !field.is_default_chain() {
             continue;
@@ -473,7 +541,7 @@ fn generate_row(
         }
     }
 
-    // Step 2.7: Evaluate `@compute` fields
+    // Step 4c: Evaluate `@compute` fields
     for (field_name, field) in &entity.fields {
         if !field.is_computed() {
             continue;
@@ -506,22 +574,14 @@ fn generate_row(
         }
     }
 
-    // Step 3: Evaluate `@derived` fields
-    for (field_name, field) in &entity.fields {
-        if !field.is_derived() {
-            continue;
-        }
-        for dec in &field.decorators {
-            if let Decorator::Derived(expr) = dec {
-                let env = ctx.eval_env(Some(entity.name.as_str()), &row);
-                let derived_val = evaluate_expr(expr, &env)?;
-                row.insert(field_name.clone(), derived_val);
-                break;
-            }
-        }
-    }
+    // Step 5: Re-apply numeric bounds and value maps (pass 2) after derived / default_chain / compute
+    apply_numeric_bounds(entity, &mut row, Some(&coherence_field_set));
+    apply_value_maps(entity, &mut row, Some(&coherence_field_set));
 
-    // Step 4: Add `@timestamps` fields anchored to the injected `Clock`
+    // Step 6: `@render(text)` stringification (after all typed passes)
+    apply_render_text_row(entity, &mut row);
+
+    // Step 7: Add `@timestamps` fields anchored to the injected `Clock`
     if has_timestamps {
         let ts = ctx.clock.now().format("%Y-%m-%dT%H:%M:%S").to_string();
         row.entry("created_at".into())
@@ -529,6 +589,9 @@ fn generate_row(
         row.entry("updated_at".into())
             .or_insert_with(|| Value::DateTime(ts));
     }
+
+    // Step 8: Strip `@internal` fields before `@strict` / `@probability` rules
+    strip_internal_fields(entity, &mut row);
 
     Ok(row)
 }
