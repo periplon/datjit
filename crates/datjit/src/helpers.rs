@@ -1,0 +1,276 @@
+//! One-call convenience helpers over [`DatjitService::new_default`] and
+//! deterministic JSON/YAML schema summary codecs.
+
+use std::fs;
+use std::path::Path;
+
+use indexmap::IndexMap;
+
+use datjit_core::error::DatjitError;
+use datjit_core::introspect::{SchemaDiff, SchemaSummary};
+use datjit_core::model::DdlDocument;
+use datjit_core::ports::{GenerateOptions, GeneratedDataSet, WriteOptions};
+use datjit_core::value::Value;
+use datjit_output::encode::value_to_json;
+
+use crate::service::DatjitService;
+
+/// Parse, validate, and generate a dataset from an in-memory YAML schema string.
+pub fn generate_string(
+    schema: &str,
+    opts: &GenerateOptions,
+) -> Result<(GeneratedDataSet, DdlDocument), DatjitError> {
+    let svc = DatjitService::new_default();
+    let doc = svc.parse(schema)?;
+    svc.validate(&doc)?;
+    let ds = svc.generate_with_options(&doc, opts)?;
+    Ok((ds, doc))
+}
+
+/// Read, parse, validate, and generate a dataset from a schema file on disk.
+pub fn generate_file(
+    path: impl AsRef<Path>,
+    opts: &GenerateOptions,
+) -> Result<(GeneratedDataSet, DdlDocument), DatjitError> {
+    let raw = fs::read_to_string(path.as_ref())?;
+    generate_string(&raw, opts)
+}
+
+/// Parse, validate, generate, and extract rows for a single entity from an in-memory schema.
+pub fn generate_rows_string(
+    schema: &str,
+    entity: &str,
+    opts: &GenerateOptions,
+) -> Result<Vec<IndexMap<String, Value>>, DatjitError> {
+    let (ds, _) = generate_string(schema, opts)?;
+    ds.entities
+        .get(entity)
+        .map(|e| e.rows.clone())
+        .ok_or_else(|| DatjitError::UnknownEntity(entity.to_string()))
+}
+
+/// Read, parse, validate, generate, and extract rows for a single entity from a schema file.
+pub fn generate_rows_file(
+    path: impl AsRef<Path>,
+    entity: &str,
+    opts: &GenerateOptions,
+) -> Result<Vec<IndexMap<String, Value>>, DatjitError> {
+    let raw = fs::read_to_string(path.as_ref())?;
+    generate_rows_string(&raw, entity, opts)
+}
+
+/// Parse, validate, generate, and serialize a dataset to deterministic pretty JSON.
+pub fn generate_json_string(schema: &str, opts: &GenerateOptions) -> Result<String, DatjitError> {
+    let (ds, doc) = generate_string(schema, opts)?;
+    dataset_to_json(&ds, Some(&doc), true)
+}
+
+/// Read, parse, validate, generate, and serialize a schema file to deterministic pretty JSON.
+pub fn generate_json_file(
+    path: impl AsRef<Path>,
+    opts: &GenerateOptions,
+) -> Result<String, DatjitError> {
+    let raw = fs::read_to_string(path.as_ref())?;
+    generate_json_string(&raw, opts)
+}
+
+/// Read `schema_path`, generate a dataset, and write it to `output_path` in `format`.
+pub fn write_file(
+    output_path: impl AsRef<Path>,
+    schema_path: impl AsRef<Path>,
+    format: &str,
+    opts: &GenerateOptions,
+    write_opts: &WriteOptions,
+) -> Result<(), DatjitError> {
+    let svc = DatjitService::new_default();
+    let canonical_format = svc.resolve_format(format).ok_or_else(|| {
+        DatjitError::validation(format!(
+            "unknown format {format:?} (available: {})",
+            svc.formats().join(", ")
+        ))
+    })?;
+    let raw = fs::read_to_string(schema_path.as_ref())?;
+    let doc = svc.parse(&raw)?;
+    svc.validate(&doc)?;
+    let ds = svc.generate_with_options(&doc, opts)?;
+    if let Some(parent) = output_path.as_ref().parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    let mut file = fs::File::create(output_path.as_ref())?;
+    svc.write(&ds, Some(&doc), canonical_format, &mut file, write_opts)
+}
+
+/// Parse and statically validate an in-memory YAML schema string.
+pub fn validate_string(schema: &str) -> Result<DdlDocument, DatjitError> {
+    let svc = DatjitService::new_default();
+    let doc = svc.parse(schema)?;
+    svc.validate(&doc)?;
+    Ok(doc)
+}
+
+/// Read, parse, and statically validate a YAML schema file on disk.
+pub fn validate_file(path: impl AsRef<Path>) -> Result<DdlDocument, DatjitError> {
+    let raw = fs::read_to_string(path.as_ref())?;
+    validate_string(&raw)
+}
+
+/// Serialize a [`GeneratedDataSet`] into deterministic JSON text (pretty or compact).
+pub fn dataset_to_json(
+    ds: &GeneratedDataSet,
+    doc: Option<&DdlDocument>,
+    pretty: bool,
+) -> Result<String, DatjitError> {
+    let svc = DatjitService::new_default();
+    let mut buf = Vec::new();
+    let opts = WriteOptions {
+        pretty,
+        ..WriteOptions::default()
+    };
+    svc.write(ds, doc, "json", &mut buf, &opts)?;
+    String::from_utf8(buf).map_err(|e| DatjitError::Output(e.to_string()))
+}
+
+/// Render a slice of [`Value`]s as a pretty JSON array.
+pub fn values_to_json_pretty(values: &[Value]) -> Result<String, DatjitError> {
+    let json_vals: Vec<serde_json::Value> = values.iter().map(value_to_json).collect();
+    serde_json::to_string_pretty(&json_vals).map_err(|e| DatjitError::Output(e.to_string()))
+}
+
+/// Serialize a [`SchemaSummary`] as deterministic pretty JSON with a trailing newline.
+pub fn schema_summary_to_json(summary: &SchemaSummary) -> Result<String, DatjitError> {
+    let mut s =
+        serde_json::to_string_pretty(summary).map_err(|e| DatjitError::Output(e.to_string()))?;
+    s.push('\n');
+    Ok(s)
+}
+
+/// Serialize a [`SchemaSummary`] as deterministic YAML with keys matching the JSON schema.
+pub fn schema_summary_to_yaml(summary: &SchemaSummary) -> Result<String, DatjitError> {
+    serde_yaml::to_string(summary).map_err(|e| DatjitError::Output(e.to_string()))
+}
+
+/// Serialize a [`SchemaDiff`] as deterministic pretty JSON with a trailing newline.
+pub fn schema_diff_to_json(diff: &SchemaDiff) -> Result<String, DatjitError> {
+    let mut s =
+        serde_json::to_string_pretty(diff).map_err(|e| DatjitError::Output(e.to_string()))?;
+    s.push('\n');
+    Ok(s)
+}
+
+/// Load a [`SchemaSummary`] from either an exported JSON summary file or a YAML DDL schema.
+///
+/// Paths ending in `.json` are parsed directly as JSON summaries. For other paths, a
+/// leading `{` attempts JSON summary deserialization first and falls back to YAML DDL
+/// parsing (handling flow-style YAML schemas).
+pub fn load_schema_summary(
+    svc: &DatjitService,
+    path: impl AsRef<Path>,
+) -> Result<SchemaSummary, DatjitError> {
+    let path = path.as_ref();
+    let raw = fs::read_to_string(path)?;
+    if path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+    {
+        return serde_json::from_str::<SchemaSummary>(&raw)
+            .map_err(|e| DatjitError::parse(path.display().to_string(), e.to_string()));
+    }
+    if raw.trim_start().starts_with('{') {
+        if let Ok(sum) = serde_json::from_str::<SchemaSummary>(&raw) {
+            return Ok(sum);
+        }
+    }
+    let doc = svc.parse(&raw)?;
+    Ok(svc.schema_summary(&doc))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SCHEMA: &str = r#"
+domain: helpers_test
+seed: 7
+volume:
+  Item: 2
+entities:
+  Item:
+    id: uuid @primary
+    title: product.title
+"#;
+
+    #[test]
+    fn one_call_string_helpers_work() {
+        let opts = GenerateOptions {
+            seed: Some(42),
+            ..Default::default()
+        };
+        let doc = validate_string(SCHEMA).expect("validate");
+        assert_eq!(doc.domain, "helpers_test");
+
+        let (ds, _) = generate_string(SCHEMA, &opts).expect("generate_string");
+        assert_eq!(ds.entities["Item"].row_count(), 2);
+
+        let rows = generate_rows_string(SCHEMA, "Item", &opts).expect("generate_rows_string");
+        assert_eq!(rows.len(), 2);
+        assert!(generate_rows_string(SCHEMA, "Missing", &opts).is_err());
+
+        let j1 = generate_json_string(SCHEMA, &opts).expect("json 1");
+        let j2 = generate_json_string(SCHEMA, &opts).expect("json 2");
+        assert_eq!(j1, j2);
+    }
+
+    #[test]
+    fn file_helpers_and_schema_summary_roundtrip() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let schema_path = dir.path().join("schema.yaml");
+        let out_path = dir.path().join("out.json");
+        let sum_path = dir.path().join("summary.json");
+        fs::write(&schema_path, SCHEMA).expect("write schema");
+
+        validate_file(&schema_path).expect("validate_file");
+        let opts = GenerateOptions {
+            seed: Some(9),
+            ..Default::default()
+        };
+        let rows = generate_rows_file(&schema_path, "Item", &opts).expect("rows_file");
+        assert_eq!(rows.len(), 2);
+
+        let json = generate_json_file(&schema_path, &opts).expect("json_file");
+        assert!(json.contains("\"Item\""));
+
+        write_file(
+            &out_path,
+            &schema_path,
+            "json",
+            &opts,
+            &WriteOptions::default(),
+        )
+        .expect("write_file");
+        assert_eq!(fs::read_to_string(&out_path).expect("read out"), json);
+
+        let svc = DatjitService::new_default();
+        let sum_from_yaml = load_schema_summary(&svc, &schema_path).expect("load yaml");
+        let sum_json = schema_summary_to_json(&sum_from_yaml).expect("to json");
+        fs::write(&sum_path, &sum_json).expect("write sum");
+        let sum_from_json = load_schema_summary(&svc, &sum_path).expect("load json");
+        assert_eq!(sum_from_yaml, sum_from_json);
+
+        // Unknown format fails before creating or truncating the output file.
+        let bad_out = dir.path().join("should_not_exist/out.parquet");
+        let err = write_file(
+            &bad_out,
+            &schema_path,
+            "parquet",
+            &opts,
+            &WriteOptions::default(),
+        )
+        .expect_err("unknown format must fail");
+        assert!(err.to_string().contains("unknown format"));
+        assert!(!bad_out.exists());
+        assert!(!bad_out.parent().expect("parent").exists());
+    }
+}

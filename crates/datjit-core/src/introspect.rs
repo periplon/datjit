@@ -13,8 +13,9 @@ use crate::render::{render_decorators, render_type, render_volume};
 use crate::types::{CompoundType, ReferenceType, TypeExpr};
 
 /// Default per-entity row volume when neither the document nor runtime options
-/// specify one.
-pub const DEFAULT_VOLUME: usize = 10;
+/// specify one. Re-exported from [`plan::DEFAULT_ENTITY_VOLUME`] as the single
+/// source of truth across introspection, planning, and generation.
+pub const DEFAULT_VOLUME: usize = plan::DEFAULT_ENTITY_VOLUME;
 
 /// Stable, ordered, machine-readable schema signature suitable for CI drift
 /// fixtures and structural diffing.

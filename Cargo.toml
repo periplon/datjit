@@ -6,6 +6,10 @@ members = [
     "crates/datjit-output",
     "crates/datjit-corpus",
     "crates/datjit-llm",
+    "crates/datjit",
+    "crates/datjit-test",
+    "crates/datjit-mcp",
+    "crates/datjit-repl",
     "crates/datjit-cli",
 ]
 resolver = "2"
@@ -18,11 +22,16 @@ license = "MIT"
 
 [workspace.dependencies]
 # Internal crates
+datjit = { path = "crates/datjit" }
 datjit-core = { path = "crates/datjit-core" }
 datjit-parser = { path = "crates/datjit-parser" }
 datjit-generator = { path = "crates/datjit-generator" }
 datjit-output = { path = "crates/datjit-output" }
 datjit-corpus = { path = "crates/datjit-corpus" }
+datjit-llm = { path = "crates/datjit-llm" }
+datjit-mcp = { path = "crates/datjit-mcp" }
+datjit-repl = { path = "crates/datjit-repl" }
+datjit-test = { path = "crates/datjit-test" }
 
 # Serialization
 serde = { version = "1.0", features = ["derive"] }
@@ -31,7 +40,6 @@ serde_yaml = "0.9"
 
 # CLI
 clap = { version = "4.4", features = ["derive"] }
-anyhow = "1.0"
 
 # Error handling
 thiserror = "2.0"

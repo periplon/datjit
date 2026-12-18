@@ -1,0 +1,32 @@
+{
+  "Org": [
+    {
+      "id": "034f92c9-c765-4c8d-917b-d1557716886b",
+      "name": "Quantum Networks Corp."
+    },
+    {
+      "id": "f1bade9b-4fdd-4088-aa8d-218193e46c80",
+      "name": "Pulse Intelligence Technologies"
+    }
+  ],
+  "User": [
+    {
+      "id": "5de60f46-a3fb-4080-bab9-339f3f2791bd",
+      "email": "alexander.mitchell@gmail.com",
+      "org": "034f92c9-c765-4c8d-917b-d1557716886b",
+      "created_at": "2024-11-19T15:02:00"
+    },
+    {
+      "id": "8f064a9e-5cf8-4022-8384-4b574288c070",
+      "email": "rachel.mitchell@gmail.com",
+      "org": "f1bade9b-4fdd-4088-aa8d-218193e46c80",
+      "created_at": "2023-10-13T20:10:49"
+    },
+    {
+      "id": "49a8f08f-2921-4791-8b30-e47b02b64628",
+      "email": "sharon.jones@example.com",
+      "org": "f1bade9b-4fdd-4088-aa8d-218193e46c80",
+      "created_at": "2019-04-16T00:09:13"
+    }
+  ]
+}

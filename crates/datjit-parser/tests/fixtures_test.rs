@@ -48,7 +48,17 @@ fn test_parse_and_validate_all_fixtures() {
         normalize_document(&mut doc);
         assert_eq!(doc, before, "normalize_document not idempotent on {name}");
 
-        // Static validation must pass on every fixture
+        if name == "invalid.yaml" {
+            let err = validate_document(&doc, None)
+                .expect_err("invalid.yaml must fail static validation");
+            assert!(
+                err.to_string().contains("Ghost"),
+                "expected Ghost reference diagnostic, got: {err}"
+            );
+            continue;
+        }
+
+        // Static validation must pass on every valid fixture
         validate_document(&doc, None)
             .unwrap_or_else(|e| panic!("validation failed on {name}: {e}"));
 

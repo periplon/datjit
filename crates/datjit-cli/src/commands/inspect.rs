@@ -1,32 +1,30 @@
 use std::fs;
 use std::path::PathBuf;
 
-use anyhow::{Context, Result};
 use clap::Args;
 
+use datjit::{DatjitService, VolumeSpec, DEFAULT_ENTITY_VOLUME};
 use datjit_core::model::tool_inference;
-use datjit_core::ports::DdlParser;
-use datjit_core::types::{ReferenceType, TypeExpr};
-use datjit_parser::YamlParser;
+
+use crate::error::{CliExit, CliResult};
 
 #[derive(Args)]
 pub struct InspectArgs {
     /// Path to DDL schema file
     pub schema: PathBuf,
 
-    /// Infer and display CRUD tools for each entity
+    /// Infer and display CRUD tools, triggers, and MCP tool definitions
     #[arg(long)]
     pub infer_tools: bool,
 }
 
-pub fn run(args: InspectArgs) -> Result<()> {
+pub fn run(args: InspectArgs) -> CliResult {
     let input = fs::read_to_string(&args.schema)
-        .with_context(|| format!("Failed to read schema: {}", args.schema.display()))?;
+        .map_err(|e| CliExit::runtime(format!("open {}: {e}", args.schema.display())))?;
 
-    let parser = YamlParser;
-    let doc = parser
-        .parse(&input)
-        .with_context(|| "Failed to parse DDL schema")?;
+    let svc = DatjitService::new_default();
+    let doc = svc.parse(&input)?;
+    let graph = svc.dependency_graph(&doc);
 
     println!("Schema Summary");
     println!("==============");
@@ -40,18 +38,14 @@ pub fn run(args: InspectArgs) -> Result<()> {
     }
     println!();
 
-    // Entities
+    // Entities with rich field, decorator, and metadata details
     println!("Entities ({}):", doc.entities.len());
     for (name, entity) in &doc.entities {
         let vol = doc
             .volume
             .get(name)
-            .map(|v| match v {
-                datjit_core::model::VolumeSpec::Exact(n) => format!("{n}"),
-                datjit_core::model::VolumeSpec::Range(lo, hi) => format!("{lo}..{hi}"),
-                datjit_core::model::VolumeSpec::Inferred => "~inferred".into(),
-            })
-            .unwrap_or_else(|| "100 (default)".into());
+            .map(format_volume_short)
+            .unwrap_or_else(|| format!("{DEFAULT_ENTITY_VOLUME} (default)"));
 
         println!("  {name}: {} fields, volume={vol}", entity.fields.len());
 
@@ -77,19 +71,12 @@ pub fn run(args: InspectArgs) -> Result<()> {
 
     // Dependency graph
     println!("Dependency Graph:");
-    for (name, entity) in &doc.entities {
-        let deps: Vec<String> = entity
-            .fields
-            .values()
-            .filter_map(|f| match &f.type_expr {
-                TypeExpr::Reference(ReferenceType::BelongsTo { target, .. }) => {
-                    Some(target.clone())
-                }
-                TypeExpr::Reference(ReferenceType::ManyToMany { target, .. }) => {
-                    Some(target.clone())
-                }
-                _ => None,
-            })
+    for name in doc.entities.keys() {
+        let deps: Vec<&str> = graph
+            .edges
+            .iter()
+            .filter(|e| e.from == *name && e.to != *name)
+            .map(|e| e.to.as_str())
             .collect();
 
         if deps.is_empty() {
@@ -106,12 +93,8 @@ pub fn run(args: InspectArgs) -> Result<()> {
         let vol = doc
             .volume
             .get(name)
-            .map(|v| match v {
-                datjit_core::model::VolumeSpec::Exact(n) => format!("{n} rows"),
-                datjit_core::model::VolumeSpec::Range(lo, hi) => format!("{lo}..{hi} rows"),
-                datjit_core::model::VolumeSpec::Inferred => "~inferred".into(),
-            })
-            .unwrap_or_else(|| "100 rows (default)".into());
+            .map(format_volume_rows)
+            .unwrap_or_else(|| format!("{DEFAULT_ENTITY_VOLUME} rows (default)"));
         println!("  {name}: {vol}");
     }
 
@@ -152,7 +135,7 @@ pub fn run(args: InspectArgs) -> Result<()> {
         println!();
         println!("Inferred Tools");
         println!("==============");
-        for (_name, entity) in &doc.entities {
+        for entity in doc.entities.values() {
             let tools = tool_inference::infer_tools(entity);
             println!();
             println!("  {}:", tools.entity_name);
@@ -195,7 +178,6 @@ pub fn run(args: InspectArgs) -> Result<()> {
                 println!("    DELETE ({})", delete.strategy);
             }
 
-            // Display triggers
             if !tools.triggers.is_empty() {
                 println!("    TRIGGERS:");
                 for trig in &tools.triggers {
@@ -216,7 +198,6 @@ pub fn run(args: InspectArgs) -> Result<()> {
             }
         }
 
-        // Display MCP tools from document
         if !doc.mcp_tools.is_empty() {
             println!();
             println!("MCP Tools ({}):", doc.mcp_tools.len());
@@ -244,4 +225,20 @@ pub fn run(args: InspectArgs) -> Result<()> {
     }
 
     Ok(())
+}
+
+fn format_volume_short(v: &VolumeSpec) -> String {
+    match v {
+        VolumeSpec::Exact(n) => format!("{n}"),
+        VolumeSpec::Range(lo, hi) => format!("{lo}..{hi}"),
+        VolumeSpec::Inferred => "~inferred".into(),
+    }
+}
+
+fn format_volume_rows(v: &VolumeSpec) -> String {
+    match v {
+        VolumeSpec::Exact(n) => format!("{n} rows"),
+        VolumeSpec::Range(lo, hi) => format!("{lo}..{hi} rows"),
+        VolumeSpec::Inferred => "~inferred".into(),
+    }
 }

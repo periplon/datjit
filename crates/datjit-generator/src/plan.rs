@@ -5,7 +5,7 @@ use indexmap::IndexMap;
 
 use datjit_core::error::DatjitError;
 use datjit_core::model::{DdlDocument, VolumeSpec};
-use datjit_core::plan::topological_sort;
+use datjit_core::plan::{topological_sort, DEFAULT_ENTITY_VOLUME};
 use datjit_core::ports::GenerateOptions;
 
 /// A plan for generating data: entity order and resolved volumes.
@@ -37,7 +37,7 @@ impl GenerationPlan {
     }
 }
 
-/// Resolve volumes: `opts.volumes` > `doc.volume` > default (100).
+/// Resolve volumes: `opts.volumes` > `doc.volume` > [`DEFAULT_ENTITY_VOLUME`].
 fn resolve_volumes(doc: &DdlDocument, opts: &GenerateOptions) -> IndexMap<String, usize> {
     let mut volumes = IndexMap::with_capacity(doc.entities.len());
     for name in doc.entities.keys() {
@@ -49,9 +49,9 @@ fn resolve_volumes(doc: &DdlDocument, opts: &GenerateOptions) -> IndexMap<String
                 .map(|v| match v {
                     VolumeSpec::Exact(n) => *n,
                     VolumeSpec::Range(lo, hi) => (*lo + *hi) / 2,
-                    VolumeSpec::Inferred => 100,
+                    VolumeSpec::Inferred => DEFAULT_ENTITY_VOLUME,
                 })
-                .unwrap_or(100)
+                .unwrap_or(DEFAULT_ENTITY_VOLUME)
         };
         volumes.insert(name.clone(), vol);
     }

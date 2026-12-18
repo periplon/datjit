@@ -10,16 +10,20 @@ name = "datjit"
 path = "src/main.rs"
 
 [dependencies]
+datjit.workspace = true
 datjit-core.workspace = true
+datjit-corpus.workspace = true
+datjit-llm.workspace = true
+datjit-mcp.workspace = true
+datjit-repl.workspace = true
+clap.workspace = true
+
+[dev-dependencies]
 datjit-parser.workspace = true
 datjit-generator.workspace = true
 datjit-output.workspace = true
-datjit-corpus.workspace = true
-clap.workspace = true
-anyhow.workspace = true
-
-[dev-dependencies]
 serde_json.workspace = true
+tempfile = "3"
 
 [lints]
 workspace = true

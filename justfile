@@ -15,6 +15,14 @@ release:
 test:
     cargo test
 
+# Run golden JSON snapshot tests
+test-golden:
+    cargo test -p datjit --test golden_test
+
+# Refresh golden JSON snapshots in place
+update-golden:
+    UPDATE_GOLDENS=1 cargo test -p datjit --test golden_test
+
 # Run tests with output
 test-verbose:
     cargo test -- --nocapture

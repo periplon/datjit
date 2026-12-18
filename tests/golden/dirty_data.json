@@ -1,0 +1,81 @@
+{
+  "Customer": [
+    {
+      "id": "29a91f5c-d110-4517-a61c-39d8392e31d9",
+      "name": "Amanda Thomas",
+      "email": " maria.smith@example.com",
+      "city": null,
+      "signup_date": "2017-04-16T22:37:57",
+      "status": "baned"
+    },
+    {
+      "id": "d458e6cd-1f9f-4bf5-a709-fcc06b79fcfe",
+      "name": "george hall",
+      "email": "mary.mooore@example.com",
+      "city": "honolulu",
+      "signup_date": "2025-07-29T18:48:28",
+      "status": "active"
+    },
+    {
+      "id": "d31b33c7-141e-4209-a6df-fdf897a2bee8",
+      "name": "John Rodriguez",
+      "email": "rebecca.anchez@outlook.com",
+      "city": "Sacramento",
+      "signup_date": "2021-05-20 13:40:34",
+      "status": "inactive"
+    },
+    {
+      "id": "16828424-b4c4-486b-a319-fe901e8bc00a",
+      "name": null,
+      "email": "susan.lewiso@utlook.com",
+      "city": null,
+      "signup_date": "Sep 24, 2020",
+      "status": "inactive"
+    },
+    {
+      "id": "0b7e353b-9728-42ac-9232-7d68ff2d9630",
+      "name": null,
+      "email": " ronald.singh@icloud.com",
+      "city": null,
+      "signup_date": "Sep 24, 2020",
+      "status": null
+    }
+  ],
+  "Order": [
+    {
+      "id": "8c4d704c-c3ff-40b3-9506-790b1489472f",
+      "customer": "29a91f5c-d110-4517-a61c-39d8392e31d9",
+      "sku": "SKU-HA-2698",
+      "note": "The quick brown fox jumps over the lazy dog.",
+      "total": 498.92
+    },
+    {
+      "id": "38b2b9c9-a29b-4bc4-9849-d82220fb8fd0",
+      "customer": "d458e6cd-1f9f-4bf5-a709-fcc06b79fcfe",
+      "sku": "SKU-XH-6728",
+      "note": null,
+      "total": 391.53
+    },
+    {
+      "id": "8c8ccf99-6b1e-4846-8587-f52183900c0f",
+      "customer": "0b7e353b-9728-42ac-9232-7d68ff2d9630",
+      "sku": "SKU-AN-4533",
+      "note": null,
+      "total": 332.33
+    },
+    {
+      "id": "89e8dc58-ca6a-4cc4-82bc-f3e15598ea07",
+      "customer": "29a91f5c-d110-4517-a61c-39d8392e31d9",
+      "sku": "SKU-DL-2853",
+      "note": "Careful  planning saved the project from an expensive detour.",
+      "total": 413.47
+    },
+    {
+      "id": "c881e04c-6130-45d8-8ff1-15f45575f7c6",
+      "customer": "d31b33c7-141e-4209-a6df-fdf897a2bee8",
+      "sku": "SKU-SH-3740",
+      "note": "Experimentation is the fastest path to understanding.",
+      "total": 435.74
+    }
+  ]
+}

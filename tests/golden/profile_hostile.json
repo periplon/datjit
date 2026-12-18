@@ -1,0 +1,136 @@
+{
+  "Account": [
+    {
+      "id": "cfae1465-2361-4d55-934f-554243da2e8e",
+      "owner": "Jack Rodriguez",
+      "contact_email": "jack.rodriguez@demo.co",
+      "display_name": "Heather Baker",
+      "note": "Robert'); DROP TABLE x;--",
+      "nickname": "héllo wörld",
+      "tags": [
+        "line\nbreak"
+      ],
+      "age": 18,
+      "karma": 0,
+      "score": 1.7976931348623157e+308,
+      "balance": 10000.00,
+      "joined": "2024-09-02",
+      "last_seen": "2023-01-23T07:14:18",
+      "active": true,
+      "status": "active",
+      "referral_code": "RF-OM-5691",
+      "api_key": "Notify runtime panel plan load",
+      "motto": "Search module layer theme"
+    },
+    {
+      "id": "918fe9fb-b28e-4c2b-ae8d-d590fa4ee9f6",
+      "owner": "Sandra Hill",
+      "contact_email": "sandra.hill@acme.io",
+      "display_name": "Laura Yang",
+      "note": "Widget log policy widget log",
+      "nickname": "tab\tseparated",
+      "tags": [
+        "Fix session queue archive",
+        "Alert layer billing final"
+      ],
+      "age": 35,
+      "karma": 427885,
+      "score": 236096.49,
+      "balance": 10000.00,
+      "joined": "2023-09-17",
+      "last_seen": "1970-01-01T00:00:00Z",
+      "active": true,
+      "status": "active",
+      "referral_code": "RF-KD-1777",
+      "api_key": "Alpha alert runtime start",
+      "motto": "Tool primary share list limit"
+    },
+    {
+      "id": "db1b92c0-5b50-4502-ac70-c9180c2f9cba",
+      "owner": "Jack Thomas",
+      "contact_email": "jack.thomas@demo.co",
+      "display_name": "line\nbreak",
+      "note": "embedded \"double\" quotes",
+      "nickname": "مرحبا",
+      "tags": [
+        "раypal"
+      ],
+      "age": 99,
+      "karma": 505606,
+      "score": -0.0,
+      "balance": 2021.01,
+      "joined": "2023-12-17",
+      "last_seen": "2021-05-01T04:52:17",
+      "active": false,
+      "status": "pending",
+      "referral_code": "RF-GD-7625",
+      "api_key": "Start portal label design",
+      "motto": "Upload network content"
+    },
+    {
+      "id": "de772cfe-9407-4b86-90fa-af513c4d7618",
+      "owner": "Samantha Harris",
+      "contact_email": "samantha.harris@mail.example.org",
+      "display_name": "x",
+      "note": "tab\tseparated",
+      "nickname": "Unit step gateway scope share",
+      "tags": [
+        "Robert'); DROP TABLE x;--"
+      ],
+      "age": 99,
+      "karma": 937022,
+      "score": -0.0,
+      "balance": 0.00,
+      "joined": "2025-12-31",
+      "last_seen": "1970-01-01T00:00:00Z",
+      "active": true,
+      "status": "banned",
+      "referral_code": "RF-LD-4170",
+      "api_key": "Theme token auto request step",
+      "motto": "Unit review system module"
+    },
+    {
+      "id": "8bd70080-fbae-47d0-9843-dfc4c3af3fd9",
+      "owner": "Matthew Davis",
+      "contact_email": "matthew.davis@workmail.net",
+      "display_name": "Kevin Allen",
+      "note": "comma,separated,value",
+      "nickname": "=cmd()",
+      "tags": [
+        "Check index step schema submit",
+        "Manual legacy quota asset"
+      ],
+      "age": 65,
+      "karma": -1,
+      "score": -659072.78,
+      "balance": 0.00,
+      "joined": "2020-01-01",
+      "last_seen": "2021-04-27T04:07:58",
+      "active": false,
+      "status": "pending",
+      "referral_code": "RF-YR-9111",
+      "api_key": "Storage flow trigger secure",
+      "motto": "Content parser zone proxy"
+    }
+  ],
+  "Device": [
+    {
+      "id": "4f2d77bd-100f-4c9f-9743-d7a7ec510347",
+      "hardware_uuid": "e187ee7c-9156-49e4-b58a-62ae624c07d0",
+      "label": "Panel market group policy",
+      "account": "8bd70080-fbae-47d0-9843-dfc4c3af3fd9"
+    },
+    {
+      "id": "e16d0f16-a837-489c-bcdb-6c82e93d901e",
+      "hardware_uuid": "c340af38-3403-47d7-97f6-a9ce11760a6d",
+      "label": "Billing data client asset",
+      "account": "de772cfe-9407-4b86-90fa-af513c4d7618"
+    },
+    {
+      "id": "1350e966-22d4-4a79-aee6-d1c1edf679e7",
+      "hardware_uuid": "47bd17a6-2bc1-4b3e-8a91-95321f695a1b",
+      "label": "🎉🚀",
+      "account": "db1b92c0-5b50-4502-ac70-c9180c2f9cba"
+    }
+  ]
+}

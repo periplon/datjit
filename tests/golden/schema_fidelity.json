@@ -1,0 +1,128 @@
+{
+  "User": [
+    {
+      "id": "5de60f46-a3fb-4080-bab9-339f3f2791bd",
+      "custom_userid": "U-1863",
+      "displayname": "Stephen Yang"
+    },
+    {
+      "id": "8f064a9e-5cf8-4022-8384-4b574288c070",
+      "custom_userid": "U-9851",
+      "displayname": "Ashley Rivera"
+    },
+    {
+      "id": "49a8f08f-2921-4791-8b30-e47b02b64628",
+      "custom_userid": "U-4825",
+      "displayname": "Jonathan Li"
+    },
+    {
+      "id": "78e58cf0-5a5f-4b87-843c-263d7418d972",
+      "custom_userid": "U-1031",
+      "displayname": "Kathleen Jackson"
+    }
+  ],
+  "Plant": [
+    {
+      "id": "961d9583-2ced-4011-a466-74081801039c",
+      "plant_code": "PL-385"
+    },
+    {
+      "id": "abc5ee7f-8e92-4727-ac9d-955593650729",
+      "plant_code": "PL-716"
+    },
+    {
+      "id": "bbd9a0b4-80f8-4fef-adb1-5546ea3400c9",
+      "plant_code": "PL-873"
+    }
+  ],
+  "Material": [
+    {
+      "id": "a03a180d-d5f0-44af-b9ce-e5028540dbbb",
+      "shorttext": "ELEC",
+      "commodity": "Electronics"
+    },
+    {
+      "id": "b671d12d-7edd-4666-ba4d-e12e1c0dd5d4",
+      "shorttext": "MISC",
+      "commodity": "General"
+    },
+    {
+      "id": "3b6b274f-8eb1-4ad8-bf3f-b5b265ea2a8e",
+      "shorttext": "FOOD",
+      "commodity": "Groceries"
+    },
+    {
+      "id": "13ad4b3b-7e47-4f0d-89b3-85cdd3145d6a",
+      "shorttext": "MISC",
+      "commodity": "General"
+    }
+  ],
+  "PurchaseOrder": [
+    {
+      "id": "f321b550-03cd-42d6-b0b0-849643be4497",
+      "supervisorid": "8f064a9e-5cf8-4022-8384-4b574288c070",
+      "supervisorname": "Ashley Rivera",
+      "requester": "U-9851",
+      "plant": "abc5ee7f-8e92-4727-ac9d-955593650729",
+      "creation": "2024-05-30",
+      "delivery": "2024-07-29",
+      "netamount": "123499",
+      "supervisorauthamt": "123499"
+    },
+    {
+      "id": "2beeb0ae-6630-4778-b5cf-1844cdc641c7",
+      "supervisorid": "8f064a9e-5cf8-4022-8384-4b574288c070",
+      "supervisorname": "Ashley Rivera",
+      "requester": "U-1863",
+      "plant": "961d9583-2ced-4011-a466-74081801039c",
+      "creation": "2024-04-19",
+      "delivery": "2024-05-10",
+      "netamount": "648",
+      "supervisorauthamt": "126159"
+    },
+    {
+      "id": "18c03999-6871-4b78-84fe-fef72503fc37",
+      "supervisorid": "78e58cf0-5a5f-4b87-843c-263d7418d972",
+      "supervisorname": "Kathleen Jackson",
+      "requester": "U-1031",
+      "plant": "bbd9a0b4-80f8-4fef-adb1-5546ea3400c9",
+      "creation": "2024-02-25",
+      "delivery": "2024-03-03",
+      "netamount": "167",
+      "supervisorauthamt": "165085"
+    },
+    {
+      "id": "09c2a626-8a5d-4d62-b05a-89dc7a6a377a",
+      "supervisorid": "78e58cf0-5a5f-4b87-843c-263d7418d972",
+      "supervisorname": "Kathleen Jackson",
+      "requester": "U-1031",
+      "plant": "abc5ee7f-8e92-4727-ac9d-955593650729",
+      "creation": "2024-06-28",
+      "delivery": "2024-07-20",
+      "netamount": "617",
+      "supervisorauthamt": "207732"
+    },
+    {
+      "id": "277728fe-d13b-4603-a148-c01bbdef0c02",
+      "supervisorid": "78e58cf0-5a5f-4b87-843c-263d7418d972",
+      "supervisorname": "Kathleen Jackson",
+      "requester": "U-9851",
+      "plant": "961d9583-2ced-4011-a466-74081801039c",
+      "creation": "2024-04-02",
+      "delivery": "2024-04-19",
+      "netamount": "44672",
+      "supervisorauthamt": "214690"
+    },
+    {
+      "id": "f54546aa-3884-4ef0-b88e-239e6cbd94ab",
+      "supervisorid": "49a8f08f-2921-4791-8b30-e47b02b64628",
+      "supervisorname": "Jonathan Li",
+      "requester": "U-1863",
+      "plant": "bbd9a0b4-80f8-4fef-adb1-5546ea3400c9",
+      "creation": "2024-05-03",
+      "delivery": "2024-06-23",
+      "netamount": "22935",
+      "supervisorauthamt": "128977"
+    }
+  ]
+}
