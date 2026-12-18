@@ -1,3 +1,13 @@
+//! Offline embedded semantic corpora, filesystem JSON overlays, and external
+//! dataset updaters implementing [`datjit_core::ports::CorpusProvider`].
+//!
+//! - [`CorpusRegistry`] serves embedded semantic data out of the box and lazily
+//!   overlays custom locale/shared JSON files from a configured overlay directory.
+//! - [`overlay`] handles key/locale validation, weighted sampling, and atomic
+//!   `--source key=url` overlay installation.
+//! - [`updater`] downloads and normalizes public reference datasets into the
+//!   local corpus directory.
+
 pub mod embedded;
 pub mod overlay;
 pub mod registry;

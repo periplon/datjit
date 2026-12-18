@@ -4,7 +4,6 @@ use std::path::PathBuf;
 use clap::Args;
 
 use datjit::{DatjitService, VolumeSpec, DEFAULT_ENTITY_VOLUME};
-use datjit_core::model::tool_inference;
 
 use crate::error::{CliExit, CliResult};
 
@@ -135,8 +134,7 @@ pub fn run(args: InspectArgs) -> CliResult {
         println!();
         println!("Inferred Tools");
         println!("==============");
-        for entity in doc.entities.values() {
-            let tools = tool_inference::infer_tools(entity);
+        for tools in svc.infer_tools(&doc) {
             println!();
             println!("  {}:", tools.entity_name);
 

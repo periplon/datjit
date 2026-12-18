@@ -497,17 +497,7 @@ pub fn chain_enum_values(field: &Field, enums: &IndexMap<String, EnumDef>) -> Op
     }
 }
 
-fn strip_quotes(s: &str) -> &str {
-    let bytes = s.as_bytes();
-    if bytes.len() >= 2
-        && ((bytes[0] == b'"' && bytes[bytes.len() - 1] == b'"')
-            || (bytes[0] == b'\'' && bytes[bytes.len() - 1] == b'\''))
-    {
-        &s[1..s.len() - 1]
-    } else {
-        s
-    }
-}
+use crate::util::strip_quotes;
 
 #[cfg(test)]
 mod tests {

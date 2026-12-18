@@ -5,6 +5,7 @@ use std::sync::{Arc, RwLock};
 use datjit_core::error::DatjitError;
 use datjit_core::ports::corpus::{CorpusEntry, CorpusProvider};
 use datjit_core::types::SemanticType;
+use datjit_core::util::strip_quotes;
 use datjit_core::value::Value;
 use rand::Rng;
 
@@ -45,13 +46,13 @@ const EMBEDDED_KEYS: &[&str] = &[
     "timezones",
 ];
 
-/// Thread-safe lazy loader for structured built-in corpus JSON array files.
-struct LazyJsonArrayCache {
+/// Thread-safe lazy loader for structured built-in corpus JSON files.
+struct LazyJsonCache {
     base_dir: Option<PathBuf>,
-    entries: RwLock<HashMap<String, Option<Arc<Vec<serde_json::Value>>>>>,
+    entries: RwLock<HashMap<String, Option<Arc<serde_json::Value>>>>,
 }
 
-impl LazyJsonArrayCache {
+impl LazyJsonCache {
     fn new(base_dir: Option<PathBuf>) -> Self {
         Self {
             base_dir,
@@ -59,7 +60,7 @@ impl LazyJsonArrayCache {
         }
     }
 
-    fn get(&self, rel_path: &str) -> Option<Arc<Vec<serde_json::Value>>> {
+    fn get_value(&self, rel_path: &str) -> Option<Arc<serde_json::Value>> {
         if let Ok(guard) = self.entries.read() {
             if let Some(cached) = guard.get(rel_path) {
                 return cached.clone();
@@ -68,13 +69,19 @@ impl LazyJsonArrayCache {
         let loaded = self.base_dir.as_ref().and_then(|dir| {
             let path = dir.join(rel_path);
             let data = std::fs::read_to_string(&path).ok()?;
-            let value = serde_json::from_str::<serde_json::Value>(&data).ok()?;
-            value.as_array().cloned().map(Arc::new)
+            serde_json::from_str::<serde_json::Value>(&data)
+                .ok()
+                .map(Arc::new)
         });
         if let Ok(mut guard) = self.entries.write() {
             guard.insert(rel_path.to_string(), loaded.clone());
         }
         loaded
+    }
+
+    fn get(&self, rel_path: &str) -> Option<Arc<serde_json::Value>> {
+        let val = self.get_value(rel_path)?;
+        val.is_array().then_some(val)
     }
 }
 
@@ -86,7 +93,7 @@ impl LazyJsonArrayCache {
 pub struct CorpusRegistry {
     locale: String,
     overlay_dir: Option<PathBuf>,
-    raw_cache: LazyJsonArrayCache,
+    raw_cache: LazyJsonCache,
     overlay_cache: RwLock<HashMap<String, Option<Arc<Vec<CorpusEntry>>>>>,
 }
 
@@ -102,7 +109,7 @@ impl CorpusRegistry {
         Self {
             locale: locale.to_string(),
             overlay_dir: Some(dir.clone()),
-            raw_cache: LazyJsonArrayCache::new(Some(dir)),
+            raw_cache: LazyJsonCache::new(Some(dir)),
             overlay_cache: RwLock::new(HashMap::new()),
         }
     }
@@ -112,7 +119,7 @@ impl CorpusRegistry {
         Self {
             locale: locale.to_string(),
             overlay_dir: None,
-            raw_cache: LazyJsonArrayCache::new(None),
+            raw_cache: LazyJsonCache::new(None),
             overlay_cache: RwLock::new(HashMap::new()),
         }
     }
@@ -173,7 +180,8 @@ impl CorpusRegistry {
         level: u64,
         rng: &mut dyn rand::RngCore,
     ) -> Option<(String, String, String)> {
-        let arr = self.raw_cache.get("shared/accounting_plans.json")?;
+        let raw = self.raw_cache.get("shared/accounting_plans.json")?;
+        let arr = raw.as_array()?;
         let filtered: Vec<_> = arr
             .iter()
             .filter(|v| {
@@ -200,6 +208,138 @@ impl CorpusRegistry {
         Some((code, name, name_en))
     }
 
+    /// Sample an accounting plan field (`code`, local `name`, or English `name_en`)
+    /// trying external corpus `levels` first, then `embedded_tables`, then `fallback`.
+    fn sample_accounting(
+        &self,
+        semantic: &SemanticType,
+        levels: &[u64],
+        embedded_tables: &[&[(&str, &str, &str, &str)]],
+        field: AccountingField,
+        fallback: &str,
+        rng: &mut dyn rand::RngCore,
+    ) -> Value {
+        let country = semantic
+            .params
+            .first()
+            .map(|s| strip_quotes(s.as_str()))
+            .unwrap_or_else(|| pick(embedded::ACCOUNTING_COUNTRIES, rng));
+
+        for &level in levels {
+            if let Some(entry) = self.sample_accounting_plan(country, level, rng) {
+                let s = match field {
+                    AccountingField::Code => entry.0,
+                    AccountingField::LocalName => entry.1,
+                    AccountingField::EnglishName => entry.2,
+                };
+                return Value::String(s);
+            }
+        }
+
+        for table in embedded_tables {
+            let entries: Vec<_> = table.iter().filter(|(c, _, _, _)| *c == country).collect();
+            if !entries.is_empty() {
+                let e = entries[rng.gen_range(0..entries.len())];
+                let s = match field {
+                    AccountingField::Code => e.1,
+                    AccountingField::LocalName => e.2,
+                    AccountingField::EnglishName => e.3,
+                };
+                return Value::String(s.to_string());
+            }
+        }
+
+        Value::String(fallback.to_string())
+    }
+
+    /// Sample a string field from a shared JSON array, falling back to an embedded tuple table.
+    fn sample_shared_or_pair<T: PairFields>(
+        &self,
+        rel_path: &str,
+        field: &str,
+        pairs: &[T],
+        pick_second: bool,
+        rng: &mut dyn rand::RngCore,
+    ) -> Value {
+        if let Some(raw) = self.raw_cache.get(rel_path) {
+            if let Some(arr) = raw.as_array() {
+                if let Some(val) = sample_uniform(arr, field, rng) {
+                    return Value::String(val);
+                }
+            }
+        }
+        let pair = &pairs[rng.gen_range(0..pairs.len())];
+        Value::String(
+            if pick_second {
+                pair.second()
+            } else {
+                pair.first()
+            }
+            .to_string(),
+        )
+    }
+
+    /// Sample a string field from a shared JSON array, falling back to a constant string.
+    fn sample_shared_or_const(
+        &self,
+        rel_path: &str,
+        field: &str,
+        fallback: &str,
+        rng: &mut dyn rand::RngCore,
+    ) -> Value {
+        if let Some(raw) = self.raw_cache.get(rel_path) {
+            if let Some(arr) = raw.as_array() {
+                if let Some(val) = sample_uniform(arr, field, rng) {
+                    return Value::String(val);
+                }
+            }
+        }
+        Value::String(fallback.to_string())
+    }
+
+    /// Sample a job title from `shared/job_titles.json`, supporting both a JSON array
+    /// of objects/strings and a `JobCorpus { occupations, alternate_titles }` object.
+    fn sample_job_title_from_corpus(&self, rng: &mut dyn rand::RngCore) -> Option<String> {
+        let raw = self.raw_cache.get_value("shared/job_titles.json")?;
+        match raw.as_ref() {
+            serde_json::Value::Array(arr) => {
+                if arr.is_empty() {
+                    return None;
+                }
+                let idx = rng.gen_range(0..arr.len());
+                match &arr[idx] {
+                    serde_json::Value::String(s) if !s.is_empty() => Some(s.clone()),
+                    obj => obj
+                        .get("title")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                        .map(String::from),
+                }
+            }
+            serde_json::Value::Object(map) => {
+                let mut titles: Vec<&str> = Vec::new();
+                for section in ["occupations", "alternate_titles"] {
+                    if let Some(arr) = map.get(section).and_then(|v| v.as_array()) {
+                        for item in arr {
+                            if let Some(title) = item
+                                .get("title")
+                                .and_then(|v| v.as_str())
+                                .filter(|s| !s.is_empty())
+                            {
+                                titles.push(title);
+                            }
+                        }
+                    }
+                }
+                if titles.is_empty() {
+                    return None;
+                }
+                Some(titles[rng.gen_range(0..titles.len())].to_string())
+            }
+            _ => None,
+        }
+    }
+
     /// Try to sample a first name from overlay or downloaded corpus (weighted).
     fn sample_first_name_from_corpus(
         &self,
@@ -213,14 +353,16 @@ impl CorpusRegistry {
         }
         if valid_locale(locale) {
             let loc_path = format!("{locale}/person_first.json");
-            if let Some(arr) = self.raw_cache.get(&loc_path) {
-                if let Some(val) = sample_weighted_name(&arr, rng) {
-                    return Some(val);
+            if let Some(raw) = self.raw_cache.get(&loc_path) {
+                if let Some(arr) = raw.as_array() {
+                    if let Some(val) = sample_weighted_name(arr, rng) {
+                        return Some(val);
+                    }
                 }
             }
         }
-        let arr = self.raw_cache.get("en-US/person_first.json")?;
-        sample_weighted_name(&arr, rng)
+        let raw = self.raw_cache.get("en-US/person_first.json")?;
+        sample_weighted_name(raw.as_array()?, rng)
     }
 
     /// Try to sample a last name from overlay or downloaded corpus (weighted).
@@ -236,14 +378,16 @@ impl CorpusRegistry {
         }
         if valid_locale(locale) {
             let loc_path = format!("{locale}/person_last.json");
-            if let Some(arr) = self.raw_cache.get(&loc_path) {
-                if let Some(val) = sample_weighted_name(&arr, rng) {
-                    return Some(val);
+            if let Some(raw) = self.raw_cache.get(&loc_path) {
+                if let Some(arr) = raw.as_array() {
+                    if let Some(val) = sample_weighted_name(arr, rng) {
+                        return Some(val);
+                    }
                 }
             }
         }
-        let arr = self.raw_cache.get("en-US/person_last.json")?;
-        sample_weighted_name(&arr, rng)
+        let raw = self.raw_cache.get("en-US/person_last.json")?;
+        sample_weighted_name(raw.as_array()?, rng)
     }
 
     fn discover_overlay_keys(&self) -> Vec<String> {
@@ -326,34 +470,49 @@ fn read_overlay_entries(dir: &Path, locale: &str, key: &str) -> Option<Vec<Corpu
     None
 }
 
+#[derive(Clone, Copy)]
+enum AccountingField {
+    Code,
+    LocalName,
+    EnglishName,
+}
+
+trait PairFields {
+    fn first(&self) -> &str;
+    fn second(&self) -> &str;
+}
+
+impl PairFields for (&str, &str) {
+    fn first(&self) -> &str {
+        self.0
+    }
+    fn second(&self) -> &str {
+        self.1
+    }
+}
+
+impl PairFields for (&str, &str, &str) {
+    fn first(&self) -> &str {
+        self.0
+    }
+    fn second(&self) -> &str {
+        self.1
+    }
+}
+
+impl PairFields for (&str, &str, &str, &str) {
+    fn first(&self) -> &str {
+        self.0
+    }
+    fn second(&self) -> &str {
+        self.1
+    }
+}
+
 /// Sample from a JSON array using weighted selection on a `weight` field,
 /// returning the value of the `name` field.
 fn sample_weighted_name(arr: &[serde_json::Value], rng: &mut dyn rand::RngCore) -> Option<String> {
-    if arr.is_empty() {
-        return None;
-    }
-    let weights: Vec<f64> = arr
-        .iter()
-        .map(|v| effective_weight(v.get("weight").and_then(|w| w.as_f64())))
-        .collect();
-    let total: f64 = weights.iter().sum();
-    if !total.is_finite() || total <= 0.0 {
-        return None;
-    }
-    let mut roll = rng.gen_range(0.0..total);
-    for (i, w) in weights.iter().enumerate() {
-        roll -= w;
-        if roll <= 0.0 {
-            return arr[i]
-                .get("name")
-                .and_then(|v| v.as_str())
-                .map(String::from);
-        }
-    }
-    arr.last()
-        .and_then(|v| v.get("name"))
-        .and_then(|v| v.as_str())
-        .map(String::from)
+    sample_weighted_by(arr, "weight", "name", rng)
 }
 
 /// Sample from a JSON array weighted by a numeric field (e.g. `population`),
@@ -391,7 +550,8 @@ fn sample_weighted_by(
         .map(String::from)
 }
 
-/// Sample uniformly from a JSON array, returning the value of the given field.
+/// Sample uniformly from a JSON array, returning the value of `field` as a string
+/// (supporting both JSON strings and JSON numbers such as integer `taxon_id`).
 fn sample_uniform(
     arr: &[serde_json::Value],
     field: &str,
@@ -401,10 +561,11 @@ fn sample_uniform(
         return None;
     }
     let idx = rng.gen_range(0..arr.len());
-    arr[idx]
-        .get(field)
-        .and_then(|v| v.as_str())
-        .map(String::from)
+    match arr[idx].get(field) {
+        Some(serde_json::Value::String(s)) => Some(s.clone()),
+        Some(serde_json::Value::Number(n)) => Some(n.to_string()),
+        _ => None,
+    }
 }
 
 impl CorpusProvider for CorpusRegistry {
@@ -590,13 +751,12 @@ impl CorpusProvider for CorpusRegistry {
                     self.sample_overlay_any(locale, &["address.city", "address.cities"], rng)
                 {
                     Value::String(city)
-                } else if let Some(arr) = self.raw_cache.get("en-US/cities.json") {
-                    if let Some(name) = sample_weighted_by(&arr, "population", "name", rng) {
-                        Value::String(name)
-                    } else {
-                        let (city, _, _, _) = pick_city(rng);
-                        Value::String(city.to_string())
-                    }
+                } else if let Some(name) = self
+                    .raw_cache
+                    .get("en-US/cities.json")
+                    .and_then(|raw| sample_weighted_by(raw.as_array()?, "population", "name", rng))
+                {
+                    Value::String(name)
                 } else {
                     let (city, _, _, _) = pick_city(rng);
                     Value::String(city.to_string())
@@ -607,9 +767,11 @@ impl CorpusProvider for CorpusRegistry {
                     self.sample_overlay_any(locale, &["address.state", "address.states"], rng)
                 {
                     Value::String(state)
-                } else if let Some(arr) = self.raw_cache.get("shared/admin1.json") {
-                    let us_states: Vec<&serde_json::Value> = arr
-                        .iter()
+                } else if let Some(raw) = self.raw_cache.get("shared/admin1.json") {
+                    let us_states: Vec<&serde_json::Value> = raw
+                        .as_array()
+                        .into_iter()
+                        .flatten()
                         .filter(|v| v.get("country").and_then(|c| c.as_str()) == Some("US"))
                         .collect();
                     if !us_states.is_empty() {
@@ -634,13 +796,12 @@ impl CorpusProvider for CorpusRegistry {
                     self.sample_overlay_any(locale, &["address.zip", "address.zip_prefixes"], rng)
                 {
                     Value::String(zip)
-                } else if let Some(arr) = self.raw_cache.get("en-US/postal_codes.json") {
-                    if let Some(zip) = sample_uniform(&arr, "zip", rng) {
-                        Value::String(zip)
-                    } else {
-                        let (_, _, zip, _) = pick_city(rng);
-                        Value::String(zip.to_string())
-                    }
+                } else if let Some(zip) = self
+                    .raw_cache
+                    .get("en-US/postal_codes.json")
+                    .and_then(|raw| sample_uniform(raw.as_array()?, "zip", rng))
+                {
+                    Value::String(zip)
                 } else {
                     let (_, _, zip, _) = pick_city(rng);
                     Value::String(zip.to_string())
@@ -651,12 +812,12 @@ impl CorpusProvider for CorpusRegistry {
                     self.sample_overlay_any(locale, &["address.country", "address.countries"], rng)
                 {
                     Value::String(name)
-                } else if let Some(arr) = self.raw_cache.get("shared/countries.json") {
-                    if let Some(name) = sample_uniform(&arr, "name", rng) {
-                        Value::String(name)
-                    } else {
-                        Value::String(pick(embedded::COUNTRIES, rng).to_string())
-                    }
+                } else if let Some(name) = self
+                    .raw_cache
+                    .get("shared/countries.json")
+                    .and_then(|raw| sample_uniform(raw.as_array()?, "name", rng))
+                {
+                    Value::String(name)
                 } else {
                     Value::String(pick(embedded::COUNTRIES, rng).to_string())
                 }
@@ -683,13 +844,12 @@ impl CorpusProvider for CorpusRegistry {
             "timezone" => {
                 if let Some(tz) = self.sample_overlay_any(locale, &["timezone", "timezones"], rng) {
                     Value::String(tz)
-                } else if let Some(arr) = self.raw_cache.get("shared/timezones.json") {
-                    if let Some(tz) = sample_uniform(&arr, "timezone", rng) {
-                        Value::String(tz)
-                    } else {
-                        let (_, _, _, tz) = pick_city(rng);
-                        Value::String(tz.to_string())
-                    }
+                } else if let Some(tz) = self
+                    .raw_cache
+                    .get("shared/timezones.json")
+                    .and_then(|raw| sample_uniform(raw.as_array()?, "timezone", rng))
+                {
+                    Value::String(tz)
                 } else {
                     let (_, _, _, tz) = pick_city(rng);
                     Value::String(tz.to_string())
@@ -816,15 +976,12 @@ impl CorpusProvider for CorpusRegistry {
                     self.sample_overlay_any(locale, &["company.name", "company.names"], rng)
                 {
                     Value::String(name)
-                } else if let Some(arr) = self.raw_cache.get("shared/companies.json") {
-                    if let Some(name) = sample_uniform(&arr, "name", rng) {
-                        Value::String(name)
-                    } else {
-                        let prefix = pick(embedded::COMPANY_PREFIXES, rng);
-                        let core = pick(embedded::COMPANY_CORES, rng);
-                        let suffix = pick(embedded::COMPANY_SUFFIXES, rng);
-                        Value::String(format!("{prefix} {core} {suffix}"))
-                    }
+                } else if let Some(name) = self
+                    .raw_cache
+                    .get("shared/companies.json")
+                    .and_then(|raw| sample_uniform(raw.as_array()?, "name", rng))
+                {
+                    Value::String(name)
                 } else {
                     let prefix = pick(embedded::COMPANY_PREFIXES, rng);
                     let core = pick(embedded::COMPANY_CORES, rng);
@@ -839,15 +996,15 @@ impl CorpusProvider for CorpusRegistry {
                     rng,
                 ) {
                     Value::String(industry)
-                } else if let Some(arr) = self.raw_cache.get("shared/companies.json") {
-                    // Filter to entries with a non-empty industry field
-                    let with_industry: Vec<&serde_json::Value> = arr
-                        .iter()
+                } else if let Some(raw) = self.raw_cache.get("shared/companies.json") {
+                    let with_industry: Vec<&serde_json::Value> = raw
+                        .as_array()
+                        .into_iter()
+                        .flatten()
                         .filter(|v| {
                             v.get("industry")
                                 .and_then(|i| i.as_str())
-                                .map(|s| !s.is_empty())
-                                .unwrap_or(false)
+                                .is_some_and(|s| !s.is_empty())
                         })
                         .collect();
                     if !with_industry.is_empty() {
@@ -890,14 +1047,8 @@ impl CorpusProvider for CorpusRegistry {
                     self.sample_overlay_any(locale, &["job.title", "job.titles"], rng)
                 {
                     Value::String(title)
-                } else if let Some(arr) = self.raw_cache.get("shared/job_titles.json") {
-                    if let Some(title) = sample_uniform(&arr, "title", rng) {
-                        Value::String(title)
-                    } else {
-                        let (title, _) =
-                            embedded::JOB_TITLES[rng.gen_range(0..embedded::JOB_TITLES.len())];
-                        Value::String(title.to_string())
-                    }
+                } else if let Some(title) = self.sample_job_title_from_corpus(rng) {
+                    Value::String(title)
                 } else {
                     let (title, _) =
                         embedded::JOB_TITLES[rng.gen_range(0..embedded::JOB_TITLES.len())];
@@ -985,378 +1136,166 @@ impl CorpusProvider for CorpusRegistry {
 
             // ── Accounting ─────────────────────────────────────────
             "accounting.country" => {
-                let country = pick(embedded::ACCOUNTING_COUNTRIES, rng);
-                Value::String(country.to_string())
+                Value::String(pick(embedded::ACCOUNTING_COUNTRIES, rng).to_string())
             }
-            "accounting.group" => {
-                let country = semantic
-                    .params
-                    .first()
-                    .map(|s| strip_quotes(s.as_str()))
-                    .unwrap_or_else(|| pick(embedded::ACCOUNTING_COUNTRIES, rng));
-                if let Some(entry) = self.sample_accounting_plan(country, 1, rng) {
-                    Value::String(entry.0.to_string())
-                } else {
-                    let entries: Vec<_> = embedded::ACCOUNTING_GROUPS
-                        .iter()
-                        .filter(|(c, _, _, _)| *c == country)
-                        .collect();
-                    if entries.is_empty() {
-                        Value::String("1".into())
-                    } else {
-                        let e = entries[rng.gen_range(0..entries.len())];
-                        Value::String(e.1.to_string())
-                    }
-                }
-            }
-            "accounting.group_name" => {
-                let country = semantic
-                    .params
-                    .first()
-                    .map(|s| strip_quotes(s.as_str()))
-                    .unwrap_or_else(|| pick(embedded::ACCOUNTING_COUNTRIES, rng));
-                if let Some(entry) = self.sample_accounting_plan(country, 1, rng) {
-                    Value::String(entry.1.to_string())
-                } else {
-                    let entries: Vec<_> = embedded::ACCOUNTING_GROUPS
-                        .iter()
-                        .filter(|(c, _, _, _)| *c == country)
-                        .collect();
-                    if entries.is_empty() {
-                        Value::String("Capital Accounts".into())
-                    } else {
-                        let e = entries[rng.gen_range(0..entries.len())];
-                        Value::String(e.2.to_string())
-                    }
-                }
-            }
-            "accounting.group_name_en" => {
-                let country = semantic
-                    .params
-                    .first()
-                    .map(|s| strip_quotes(s.as_str()))
-                    .unwrap_or_else(|| pick(embedded::ACCOUNTING_COUNTRIES, rng));
-                if let Some(entry) = self.sample_accounting_plan(country, 1, rng) {
-                    Value::String(entry.2.to_string())
-                } else {
-                    let entries: Vec<_> = embedded::ACCOUNTING_GROUPS
-                        .iter()
-                        .filter(|(c, _, _, _)| *c == country)
-                        .collect();
-                    if entries.is_empty() {
-                        Value::String("Capital Accounts".into())
-                    } else {
-                        let e = entries[rng.gen_range(0..entries.len())];
-                        Value::String(e.3.to_string())
-                    }
-                }
-            }
-            "accounting.subgroup" => {
-                let country = semantic
-                    .params
-                    .first()
-                    .map(|s| strip_quotes(s.as_str()))
-                    .unwrap_or_else(|| pick(embedded::ACCOUNTING_COUNTRIES, rng));
-                if let Some(entry) = self.sample_accounting_plan(country, 2, rng) {
-                    Value::String(entry.0.to_string())
-                } else {
-                    let entries: Vec<_> = embedded::ACCOUNTING_SUBGROUPS
-                        .iter()
-                        .filter(|(c, _, _, _)| *c == country)
-                        .collect();
-                    if entries.is_empty() {
-                        Value::String("10".into())
-                    } else {
-                        let e = entries[rng.gen_range(0..entries.len())];
-                        Value::String(e.1.to_string())
-                    }
-                }
-            }
-            "accounting.subgroup_name" => {
-                let country = semantic
-                    .params
-                    .first()
-                    .map(|s| strip_quotes(s.as_str()))
-                    .unwrap_or_else(|| pick(embedded::ACCOUNTING_COUNTRIES, rng));
-                if let Some(entry) = self.sample_accounting_plan(country, 2, rng) {
-                    Value::String(entry.1.to_string())
-                } else {
-                    let entries: Vec<_> = embedded::ACCOUNTING_SUBGROUPS
-                        .iter()
-                        .filter(|(c, _, _, _)| *c == country)
-                        .collect();
-                    if entries.is_empty() {
-                        Value::String("Capital".into())
-                    } else {
-                        let e = entries[rng.gen_range(0..entries.len())];
-                        Value::String(e.2.to_string())
-                    }
-                }
-            }
-            "accounting.subgroup_name_en" => {
-                let country = semantic
-                    .params
-                    .first()
-                    .map(|s| strip_quotes(s.as_str()))
-                    .unwrap_or_else(|| pick(embedded::ACCOUNTING_COUNTRIES, rng));
-                if let Some(entry) = self.sample_accounting_plan(country, 2, rng) {
-                    Value::String(entry.2.to_string())
-                } else {
-                    let entries: Vec<_> = embedded::ACCOUNTING_SUBGROUPS
-                        .iter()
-                        .filter(|(c, _, _, _)| *c == country)
-                        .collect();
-                    if entries.is_empty() {
-                        Value::String("Capital".into())
-                    } else {
-                        let e = entries[rng.gen_range(0..entries.len())];
-                        Value::String(e.3.to_string())
-                    }
-                }
-            }
-
-            "accounting.account" => {
-                let country = semantic
-                    .params
-                    .first()
-                    .map(|s| strip_quotes(s.as_str()))
-                    .unwrap_or_else(|| pick(embedded::ACCOUNTING_COUNTRIES, rng));
-                // Try external corpus level 3, then 4, then embedded
-                if let Some(entry) = self
-                    .sample_accounting_plan(country, 3, rng)
-                    .or_else(|| self.sample_accounting_plan(country, 4, rng))
-                {
-                    Value::String(entry.0)
-                } else {
-                    let entries: Vec<_> = embedded::ACCOUNTING_ACCOUNTS
-                        .iter()
-                        .filter(|(c, _, _, _)| *c == country)
-                        .collect();
-                    if entries.is_empty() {
-                        // Fall back to 4-digit
-                        let entries4: Vec<_> = embedded::ACCOUNTING_ACCOUNTS_4
-                            .iter()
-                            .filter(|(c, _, _, _)| *c == country)
-                            .collect();
-                        if entries4.is_empty() {
-                            Value::String("100".into())
-                        } else {
-                            let e = entries4[rng.gen_range(0..entries4.len())];
-                            Value::String(e.1.to_string())
-                        }
-                    } else {
-                        let e = entries[rng.gen_range(0..entries.len())];
-                        Value::String(e.1.to_string())
-                    }
-                }
-            }
-            "accounting.account_name" => {
-                let country = semantic
-                    .params
-                    .first()
-                    .map(|s| strip_quotes(s.as_str()))
-                    .unwrap_or_else(|| pick(embedded::ACCOUNTING_COUNTRIES, rng));
-                if let Some(entry) = self
-                    .sample_accounting_plan(country, 3, rng)
-                    .or_else(|| self.sample_accounting_plan(country, 4, rng))
-                {
-                    Value::String(entry.1)
-                } else {
-                    let entries: Vec<_> = embedded::ACCOUNTING_ACCOUNTS
-                        .iter()
-                        .filter(|(c, _, _, _)| *c == country)
-                        .collect();
-                    if entries.is_empty() {
-                        let entries4: Vec<_> = embedded::ACCOUNTING_ACCOUNTS_4
-                            .iter()
-                            .filter(|(c, _, _, _)| *c == country)
-                            .collect();
-                        if entries4.is_empty() {
-                            Value::String("Capital social".into())
-                        } else {
-                            let e = entries4[rng.gen_range(0..entries4.len())];
-                            Value::String(e.2.to_string())
-                        }
-                    } else {
-                        let e = entries[rng.gen_range(0..entries.len())];
-                        Value::String(e.2.to_string())
-                    }
-                }
-            }
-            "accounting.account_name_en" => {
-                let country = semantic
-                    .params
-                    .first()
-                    .map(|s| strip_quotes(s.as_str()))
-                    .unwrap_or_else(|| pick(embedded::ACCOUNTING_COUNTRIES, rng));
-                if let Some(entry) = self
-                    .sample_accounting_plan(country, 3, rng)
-                    .or_else(|| self.sample_accounting_plan(country, 4, rng))
-                {
-                    Value::String(entry.2)
-                } else {
-                    let entries: Vec<_> = embedded::ACCOUNTING_ACCOUNTS
-                        .iter()
-                        .filter(|(c, _, _, _)| *c == country)
-                        .collect();
-                    if entries.is_empty() {
-                        let entries4: Vec<_> = embedded::ACCOUNTING_ACCOUNTS_4
-                            .iter()
-                            .filter(|(c, _, _, _)| *c == country)
-                            .collect();
-                        if entries4.is_empty() {
-                            Value::String("Share capital".into())
-                        } else {
-                            let e = entries4[rng.gen_range(0..entries4.len())];
-                            Value::String(e.3.to_string())
-                        }
-                    } else {
-                        let e = entries[rng.gen_range(0..entries.len())];
-                        Value::String(e.3.to_string())
-                    }
-                }
-            }
-            "accounting.account_full" => {
-                let country = semantic
-                    .params
-                    .first()
-                    .map(|s| strip_quotes(s.as_str()))
-                    .unwrap_or_else(|| pick(embedded::ACCOUNTING_COUNTRIES, rng));
-                // Pick the deepest available level: 5 → 4 → 3
-                if let Some(entry) = self
-                    .sample_accounting_plan(country, 5, rng)
-                    .or_else(|| self.sample_accounting_plan(country, 4, rng))
-                    .or_else(|| self.sample_accounting_plan(country, 3, rng))
-                {
-                    Value::String(entry.0)
-                } else {
-                    // Try embedded: 5 → 4 → 3
-                    let e5: Vec<_> = embedded::ACCOUNTING_ACCOUNTS_5
-                        .iter()
-                        .filter(|(c, _, _, _)| *c == country)
-                        .collect();
-                    if !e5.is_empty() {
-                        let e = e5[rng.gen_range(0..e5.len())];
-                        Value::String(e.1.to_string())
-                    } else {
-                        let e4: Vec<_> = embedded::ACCOUNTING_ACCOUNTS_4
-                            .iter()
-                            .filter(|(c, _, _, _)| *c == country)
-                            .collect();
-                        if !e4.is_empty() {
-                            let e = e4[rng.gen_range(0..e4.len())];
-                            Value::String(e.1.to_string())
-                        } else {
-                            let e3: Vec<_> = embedded::ACCOUNTING_ACCOUNTS
-                                .iter()
-                                .filter(|(c, _, _, _)| *c == country)
-                                .collect();
-                            if e3.is_empty() {
-                                Value::String("1000".into())
-                            } else {
-                                let e = e3[rng.gen_range(0..e3.len())];
-                                Value::String(e.1.to_string())
-                            }
-                        }
-                    }
-                }
-            }
-            "accounting.account_full_name" => {
-                let country = semantic
-                    .params
-                    .first()
-                    .map(|s| strip_quotes(s.as_str()))
-                    .unwrap_or_else(|| pick(embedded::ACCOUNTING_COUNTRIES, rng));
-                if let Some(entry) = self
-                    .sample_accounting_plan(country, 5, rng)
-                    .or_else(|| self.sample_accounting_plan(country, 4, rng))
-                    .or_else(|| self.sample_accounting_plan(country, 3, rng))
-                {
-                    Value::String(entry.1)
-                } else {
-                    let e5: Vec<_> = embedded::ACCOUNTING_ACCOUNTS_5
-                        .iter()
-                        .filter(|(c, _, _, _)| *c == country)
-                        .collect();
-                    if !e5.is_empty() {
-                        let e = e5[rng.gen_range(0..e5.len())];
-                        Value::String(e.2.to_string())
-                    } else {
-                        let e4: Vec<_> = embedded::ACCOUNTING_ACCOUNTS_4
-                            .iter()
-                            .filter(|(c, _, _, _)| *c == country)
-                            .collect();
-                        if !e4.is_empty() {
-                            let e = e4[rng.gen_range(0..e4.len())];
-                            Value::String(e.2.to_string())
-                        } else {
-                            let e3: Vec<_> = embedded::ACCOUNTING_ACCOUNTS
-                                .iter()
-                                .filter(|(c, _, _, _)| *c == country)
-                                .collect();
-                            if e3.is_empty() {
-                                Value::String("Capital social".into())
-                            } else {
-                                let e = e3[rng.gen_range(0..e3.len())];
-                                Value::String(e.2.to_string())
-                            }
-                        }
-                    }
-                }
-            }
+            "accounting.group" => self.sample_accounting(
+                semantic,
+                &[1],
+                &[embedded::ACCOUNTING_GROUPS],
+                AccountingField::Code,
+                "1",
+                rng,
+            ),
+            "accounting.group_name" => self.sample_accounting(
+                semantic,
+                &[1],
+                &[embedded::ACCOUNTING_GROUPS],
+                AccountingField::LocalName,
+                "Capital Accounts",
+                rng,
+            ),
+            "accounting.group_name_en" => self.sample_accounting(
+                semantic,
+                &[1],
+                &[embedded::ACCOUNTING_GROUPS],
+                AccountingField::EnglishName,
+                "Capital Accounts",
+                rng,
+            ),
+            "accounting.subgroup" => self.sample_accounting(
+                semantic,
+                &[2],
+                &[embedded::ACCOUNTING_SUBGROUPS],
+                AccountingField::Code,
+                "10",
+                rng,
+            ),
+            "accounting.subgroup_name" => self.sample_accounting(
+                semantic,
+                &[2],
+                &[embedded::ACCOUNTING_SUBGROUPS],
+                AccountingField::LocalName,
+                "Capital",
+                rng,
+            ),
+            "accounting.subgroup_name_en" => self.sample_accounting(
+                semantic,
+                &[2],
+                &[embedded::ACCOUNTING_SUBGROUPS],
+                AccountingField::EnglishName,
+                "Capital",
+                rng,
+            ),
+            "accounting.account" => self.sample_accounting(
+                semantic,
+                &[3, 4],
+                &[
+                    embedded::ACCOUNTING_ACCOUNTS,
+                    embedded::ACCOUNTING_ACCOUNTS_4,
+                ],
+                AccountingField::Code,
+                "100",
+                rng,
+            ),
+            "accounting.account_name" => self.sample_accounting(
+                semantic,
+                &[3, 4],
+                &[
+                    embedded::ACCOUNTING_ACCOUNTS,
+                    embedded::ACCOUNTING_ACCOUNTS_4,
+                ],
+                AccountingField::LocalName,
+                "Capital social",
+                rng,
+            ),
+            "accounting.account_name_en" => self.sample_accounting(
+                semantic,
+                &[3, 4],
+                &[
+                    embedded::ACCOUNTING_ACCOUNTS,
+                    embedded::ACCOUNTING_ACCOUNTS_4,
+                ],
+                AccountingField::EnglishName,
+                "Share capital",
+                rng,
+            ),
+            "accounting.account_full" => self.sample_accounting(
+                semantic,
+                &[5, 4, 3],
+                &[
+                    embedded::ACCOUNTING_ACCOUNTS_5,
+                    embedded::ACCOUNTING_ACCOUNTS_4,
+                    embedded::ACCOUNTING_ACCOUNTS,
+                ],
+                AccountingField::Code,
+                "1000",
+                rng,
+            ),
+            "accounting.account_full_name" => self.sample_accounting(
+                semantic,
+                &[5, 4, 3],
+                &[
+                    embedded::ACCOUNTING_ACCOUNTS_5,
+                    embedded::ACCOUNTING_ACCOUNTS_4,
+                    embedded::ACCOUNTING_ACCOUNTS,
+                ],
+                AccountingField::LocalName,
+                "Capital social",
+                rng,
+            ),
 
             // ── ERP domain types (Odoo corpus) ──────────────────────
             "erp.payment_term" => {
-                if let Some(arr) = self.raw_cache.get("shared/erp_payment_terms.json") {
-                    if let Some(name) = sample_uniform(&arr, "name", rng) {
-                        Value::String(name)
-                    } else {
-                        Value::String("Net 30".into())
-                    }
+                if let Some(raw) = self.raw_cache.get("shared/erp_payment_terms.json") {
+                    Value::String(
+                        raw.as_array()
+                            .and_then(|arr| sample_uniform(arr, "name", rng))
+                            .unwrap_or_else(|| "Net 30".into()),
+                    )
                 } else {
                     Value::String(pick(embedded::ERP_PAYMENT_TERMS, rng).to_string())
                 }
             }
             "erp.incoterm" => {
-                if let Some(arr) = self.raw_cache.get("shared/erp_incoterms.json") {
-                    if let Some(code) = sample_uniform(&arr, "code", rng) {
-                        Value::String(code)
-                    } else {
-                        Value::String("FOB".into())
-                    }
+                if let Some(raw) = self.raw_cache.get("shared/erp_incoterms.json") {
+                    Value::String(
+                        raw.as_array()
+                            .and_then(|arr| sample_uniform(arr, "code", rng))
+                            .unwrap_or_else(|| "FOB".into()),
+                    )
                 } else {
                     Value::String(pick(embedded::ERP_INCOTERMS, rng).to_string())
                 }
             }
             "erp.uom" => {
-                if let Some(arr) = self.raw_cache.get("shared/erp_uom.json") {
-                    if let Some(name) = sample_uniform(&arr, "name", rng) {
-                        Value::String(name)
-                    } else {
-                        Value::String("Unit(s)".into())
-                    }
+                if let Some(raw) = self.raw_cache.get("shared/erp_uom.json") {
+                    Value::String(
+                        raw.as_array()
+                            .and_then(|arr| sample_uniform(arr, "name", rng))
+                            .unwrap_or_else(|| "Unit(s)".into()),
+                    )
                 } else {
                     Value::String(pick(embedded::ERP_UOM, rng).to_string())
                 }
             }
             "erp.tax_rate" => {
-                if let Some(arr) = self.raw_cache.get("shared/erp_tax_rates.json") {
-                    if let Some(name) = sample_uniform(&arr, "name", rng) {
-                        Value::String(name)
-                    } else {
-                        Value::String("VAT 21%".into())
-                    }
+                if let Some(raw) = self.raw_cache.get("shared/erp_tax_rates.json") {
+                    Value::String(
+                        raw.as_array()
+                            .and_then(|arr| sample_uniform(arr, "name", rng))
+                            .unwrap_or_else(|| "VAT 21%".into()),
+                    )
                 } else {
                     Value::String(pick(embedded::ERP_TAX_RATES, rng).to_string())
                 }
             }
             "erp.account_type" => {
-                if let Some(arr) = self.raw_cache.get("shared/erp_account_types.json") {
-                    if let Some(name) = sample_uniform(&arr, "name", rng) {
-                        Value::String(name)
-                    } else {
-                        Value::String("Asset Receivable".into())
-                    }
+                if let Some(raw) = self.raw_cache.get("shared/erp_account_types.json") {
+                    Value::String(
+                        raw.as_array()
+                            .and_then(|arr| sample_uniform(arr, "name", rng))
+                            .unwrap_or_else(|| "Asset Receivable".into()),
+                    )
                 } else {
                     Value::String(pick(embedded::ERP_ACCOUNT_TYPES, rng).to_string())
                 }
@@ -1392,697 +1331,273 @@ impl CorpusProvider for CorpusRegistry {
             "ecommerce.fulfillment_status" => {
                 Value::String(pick(embedded::FULFILLMENT_STATUSES, rng).to_string())
             }
-            "ecommerce.department" => {
-                if let Some(arr) = self.raw_cache.get("shared/instacart_departments.json") {
-                    if let Some(name) = sample_uniform(&arr, "name", rng) {
-                        Value::String(name)
-                    } else {
-                        Value::String(pick(embedded::ECOMMERCE_DEPARTMENTS, rng).to_string())
-                    }
-                } else {
-                    Value::String(pick(embedded::ECOMMERCE_DEPARTMENTS, rng).to_string())
-                }
-            }
-            "ecommerce.aisle" => {
-                if let Some(arr) = self.raw_cache.get("shared/instacart_aisles.json") {
-                    if let Some(name) = sample_uniform(&arr, "name", rng) {
-                        Value::String(name)
-                    } else {
-                        Value::String(pick(embedded::ECOMMERCE_AISLES, rng).to_string())
-                    }
-                } else {
-                    Value::String(pick(embedded::ECOMMERCE_AISLES, rng).to_string())
-                }
-            }
+            "ecommerce.department" => Value::String(
+                self.raw_cache
+                    .get("shared/instacart_departments.json")
+                    .and_then(|raw| sample_uniform(raw.as_array()?, "name", rng))
+                    .unwrap_or_else(|| pick(embedded::ECOMMERCE_DEPARTMENTS, rng).to_string()),
+            ),
+            "ecommerce.aisle" => Value::String(
+                self.raw_cache
+                    .get("shared/instacart_aisles.json")
+                    .and_then(|raw| sample_uniform(raw.as_array()?, "name", rng))
+                    .unwrap_or_else(|| pick(embedded::ECOMMERCE_AISLES, rng).to_string()),
+            ),
             "ecommerce.product_category" => {
-                if let Some(arr) = self.raw_cache.get("shared/instacart_products.json") {
-                    if let Some(dept) = sample_uniform(&arr, "department", rng) {
-                        Value::String(dept)
-                    } else {
-                        Value::String("General Merchandise".into())
-                    }
+                if let Some(raw) = self.raw_cache.get("shared/instacart_products.json") {
+                    Value::String(
+                        raw.as_array()
+                            .and_then(|arr| sample_uniform(arr, "department", rng))
+                            .unwrap_or_else(|| "General Merchandise".into()),
+                    )
                 } else {
                     Value::String(pick(embedded::ECOMMERCE_DEPARTMENTS, rng).to_string())
                 }
             }
 
             // ── Taxonomy ─────────────────────────────────────────────
-            "taxonomy.naics_code" => {
-                if let Some(arr) = self.raw_cache.get("shared/naics_codes.json") {
-                    if let Some(val) = sample_uniform(&arr, "code", rng) {
-                        Value::String(val)
-                    } else {
-                        Value::String(
-                            embedded::NAICS_CODES[rng.gen_range(0..embedded::NAICS_CODES.len())]
-                                .0
-                                .into(),
-                        )
-                    }
-                } else {
-                    Value::String(
-                        embedded::NAICS_CODES[rng.gen_range(0..embedded::NAICS_CODES.len())]
-                            .0
-                            .into(),
-                    )
-                }
-            }
-            "taxonomy.naics_description" => {
-                if let Some(arr) = self.raw_cache.get("shared/naics_codes.json") {
-                    if let Some(val) = sample_uniform(&arr, "description", rng) {
-                        Value::String(val)
-                    } else {
-                        Value::String(
-                            embedded::NAICS_CODES[rng.gen_range(0..embedded::NAICS_CODES.len())]
-                                .1
-                                .into(),
-                        )
-                    }
-                } else {
-                    Value::String(
-                        embedded::NAICS_CODES[rng.gen_range(0..embedded::NAICS_CODES.len())]
-                            .1
-                            .into(),
-                    )
-                }
-            }
-            "taxonomy.isic_code" => {
-                if let Some(arr) = self.raw_cache.get("shared/isic_codes.json") {
-                    if let Some(val) = sample_uniform(&arr, "code", rng) {
-                        Value::String(val)
-                    } else {
-                        Value::String(
-                            embedded::ISIC_CODES[rng.gen_range(0..embedded::ISIC_CODES.len())]
-                                .0
-                                .into(),
-                        )
-                    }
-                } else {
-                    Value::String(
-                        embedded::ISIC_CODES[rng.gen_range(0..embedded::ISIC_CODES.len())]
-                            .0
-                            .into(),
-                    )
-                }
-            }
-            "taxonomy.isic_description" => {
-                if let Some(arr) = self.raw_cache.get("shared/isic_codes.json") {
-                    if let Some(val) = sample_uniform(&arr, "description", rng) {
-                        Value::String(val)
-                    } else {
-                        Value::String(
-                            embedded::ISIC_CODES[rng.gen_range(0..embedded::ISIC_CODES.len())]
-                                .1
-                                .into(),
-                        )
-                    }
-                } else {
-                    Value::String(
-                        embedded::ISIC_CODES[rng.gen_range(0..embedded::ISIC_CODES.len())]
-                            .1
-                            .into(),
-                    )
-                }
-            }
-            "taxonomy.sic_code" => {
-                if let Some(arr) = self.raw_cache.get("shared/sic_codes.json") {
-                    if let Some(val) = sample_uniform(&arr, "code", rng) {
-                        Value::String(val)
-                    } else {
-                        Value::String(
-                            embedded::SIC_CODES[rng.gen_range(0..embedded::SIC_CODES.len())]
-                                .0
-                                .into(),
-                        )
-                    }
-                } else {
-                    Value::String(
-                        embedded::SIC_CODES[rng.gen_range(0..embedded::SIC_CODES.len())]
-                            .0
-                            .into(),
-                    )
-                }
-            }
-            "taxonomy.sic_description" => {
-                if let Some(arr) = self.raw_cache.get("shared/sic_codes.json") {
-                    if let Some(val) = sample_uniform(&arr, "description", rng) {
-                        Value::String(val)
-                    } else {
-                        Value::String(
-                            embedded::SIC_CODES[rng.gen_range(0..embedded::SIC_CODES.len())]
-                                .1
-                                .into(),
-                        )
-                    }
-                } else {
-                    Value::String(
-                        embedded::SIC_CODES[rng.gen_range(0..embedded::SIC_CODES.len())]
-                            .1
-                            .into(),
-                    )
-                }
-            }
+            "taxonomy.naics_code" => self.sample_shared_or_pair(
+                "shared/naics_codes.json",
+                "code",
+                embedded::NAICS_CODES,
+                false,
+                rng,
+            ),
+            "taxonomy.naics_description" => self.sample_shared_or_pair(
+                "shared/naics_codes.json",
+                "description",
+                embedded::NAICS_CODES,
+                true,
+                rng,
+            ),
+            "taxonomy.isic_code" => self.sample_shared_or_pair(
+                "shared/isic_codes.json",
+                "code",
+                embedded::ISIC_CODES,
+                false,
+                rng,
+            ),
+            "taxonomy.isic_description" => self.sample_shared_or_pair(
+                "shared/isic_codes.json",
+                "description",
+                embedded::ISIC_CODES,
+                true,
+                rng,
+            ),
+            "taxonomy.sic_code" => self.sample_shared_or_pair(
+                "shared/sic_codes.json",
+                "code",
+                embedded::SIC_CODES,
+                false,
+                rng,
+            ),
+            "taxonomy.sic_description" => self.sample_shared_or_pair(
+                "shared/sic_codes.json",
+                "description",
+                embedded::SIC_CODES,
+                true,
+                rng,
+            ),
             "taxonomy.unspsc_code" => {
-                if let Some(arr) = self.raw_cache.get("shared/unspsc_codes.json") {
-                    if let Some(val) = sample_uniform(&arr, "code", rng) {
-                        Value::String(val)
-                    } else {
-                        Value::String("54000000".into())
-                    }
-                } else {
-                    Value::String("54000000".into())
-                }
+                self.sample_shared_or_const("shared/unspsc_codes.json", "code", "54000000", rng)
             }
-            "taxonomy.unspsc_description" => {
-                if let Some(arr) = self.raw_cache.get("shared/unspsc_codes.json") {
-                    if let Some(val) = sample_uniform(&arr, "description", rng) {
-                        Value::String(val)
-                    } else {
-                        Value::String("Timepieces and Jewelry and Gemstone Products".into())
-                    }
-                } else {
-                    Value::String("Timepieces and Jewelry and Gemstone Products".into())
-                }
-            }
-            "taxonomy.hs_code" => {
-                if let Some(arr) = self.raw_cache.get("shared/hs_codes.json") {
-                    if let Some(val) = sample_uniform(&arr, "code", rng) {
-                        Value::String(val)
-                    } else {
-                        Value::String(
-                            embedded::HS_CODES[rng.gen_range(0..embedded::HS_CODES.len())]
-                                .0
-                                .into(),
-                        )
-                    }
-                } else {
-                    Value::String(
-                        embedded::HS_CODES[rng.gen_range(0..embedded::HS_CODES.len())]
-                            .0
-                            .into(),
-                    )
-                }
-            }
-            "taxonomy.hs_description" => {
-                if let Some(arr) = self.raw_cache.get("shared/hs_codes.json") {
-                    if let Some(val) = sample_uniform(&arr, "description", rng) {
-                        Value::String(val)
-                    } else {
-                        Value::String(
-                            embedded::HS_CODES[rng.gen_range(0..embedded::HS_CODES.len())]
-                                .1
-                                .into(),
-                        )
-                    }
-                } else {
-                    Value::String(
-                        embedded::HS_CODES[rng.gen_range(0..embedded::HS_CODES.len())]
-                            .1
-                            .into(),
-                    )
-                }
-            }
-            "taxonomy.mcc_code" => {
-                if let Some(arr) = self.raw_cache.get("shared/mcc_codes.json") {
-                    if let Some(val) = sample_uniform(&arr, "code", rng) {
-                        Value::String(val)
-                    } else {
-                        Value::String(
-                            embedded::MCC_CODES[rng.gen_range(0..embedded::MCC_CODES.len())]
-                                .0
-                                .into(),
-                        )
-                    }
-                } else {
-                    Value::String(
-                        embedded::MCC_CODES[rng.gen_range(0..embedded::MCC_CODES.len())]
-                            .0
-                            .into(),
-                    )
-                }
-            }
-            "taxonomy.mcc_description" => {
-                if let Some(arr) = self.raw_cache.get("shared/mcc_codes.json") {
-                    if let Some(val) = sample_uniform(&arr, "description", rng) {
-                        Value::String(val)
-                    } else {
-                        Value::String(
-                            embedded::MCC_CODES[rng.gen_range(0..embedded::MCC_CODES.len())]
-                                .1
-                                .into(),
-                        )
-                    }
-                } else {
-                    Value::String(
-                        embedded::MCC_CODES[rng.gen_range(0..embedded::MCC_CODES.len())]
-                            .1
-                            .into(),
-                    )
-                }
-            }
-            "taxonomy.cip_code" => {
-                if let Some(arr) = self.raw_cache.get("shared/cip_codes.json") {
-                    if let Some(val) = sample_uniform(&arr, "code", rng) {
-                        Value::String(val)
-                    } else {
-                        Value::String(
-                            embedded::CIP_CODES[rng.gen_range(0..embedded::CIP_CODES.len())]
-                                .0
-                                .into(),
-                        )
-                    }
-                } else {
-                    Value::String(
-                        embedded::CIP_CODES[rng.gen_range(0..embedded::CIP_CODES.len())]
-                            .0
-                            .into(),
-                    )
-                }
-            }
-            "taxonomy.cip_description" => {
-                if let Some(arr) = self.raw_cache.get("shared/cip_codes.json") {
-                    if let Some(val) = sample_uniform(&arr, "title", rng) {
-                        Value::String(val)
-                    } else {
-                        Value::String(
-                            embedded::CIP_CODES[rng.gen_range(0..embedded::CIP_CODES.len())]
-                                .1
-                                .into(),
-                        )
-                    }
-                } else {
-                    Value::String(
-                        embedded::CIP_CODES[rng.gen_range(0..embedded::CIP_CODES.len())]
-                            .1
-                            .into(),
-                    )
-                }
-            }
+            "taxonomy.unspsc_description" => self.sample_shared_or_const(
+                "shared/unspsc_codes.json",
+                "description",
+                "Timepieces and Jewelry and Gemstone Products",
+                rng,
+            ),
+            "taxonomy.hs_code" => self.sample_shared_or_pair(
+                "shared/hs_codes.json",
+                "code",
+                embedded::HS_CODES,
+                false,
+                rng,
+            ),
+            "taxonomy.hs_description" => self.sample_shared_or_pair(
+                "shared/hs_codes.json",
+                "description",
+                embedded::HS_CODES,
+                true,
+                rng,
+            ),
+            "taxonomy.mcc_code" => self.sample_shared_or_pair(
+                "shared/mcc_codes.json",
+                "code",
+                embedded::MCC_CODES,
+                false,
+                rng,
+            ),
+            "taxonomy.mcc_description" => self.sample_shared_or_pair(
+                "shared/mcc_codes.json",
+                "description",
+                embedded::MCC_CODES,
+                true,
+                rng,
+            ),
+            "taxonomy.cip_code" => self.sample_shared_or_pair(
+                "shared/cip_codes.json",
+                "code",
+                embedded::CIP_CODES,
+                false,
+                rng,
+            ),
+            "taxonomy.cip_description" => self.sample_shared_or_pair(
+                "shared/cip_codes.json",
+                "title",
+                embedded::CIP_CODES,
+                true,
+                rng,
+            ),
             "taxonomy.isced_code" => {
-                if let Some(arr) = self.raw_cache.get("shared/isced_codes.json") {
-                    if let Some(val) = sample_uniform(&arr, "code", rng) {
-                        Value::String(val)
-                    } else {
-                        Value::String("6".into())
-                    }
-                } else {
-                    Value::String("6".into())
-                }
+                self.sample_shared_or_const("shared/isced_codes.json", "code", "6", rng)
             }
-            "taxonomy.isced_description" => {
-                if let Some(arr) = self.raw_cache.get("shared/isced_codes.json") {
-                    if let Some(val) = sample_uniform(&arr, "description", rng) {
-                        Value::String(val)
-                    } else {
-                        Value::String("Bachelor's or equivalent level".into())
-                    }
-                } else {
-                    Value::String("Bachelor's or equivalent level".into())
-                }
-            }
-            "taxonomy.elf_code" => {
-                if let Some(arr) = self.raw_cache.get("shared/elf_codes.json") {
-                    if let Some(val) = sample_uniform(&arr, "code", rng) {
-                        Value::String(val)
-                    } else {
-                        Value::String(
-                            embedded::ELF_CODES[rng.gen_range(0..embedded::ELF_CODES.len())]
-                                .0
-                                .into(),
-                        )
-                    }
-                } else {
-                    Value::String(
-                        embedded::ELF_CODES[rng.gen_range(0..embedded::ELF_CODES.len())]
-                            .0
-                            .into(),
-                    )
-                }
-            }
-            "taxonomy.elf_description" => {
-                if let Some(arr) = self.raw_cache.get("shared/elf_codes.json") {
-                    if let Some(val) = sample_uniform(&arr, "name", rng) {
-                        Value::String(val)
-                    } else {
-                        Value::String(
-                            embedded::ELF_CODES[rng.gen_range(0..embedded::ELF_CODES.len())]
-                                .1
-                                .into(),
-                        )
-                    }
-                } else {
-                    Value::String(
-                        embedded::ELF_CODES[rng.gen_range(0..embedded::ELF_CODES.len())]
-                            .1
-                            .into(),
-                    )
-                }
-            }
-            "taxonomy.lei_code" => {
-                if let Some(arr) = self.raw_cache.get("shared/lei_registry.json") {
-                    if let Some(val) = sample_uniform(&arr, "lei", rng) {
-                        Value::String(val)
-                    } else {
-                        Value::String(
-                            embedded::LEI_ENTRIES[rng.gen_range(0..embedded::LEI_ENTRIES.len())]
-                                .0
-                                .into(),
-                        )
-                    }
-                } else {
-                    Value::String(
-                        embedded::LEI_ENTRIES[rng.gen_range(0..embedded::LEI_ENTRIES.len())]
-                            .0
-                            .into(),
-                    )
-                }
-            }
-            "taxonomy.lei_name" => {
-                if let Some(arr) = self.raw_cache.get("shared/lei_registry.json") {
-                    if let Some(val) = sample_uniform(&arr, "name", rng) {
-                        Value::String(val)
-                    } else {
-                        Value::String(
-                            embedded::LEI_ENTRIES[rng.gen_range(0..embedded::LEI_ENTRIES.len())]
-                                .1
-                                .into(),
-                        )
-                    }
-                } else {
-                    Value::String(
-                        embedded::LEI_ENTRIES[rng.gen_range(0..embedded::LEI_ENTRIES.len())]
-                            .1
-                            .into(),
-                    )
-                }
-            }
-            "taxonomy.cofog_code" => {
-                if let Some(arr) = self.raw_cache.get("shared/cofog_codes.json") {
-                    if let Some(val) = sample_uniform(&arr, "code", rng) {
-                        Value::String(val)
-                    } else {
-                        Value::String(
-                            embedded::COFOG_CODES[rng.gen_range(0..embedded::COFOG_CODES.len())]
-                                .0
-                                .into(),
-                        )
-                    }
-                } else {
-                    Value::String(
-                        embedded::COFOG_CODES[rng.gen_range(0..embedded::COFOG_CODES.len())]
-                            .0
-                            .into(),
-                    )
-                }
-            }
-            "taxonomy.cofog_description" => {
-                if let Some(arr) = self.raw_cache.get("shared/cofog_codes.json") {
-                    if let Some(val) = sample_uniform(&arr, "description", rng) {
-                        Value::String(val)
-                    } else {
-                        Value::String(
-                            embedded::COFOG_CODES[rng.gen_range(0..embedded::COFOG_CODES.len())]
-                                .1
-                                .into(),
-                        )
-                    }
-                } else {
-                    Value::String(
-                        embedded::COFOG_CODES[rng.gen_range(0..embedded::COFOG_CODES.len())]
-                            .1
-                            .into(),
-                    )
-                }
-            }
+            "taxonomy.isced_description" => self.sample_shared_or_const(
+                "shared/isced_codes.json",
+                "description",
+                "Bachelor's or equivalent level",
+                rng,
+            ),
+            "taxonomy.elf_code" => self.sample_shared_or_pair(
+                "shared/elf_codes.json",
+                "code",
+                embedded::ELF_CODES,
+                false,
+                rng,
+            ),
+            "taxonomy.elf_description" => self.sample_shared_or_pair(
+                "shared/elf_codes.json",
+                "name",
+                embedded::ELF_CODES,
+                true,
+                rng,
+            ),
+            "taxonomy.lei_code" => self.sample_shared_or_pair(
+                "shared/lei_registry.json",
+                "lei",
+                embedded::LEI_ENTRIES,
+                false,
+                rng,
+            ),
+            "taxonomy.lei_name" => self.sample_shared_or_pair(
+                "shared/lei_registry.json",
+                "name",
+                embedded::LEI_ENTRIES,
+                true,
+                rng,
+            ),
+            "taxonomy.cofog_code" => self.sample_shared_or_pair(
+                "shared/cofog_codes.json",
+                "code",
+                embedded::COFOG_CODES,
+                false,
+                rng,
+            ),
+            "taxonomy.cofog_description" => self.sample_shared_or_pair(
+                "shared/cofog_codes.json",
+                "description",
+                embedded::COFOG_CODES,
+                true,
+                rng,
+            ),
             "taxonomy.cpv_code" => {
-                if let Some(arr) = self.raw_cache.get("shared/cpv_codes.json") {
-                    if let Some(val) = sample_uniform(&arr, "code", rng) {
-                        Value::String(val)
-                    } else {
-                        Value::String("72000000".into())
-                    }
-                } else {
-                    Value::String("72000000".into())
-                }
+                self.sample_shared_or_const("shared/cpv_codes.json", "code", "72000000", rng)
             }
-            "taxonomy.cpv_description" => {
-                if let Some(arr) = self.raw_cache.get("shared/cpv_codes.json") {
-                    if let Some(val) = sample_uniform(&arr, "description", rng) {
-                        Value::String(val)
-                    } else {
-                        Value::String(
-                            "IT services: consulting, software development, Internet and support"
-                                .into(),
-                        )
-                    }
-                } else {
-                    Value::String(
-                        "IT services: consulting, software development, Internet and support"
-                            .into(),
-                    )
-                }
-            }
+            "taxonomy.cpv_description" => self.sample_shared_or_const(
+                "shared/cpv_codes.json",
+                "description",
+                "IT services: consulting, software development, Internet and support",
+                rng,
+            ),
             "taxonomy.dewey_code" => {
-                if let Some(arr) = self.raw_cache.get("shared/dewey_codes.json") {
-                    if let Some(val) = sample_uniform(&arr, "code", rng) {
-                        Value::String(val)
-                    } else {
-                        Value::String("500".into())
-                    }
-                } else {
-                    Value::String("500".into())
-                }
+                self.sample_shared_or_const("shared/dewey_codes.json", "code", "500", rng)
             }
-            "taxonomy.dewey_description" => {
-                if let Some(arr) = self.raw_cache.get("shared/dewey_codes.json") {
-                    if let Some(val) = sample_uniform(&arr, "description", rng) {
-                        Value::String(val)
-                    } else {
-                        Value::String("Science".into())
-                    }
-                } else {
-                    Value::String("Science".into())
-                }
-            }
-            "taxonomy.atc_code" => {
-                if let Some(arr) = self.raw_cache.get("shared/atc_codes.json") {
-                    if let Some(val) = sample_uniform(&arr, "code", rng) {
-                        Value::String(val)
-                    } else {
-                        Value::String(
-                            embedded::ATC_CODES[rng.gen_range(0..embedded::ATC_CODES.len())]
-                                .0
-                                .into(),
-                        )
-                    }
-                } else {
-                    Value::String(
-                        embedded::ATC_CODES[rng.gen_range(0..embedded::ATC_CODES.len())]
-                            .0
-                            .into(),
-                    )
-                }
-            }
-            "taxonomy.atc_description" => {
-                if let Some(arr) = self.raw_cache.get("shared/atc_codes.json") {
-                    if let Some(val) = sample_uniform(&arr, "name", rng) {
-                        Value::String(val)
-                    } else {
-                        Value::String(
-                            embedded::ATC_CODES[rng.gen_range(0..embedded::ATC_CODES.len())]
-                                .1
-                                .into(),
-                        )
-                    }
-                } else {
-                    Value::String(
-                        embedded::ATC_CODES[rng.gen_range(0..embedded::ATC_CODES.len())]
-                            .1
-                            .into(),
-                    )
-                }
-            }
-            "taxonomy.mesh_code" => {
-                if let Some(arr) = self.raw_cache.get("shared/mesh_terms.json") {
-                    if let Some(val) = sample_uniform(&arr, "ui", rng) {
-                        Value::String(val)
-                    } else {
-                        Value::String(
-                            embedded::MESH_TERMS[rng.gen_range(0..embedded::MESH_TERMS.len())]
-                                .0
-                                .into(),
-                        )
-                    }
-                } else {
-                    Value::String(
-                        embedded::MESH_TERMS[rng.gen_range(0..embedded::MESH_TERMS.len())]
-                            .0
-                            .into(),
-                    )
-                }
-            }
-            "taxonomy.mesh_description" => {
-                if let Some(arr) = self.raw_cache.get("shared/mesh_terms.json") {
-                    if let Some(val) = sample_uniform(&arr, "name", rng) {
-                        Value::String(val)
-                    } else {
-                        Value::String(
-                            embedded::MESH_TERMS[rng.gen_range(0..embedded::MESH_TERMS.len())]
-                                .1
-                                .into(),
-                        )
-                    }
-                } else {
-                    Value::String(
-                        embedded::MESH_TERMS[rng.gen_range(0..embedded::MESH_TERMS.len())]
-                            .1
-                            .into(),
-                    )
-                }
-            }
-            "taxonomy.unm49_code" => {
-                if let Some(arr) = self.raw_cache.get("shared/un_m49.json") {
-                    if let Some(val) = sample_uniform(&arr, "code", rng) {
-                        Value::String(val)
-                    } else {
-                        Value::String(
-                            embedded::UN_M49[rng.gen_range(0..embedded::UN_M49.len())]
-                                .0
-                                .into(),
-                        )
-                    }
-                } else {
-                    Value::String(
-                        embedded::UN_M49[rng.gen_range(0..embedded::UN_M49.len())]
-                            .0
-                            .into(),
-                    )
-                }
-            }
-            "taxonomy.unm49_name" => {
-                if let Some(arr) = self.raw_cache.get("shared/un_m49.json") {
-                    if let Some(val) = sample_uniform(&arr, "name", rng) {
-                        Value::String(val)
-                    } else {
-                        Value::String(
-                            embedded::UN_M49[rng.gen_range(0..embedded::UN_M49.len())]
-                                .1
-                                .into(),
-                        )
-                    }
-                } else {
-                    Value::String(
-                        embedded::UN_M49[rng.gen_range(0..embedded::UN_M49.len())]
-                            .1
-                            .into(),
-                    )
-                }
-            }
+            "taxonomy.dewey_description" => self.sample_shared_or_const(
+                "shared/dewey_codes.json",
+                "description",
+                "Science",
+                rng,
+            ),
+            "taxonomy.atc_code" => self.sample_shared_or_pair(
+                "shared/atc_codes.json",
+                "code",
+                embedded::ATC_CODES,
+                false,
+                rng,
+            ),
+            "taxonomy.atc_description" => self.sample_shared_or_pair(
+                "shared/atc_codes.json",
+                "name",
+                embedded::ATC_CODES,
+                true,
+                rng,
+            ),
+            "taxonomy.mesh_code" => self.sample_shared_or_pair(
+                "shared/mesh_terms.json",
+                "ui",
+                embedded::MESH_TERMS,
+                false,
+                rng,
+            ),
+            "taxonomy.mesh_description" => self.sample_shared_or_pair(
+                "shared/mesh_terms.json",
+                "name",
+                embedded::MESH_TERMS,
+                true,
+                rng,
+            ),
+            "taxonomy.unm49_code" => self.sample_shared_or_pair(
+                "shared/un_m49.json",
+                "code",
+                embedded::UN_M49,
+                false,
+                rng,
+            ),
+            "taxonomy.unm49_name" => self.sample_shared_or_pair(
+                "shared/un_m49.json",
+                "name",
+                embedded::UN_M49,
+                true,
+                rng,
+            ),
             "taxonomy.iso3166_2_code" => {
-                if let Some(arr) = self.raw_cache.get("shared/iso_3166_2.json") {
-                    if let Some(val) = sample_uniform(&arr, "code", rng) {
-                        Value::String(val)
-                    } else {
-                        Value::String("US-CA".into())
-                    }
-                } else {
-                    Value::String("US-CA".into())
-                }
+                self.sample_shared_or_const("shared/iso_3166_2.json", "code", "US-CA", rng)
             }
             "taxonomy.iso3166_2_name" => {
-                if let Some(arr) = self.raw_cache.get("shared/iso_3166_2.json") {
-                    if let Some(val) = sample_uniform(&arr, "name", rng) {
-                        Value::String(val)
-                    } else {
-                        Value::String("California".into())
-                    }
-                } else {
-                    Value::String("California".into())
-                }
+                self.sample_shared_or_const("shared/iso_3166_2.json", "name", "California", rng)
             }
             "taxonomy.swift_code" => {
-                if let Some(arr) = self.raw_cache.get("shared/swift_bic.json") {
-                    if let Some(val) = sample_uniform(&arr, "bic", rng) {
-                        Value::String(val)
-                    } else {
-                        Value::String("CHASUS33".into())
-                    }
-                } else {
-                    Value::String("CHASUS33".into())
-                }
+                self.sample_shared_or_const("shared/swift_bic.json", "bic", "CHASUS33", rng)
             }
-            "taxonomy.swift_bank" => {
-                if let Some(arr) = self.raw_cache.get("shared/swift_bic.json") {
-                    if let Some(val) = sample_uniform(&arr, "bank_name", rng) {
-                        Value::String(val)
-                    } else {
-                        Value::String("JPMorgan Chase".into())
-                    }
-                } else {
-                    Value::String("JPMorgan Chase".into())
-                }
-            }
-            "taxonomy.ncbi_code" => {
-                if let Some(arr) = self.raw_cache.get("shared/ncbi_taxonomy.json") {
-                    if let Some(val) = sample_uniform(&arr, "taxon_id", rng) {
-                        Value::String(val)
-                    } else {
-                        Value::String(
-                            embedded::NCBI_TAXONOMY
-                                [rng.gen_range(0..embedded::NCBI_TAXONOMY.len())]
-                            .0
-                            .into(),
-                        )
-                    }
-                } else {
-                    Value::String(
-                        embedded::NCBI_TAXONOMY[rng.gen_range(0..embedded::NCBI_TAXONOMY.len())]
-                            .0
-                            .into(),
-                    )
-                }
-            }
-            "taxonomy.ncbi_name" => {
-                if let Some(arr) = self.raw_cache.get("shared/ncbi_taxonomy.json") {
-                    if let Some(val) = sample_uniform(&arr, "scientific_name", rng) {
-                        Value::String(val)
-                    } else {
-                        Value::String(
-                            embedded::NCBI_TAXONOMY
-                                [rng.gen_range(0..embedded::NCBI_TAXONOMY.len())]
-                            .1
-                            .into(),
-                        )
-                    }
-                } else {
-                    Value::String(
-                        embedded::NCBI_TAXONOMY[rng.gen_range(0..embedded::NCBI_TAXONOMY.len())]
-                            .1
-                            .into(),
-                    )
-                }
-            }
+            "taxonomy.swift_bank" => self.sample_shared_or_const(
+                "shared/swift_bic.json",
+                "bank_name",
+                "JPMorgan Chase",
+                rng,
+            ),
+            "taxonomy.ncbi_code" => self.sample_shared_or_pair(
+                "shared/ncbi_taxonomy.json",
+                "taxon_id",
+                embedded::NCBI_TAXONOMY,
+                false,
+                rng,
+            ),
+            "taxonomy.ncbi_name" => self.sample_shared_or_pair(
+                "shared/ncbi_taxonomy.json",
+                "scientific_name",
+                embedded::NCBI_TAXONOMY,
+                true,
+                rng,
+            ),
             "taxonomy.ipcc_code" => {
-                if let Some(arr) = self.raw_cache.get("shared/ipcc_categories.json") {
-                    if let Some(val) = sample_uniform(&arr, "code", rng) {
-                        Value::String(val)
-                    } else {
-                        Value::String("1.A.3".into())
-                    }
-                } else {
-                    Value::String("1.A.3".into())
-                }
+                self.sample_shared_or_const("shared/ipcc_categories.json", "code", "1.A.3", rng)
             }
-            "taxonomy.ipcc_description" => {
-                if let Some(arr) = self.raw_cache.get("shared/ipcc_categories.json") {
-                    if let Some(val) = sample_uniform(&arr, "description", rng) {
-                        Value::String(val)
-                    } else {
-                        Value::String("Transport".into())
-                    }
-                } else {
-                    Value::String("Transport".into())
-                }
-            }
+            "taxonomy.ipcc_description" => self.sample_shared_or_const(
+                "shared/ipcc_categories.json",
+                "description",
+                "Transport",
+                rng,
+            ),
 
             _ => {
                 if let Some(val) = self.sample_overlay_any(locale, &[full.as_str()], rng) {
@@ -2115,7 +1630,12 @@ impl CorpusProvider for CorpusRegistry {
     }
 
     fn has(&self, key: &str) -> bool {
-        if EMBEDDED_KEYS.contains(&key) || embedded_entries_for_key(key).is_some() {
+        if EMBEDDED_KEYS.contains(&key)
+            || embedded_entries_for_key(key).is_some()
+            || alias_for_key(key)
+                .and_then(embedded_entries_for_key)
+                .is_some()
+        {
             return true;
         }
         if self.load_overlay_entries(&self.locale, key).is_some() {
@@ -2154,7 +1674,9 @@ impl CorpusProvider for CorpusRegistry {
                 return Ok((*entries).clone());
             }
         }
-        if let Some(entries) = embedded_entries_for_key(key) {
+        if let Some(entries) = embedded_entries_for_key(key)
+            .or_else(|| alias_for_key(key).and_then(embedded_entries_for_key))
+        {
             return Ok(entries);
         }
         Err(DatjitError::Corpus(format!("unknown corpus key: {key}")))
@@ -2199,34 +1721,7 @@ impl CorpusProvider for CorpusRegistry {
         }
 
         // 3. Map plural/dataset key aliases onto canonical semantic types.
-        let normalized = match key {
-            "text.sentences" => "text.sentence",
-            "text.paragraphs" => "text.paragraph",
-            "text.words" => "text.word",
-            "address.countries" => "address.country",
-            "address.cities" => "address.city",
-            "address.states" => "address.state",
-            "address.streets" => "address.street",
-            "address.zip_prefixes" => "address.zip",
-            "person.first_names" => "person.first",
-            "person.last_names" => "person.last",
-            "person.bios" => "person.bio",
-            "person.usernames" => "person.username",
-            "person.prefixes" => "person.prefix",
-            "person.suffixes" => "person.suffix",
-            "product.descriptions" => "product.description",
-            "product.titles" => "product.title",
-            "company.names" => "company.name",
-            "company.industries" => "company.industry",
-            "company.catch_phrases" => "company.catch_phrase",
-            "job.titles" => "job.title",
-            "job.departments" => "job.department",
-            "color.names" => "color.name",
-            "file.extensions" => "file.extension",
-            "mime.types" => "file.mime",
-            "timezones" => "timezone",
-            other => other,
-        };
+        let normalized = canonical_semantic_key(key);
 
         let semantic = if let Some((cat, sub)) = normalized.split_once('.') {
             SemanticType::new(cat, sub)
@@ -2240,64 +1735,56 @@ impl CorpusProvider for CorpusRegistry {
     }
 }
 
+/// Unified bidirectional alias table mapping `(canonical_semantic_key, dataset_key)`.
+const KEY_ALIASES: &[(&str, &str)] = &[
+    ("person.first", "person.first_names"),
+    ("person.last", "person.last_names"),
+    ("person.bio", "person.bios"),
+    ("person.username", "person.usernames"),
+    ("person.prefix", "person.prefixes"),
+    ("person.suffix", "person.suffixes"),
+    ("address.country", "address.countries"),
+    ("address.city", "address.cities"),
+    ("address.state", "address.states"),
+    ("address.street", "address.streets"),
+    ("address.zip", "address.zip_prefixes"),
+    ("company.name", "company.names"),
+    ("company.industry", "company.industries"),
+    ("company.catch_phrase", "company.catch_phrases"),
+    ("job.title", "job.titles"),
+    ("job.department", "job.departments"),
+    ("color.name", "color.names"),
+    ("file.extension", "file.extensions"),
+    ("file.mime", "mime.types"),
+    ("email.domains", "email_domains"),
+    ("phone.area_codes", "phone_area_codes"),
+    ("text.sentence", "text.sentences"),
+    ("text.paragraph", "text.paragraphs"),
+    ("text.word", "text.words"),
+    ("product.description", "product.descriptions"),
+    ("product.title", "product.titles"),
+    ("timezone", "timezones"),
+];
+
 fn alias_for_key(key: &str) -> Option<&'static str> {
-    match key {
-        "person.first" => Some("person.first_names"),
-        "person.first_names" => Some("person.first"),
-        "person.last" => Some("person.last_names"),
-        "person.last_names" => Some("person.last"),
-        "person.bio" => Some("person.bios"),
-        "person.bios" => Some("person.bio"),
-        "person.username" => Some("person.usernames"),
-        "person.usernames" => Some("person.username"),
-        "person.prefix" => Some("person.prefixes"),
-        "person.prefixes" => Some("person.prefix"),
-        "person.suffix" => Some("person.suffixes"),
-        "person.suffixes" => Some("person.suffix"),
-        "address.country" => Some("address.countries"),
-        "address.countries" => Some("address.country"),
-        "address.city" => Some("address.cities"),
-        "address.cities" => Some("address.city"),
-        "address.state" => Some("address.states"),
-        "address.states" => Some("address.state"),
-        "address.street" => Some("address.streets"),
-        "address.streets" => Some("address.street"),
-        "address.zip" => Some("address.zip_prefixes"),
-        "address.zip_prefixes" => Some("address.zip"),
-        "company.name" => Some("company.names"),
-        "company.names" => Some("company.name"),
-        "company.industry" => Some("company.industries"),
-        "company.industries" => Some("company.industry"),
-        "company.catch_phrase" => Some("company.catch_phrases"),
-        "company.catch_phrases" => Some("company.catch_phrase"),
-        "job.title" => Some("job.titles"),
-        "job.titles" => Some("job.title"),
-        "job.department" => Some("job.departments"),
-        "job.departments" => Some("job.department"),
-        "color.name" => Some("color.names"),
-        "color.names" => Some("color.name"),
-        "file.extension" => Some("file.extensions"),
-        "file.extensions" => Some("file.extension"),
-        "file.mime" => Some("mime.types"),
-        "mime.types" => Some("file.mime"),
-        "email_domains" => Some("email.domains"),
-        "email.domains" => Some("email_domains"),
-        "phone_area_codes" => Some("phone.area_codes"),
-        "phone.area_codes" => Some("phone_area_codes"),
-        "text.sentence" => Some("text.sentences"),
-        "text.sentences" => Some("text.sentence"),
-        "text.paragraph" => Some("text.paragraphs"),
-        "text.paragraphs" => Some("text.paragraph"),
-        "text.word" => Some("text.words"),
-        "text.words" => Some("text.word"),
-        "product.description" => Some("product.descriptions"),
-        "product.descriptions" => Some("product.description"),
-        "product.title" => Some("product.titles"),
-        "product.titles" => Some("product.title"),
-        "timezone" => Some("timezones"),
-        "timezones" => Some("timezone"),
-        _ => None,
+    for &(semantic, dataset) in KEY_ALIASES {
+        if key == semantic {
+            return Some(dataset);
+        }
+        if key == dataset {
+            return Some(semantic);
+        }
     }
+    None
+}
+
+fn canonical_semantic_key(key: &str) -> &str {
+    for &(semantic, dataset) in KEY_ALIASES {
+        if key == dataset {
+            return semantic;
+        }
+    }
+    key
 }
 
 fn sorted_string_entries(items: &[&str]) -> Vec<CorpusEntry> {
@@ -2445,18 +1932,6 @@ fn sample_first_name(rng: &mut dyn rand::RngCore) -> &'static str {
 
 fn pick<'a>(items: &'a [&str], rng: &mut dyn rand::RngCore) -> &'a str {
     items[rng.gen_range(0..items.len())]
-}
-
-/// Strip surrounding quotes from a string parameter (e.g. `"ES"` → `ES`).
-fn strip_quotes(s: &str) -> &str {
-    let s = s.trim();
-    if s.len() >= 2
-        && ((s.starts_with('"') && s.ends_with('"')) || (s.starts_with('\'') && s.ends_with('\'')))
-    {
-        &s[1..s.len() - 1]
-    } else {
-        s
-    }
 }
 
 fn pick_city(
@@ -3042,6 +2517,53 @@ mod tests {
         let listed = registry.list("en-US", "company.name").unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].value, "Acme Corp");
+    }
+
+    #[test]
+    fn test_job_corpus_object_and_ncbi_integer_taxon_id_and_address_zip_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = dir.path().join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+
+        // JobCorpus object format ({ occupations, alternate_titles })
+        std::fs::write(
+            shared.join("job_titles.json"),
+            r#"{
+                "occupations": [{"soc_code": "15-1252", "title": "Software Developer", "description": "Builds software"}],
+                "alternate_titles": [{"soc_code": "15-1252", "title": "Systems Architect"}]
+            }"#,
+        )
+        .unwrap();
+
+        // NCBI taxonomy with integer taxon_id
+        std::fs::write(
+            shared.join("ncbi_taxonomy.json"),
+            r#"[{"taxon_id": 9606, "scientific_name": "Homo sapiens"}]"#,
+        )
+        .unwrap();
+
+        let registry = CorpusRegistry::with_overlay_dir("en-US", dir.path());
+        let mut r = rng();
+
+        let job = registry
+            .sample(&SemanticType::new("job", "title"), &mut r)
+            .unwrap();
+        assert!(
+            job == Value::String("Software Developer".into())
+                || job == Value::String("Systems Architect".into()),
+            "unexpected job title: {job:?}"
+        );
+
+        let tax = registry
+            .sample(&SemanticType::new("taxonomy", "ncbi_code"), &mut r)
+            .unwrap();
+        assert_eq!(tax, Value::String("9606".into()));
+
+        // Embedded fallback checks alias_for_key for `address.zip` -> `address.zip_prefixes`
+        let embedded_only = CorpusRegistry::embedded_only("en-US");
+        assert!(embedded_only.has("address.zip"));
+        let zips = embedded_only.list("en-US", "address.zip").unwrap();
+        assert!(!zips.is_empty());
     }
 
     fn luhn_validate(digits: &[u8]) -> bool {

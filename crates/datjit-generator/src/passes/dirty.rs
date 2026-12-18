@@ -23,7 +23,7 @@ use datjit_core::types::{PrimitiveType, TypeExpr};
 use datjit_core::value::Value;
 
 use crate::context::GenerationContext;
-use crate::passes::{parse_temporal_utc, type_has_reference, unwrap_nullable};
+use crate::passes::{parse_temporal_utc, type_has_reference};
 use crate::rng::SeededRng;
 
 const DEFAULT_DIRTY_RATE: f64 = 0.05;
@@ -224,7 +224,7 @@ pub fn dirty_type_allows(ty: &TypeExpr, kind: DirtyKind) -> bool {
     if kind == DirtyKind::Duplicate {
         return false;
     }
-    let inner = unwrap_nullable(ty);
+    let inner = ty.unwrap_nullable();
     if kind == DirtyKind::Null {
         return true;
     }

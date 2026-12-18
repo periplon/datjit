@@ -12,7 +12,7 @@ use datjit_core::model::decorator::Decorator;
 use datjit_core::model::entity::Entity;
 use datjit_core::value::Value;
 
-use crate::passes::{unwrap_ref, value_display};
+use crate::passes::value_display;
 
 /// Apply all `@map(srcField, k1=v1, ..., default=dv)` decorators on `entity` to `row`.
 ///
@@ -43,7 +43,7 @@ pub fn apply_value_maps(
 
         let mapped = row
             .get(src_name)
-            .filter(|v| !unwrap_ref(v).is_null())
+            .filter(|v| !v.unwrap_ref().is_null())
             .and_then(|v| entries.get(&value_display(v)))
             .map(|s| Value::String(s.clone()))
             .or_else(|| default.map(|d| Value::String(d.to_string())))

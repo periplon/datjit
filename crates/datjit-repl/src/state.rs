@@ -3,8 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use datjit_core::model::DdlDocument;
-use datjit_core::ports::{GenerationProfile, SqlIndexMode};
+use datjit::{DdlDocument, GenerationProfile, SqlIndexMode};
 
 /// Active state of a REPL session.
 #[derive(Debug, Clone)]

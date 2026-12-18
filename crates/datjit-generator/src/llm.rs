@@ -93,19 +93,24 @@ pub fn build_llm_request(
     Ok(req)
 }
 
+/// Shared execution environment for `@llm` and `@llm_values` generation.
+pub struct LlmExecContext<'a> {
+    pub config: Option<&'a LlmConfig>,
+    pub provider: Option<&'a dyn LlmProvider>,
+    pub corpus: Option<&'a dyn CorpusProvider>,
+    pub locale: &'a str,
+    pub rng: &'a SeededRng,
+}
+
 /// Generate a single string for `@llm(prompt, ...)` using a live [`LlmProvider`] when
 /// configured, or the deterministic offline corpus/lorem stub otherwise.
 pub fn generate_llm_value(
     prompt: &str,
     overrides: &LlmOverrides,
-    config: Option<&LlmConfig>,
-    provider: Option<&dyn LlmProvider>,
-    corpus: Option<&dyn CorpusProvider>,
-    locale: &str,
-    rng: &SeededRng,
+    exec: &LlmExecContext<'_>,
 ) -> Result<String, DatjitError> {
-    if let Some(llm) = provider {
-        let req = build_llm_request(prompt, config, overrides)?;
+    if let Some(llm) = exec.provider {
+        let req = build_llm_request(prompt, exec.config, overrides)?;
         let text = llm.complete(&req)?;
         if text.trim().is_empty() {
             return Err(DatjitError::Generation(
@@ -115,30 +120,25 @@ pub fn generate_llm_value(
         return Ok(text);
     }
 
-    let mut sub = rng.substream(&format!("llm:{prompt}"));
-    Ok(sample_llm_sentence(corpus, locale, &mut sub))
+    let mut sub = exec.rng.substream(&format!("llm:{prompt}"));
+    Ok(sample_llm_sentence(exec.corpus, exec.locale, &mut sub))
 }
 
 /// Generate `count` candidate strings for `@llm_values(count, prompt, ...)` using a live
 /// [`LlmProvider`] when configured, or the deterministic offline stub otherwise.
-#[allow(clippy::too_many_arguments)]
 pub fn generate_llm_values(
     count: usize,
     prompt: &str,
     overrides: &LlmOverrides,
-    config: Option<&LlmConfig>,
-    provider: Option<&dyn LlmProvider>,
-    corpus: Option<&dyn CorpusProvider>,
-    locale: &str,
-    rng: &SeededRng,
+    exec: &LlmExecContext<'_>,
 ) -> Result<Vec<String>, DatjitError> {
     let n = count.max(1);
     let mut out = Vec::with_capacity(n);
 
-    if let Some(llm) = provider {
+    if let Some(llm) = exec.provider {
         for i in 0..n {
             let item_prompt = format!("{prompt}\nReturn option {} of {n}.", i + 1);
-            let req = build_llm_request(&item_prompt, config, overrides)?;
+            let req = build_llm_request(&item_prompt, exec.config, overrides)?;
             let text = llm.complete(&req)?;
             if text.trim().is_empty() {
                 return Err(DatjitError::Generation(
@@ -150,10 +150,10 @@ pub fn generate_llm_values(
         return Ok(out);
     }
 
-    let base = rng.substream(&format!("llm_values:{prompt}"));
+    let base = exec.rng.substream(&format!("llm_values:{prompt}"));
     for i in 0..n {
         let mut item_rng = base.substream(&format!("item:{i}"));
-        out.push(sample_llm_sentence(corpus, locale, &mut item_rng));
+        out.push(sample_llm_sentence(exec.corpus, exec.locale, &mut item_rng));
     }
     Ok(out)
 }
@@ -211,40 +211,20 @@ mod tests {
     #[test]
     fn test_offline_stub_deterministic_and_prompt_separated() {
         let rng = SeededRng::new(42);
-        let a1 = generate_llm_value(
-            "Write a bio",
-            &LlmOverrides::default(),
-            None,
-            None,
-            None,
-            "en-US",
-            &rng,
-        )
-        .unwrap();
-        let a2 = generate_llm_value(
-            "Write a bio",
-            &LlmOverrides::default(),
-            None,
-            None,
-            None,
-            "en-US",
-            &rng,
-        )
-        .unwrap();
+        let exec = LlmExecContext {
+            config: None,
+            provider: None,
+            corpus: None,
+            locale: "en-US",
+            rng: &rng,
+        };
+        let a1 = generate_llm_value("Write a bio", &LlmOverrides::default(), &exec).unwrap();
+        let a2 = generate_llm_value("Write a bio", &LlmOverrides::default(), &exec).unwrap();
         assert_eq!(a1, a2);
         assert!(FALLBACK_LOREM.contains(&a1.as_str()));
 
-        let vals = generate_llm_values(
-            4,
-            "Pick a tagline",
-            &LlmOverrides::default(),
-            None,
-            None,
-            None,
-            "en-US",
-            &rng,
-        )
-        .unwrap();
+        let vals =
+            generate_llm_values(4, "Pick a tagline", &LlmOverrides::default(), &exec).unwrap();
         assert_eq!(vals.len(), 4);
         assert!(vals.iter().all(|v| FALLBACK_LOREM.contains(&v.as_str())));
     }
@@ -264,16 +244,14 @@ mod tests {
             max_tokens: Some(64),
         };
         let rng = SeededRng::new(1);
-        let text = generate_llm_value(
-            "Write a tagline",
-            &overrides,
-            Some(&cfg),
-            Some(&provider),
-            None,
-            "en-US",
-            &rng,
-        )
-        .unwrap();
+        let exec = LlmExecContext {
+            config: Some(&cfg),
+            provider: Some(&provider),
+            corpus: None,
+            locale: "en-US",
+            rng: &rng,
+        };
+        let text = generate_llm_value("Write a tagline", &overrides, &exec).unwrap();
         assert_eq!(text, "mock-response-1");
 
         let reqs = provider.requests.lock().unwrap();

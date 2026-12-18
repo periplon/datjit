@@ -309,4 +309,95 @@ formats
         assert_eq!(sess.state_snapshot().volumes.get("User"), Some(&3));
         assert!(!sess.state_snapshot().volumes.contains_key("Order"));
     }
+
+    #[test]
+    fn set_negative_seed_and_generate_prechecks_before_creating_output() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let schema_path = dir.path().join("schema.yaml");
+        fs::write(&schema_path, SCHEMA_V1).expect("write schema");
+
+        // Unknown entity filter must fail before creating/truncating output file
+        let untouched_out = dir.path().join("should_not_exist/out.json");
+        let script = format!(
+            "load {}\nset seed -42\nset entity NonExistent\nset output {}\ngenerate\n",
+            schema_path.display(),
+            untouched_out.display()
+        );
+        let mut sess = Session::new(DatjitService::new_default());
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        sess.run_scripted(Cursor::new(script.into_bytes()), &mut out, &mut err)
+            .expect("scripted");
+        let stderr = String::from_utf8(err).expect("utf8");
+        assert!(stderr.contains("unknown entity"), "stderr: {stderr}");
+        assert_eq!(sess.state_snapshot().seed, Some((-42_i64) as u64));
+        assert!(
+            !untouched_out.exists(),
+            "output file must not be created on invalid entity"
+        );
+
+        // Invalid schema (unknown semantic type) must fail validation before creating output file
+        let bad_schema = dir.path().join("bad.yaml");
+        fs::write(
+            &bad_schema,
+            "domain: bad\nentities:\n  X:\n    id: uuid @primary\n    t: bogus.unknown\n",
+        )
+        .expect("write bad");
+        let bad_out = dir.path().join("should_not_exist_2/out.json");
+        let script2 = format!(
+            "load {}\nset output {}\ngenerate\n",
+            bad_schema.display(),
+            bad_out.display()
+        );
+        let mut sess2 = Session::new(DatjitService::new_default());
+        let mut out2 = Vec::new();
+        let mut err2 = Vec::new();
+        sess2
+            .run_scripted(Cursor::new(script2.into_bytes()), &mut out2, &mut err2)
+            .expect("scripted");
+        let stderr2 = String::from_utf8(err2).expect("utf8");
+        assert!(stderr2.contains("validate"), "stderr2: {stderr2}");
+        assert!(
+            !bad_out.exists(),
+            "output file must not be created on validation failure"
+        );
+    }
+
+    #[test]
+    fn corpus_info_uses_session_locale() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let es_dir = dir.path().join("es-ES");
+        fs::create_dir_all(&es_dir).expect("mkdir");
+        // Put 2 custom entries in es-ES vs 1 in data so entry count reflects active locale
+        fs::write(
+            es_dir.join("person_first_names.json"),
+            r#"["Sofia","Mateo"]"#,
+        )
+        .expect("write es");
+        let svc = DatjitService::builder()
+            .with_overlay_dir(dir.path())
+            .build()
+            .expect("build");
+        let mut sess = Session::new(svc);
+        let mut out1 = Vec::new();
+        let mut err1 = Vec::new();
+        sess.run_scripted(Cursor::new("corpus info\n"), &mut out1, &mut err1)
+            .expect("en-US");
+        let mut out2 = Vec::new();
+        let mut err2 = Vec::new();
+        sess.run_scripted(
+            Cursor::new("set locale es-ES\ncorpus info\n"),
+            &mut out2,
+            &mut err2,
+        )
+        .expect("es-ES");
+        assert!(err1.is_empty());
+        assert!(err2.is_empty());
+        let s1 = String::from_utf8(out1).unwrap();
+        let s2 = String::from_utf8(out2).unwrap();
+        assert_ne!(
+            s1, s2,
+            "locale override must affect corpus info entry count"
+        );
+    }
 }

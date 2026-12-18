@@ -1,3 +1,11 @@
+//! Pure domain models, value objects, static validation, entity planning,
+//! introspection, and hexagonal port traits for the `datjit` synthetic data engine.
+//!
+//! This crate intentionally has **zero infrastructure dependencies** (no YAML/JSON
+//! codecs, no filesystem I/O, no HTTP clients). Concrete adapters (`datjit-parser`,
+//! `datjit-generator`, `datjit-output`, `datjit-corpus`, `datjit-llm`, and the
+//! `datjit` facade) depend inward on the models and traits defined here.
+
 pub mod error;
 pub mod expr;
 pub mod introspect;
@@ -9,5 +17,6 @@ pub mod render;
 pub mod rules;
 pub mod stateful;
 pub mod types;
+pub mod util;
 pub mod validate;
 pub mod value;

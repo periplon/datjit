@@ -159,7 +159,7 @@ pub fn download_github_sources(
 
     download_source(
         "US Car Models",
-        "shared/vehicles.json",
+        "shared/car_models.json",
         || download_and_process_car_models(client, temp_shared),
         report,
         on_progress,
@@ -422,7 +422,7 @@ fn download_and_process_car_models(
 
     let json = serde_json::to_string_pretty(&entries)
         .map_err(|e| DatjitError::Corpus(format!("serialize car models: {e}")))?;
-    let path = dest_dir.join("vehicles.json");
+    let path = dest_dir.join("car_models.json");
     fs::write(&path, &json).map_err(|e| DatjitError::Corpus(format!("write car models: {e}")))?;
 
     Ok(json.len() as u64)

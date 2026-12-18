@@ -430,19 +430,7 @@ pub(crate) fn matches_enclosure(src: &str, open: char, close: char) -> bool {
     in_quote.is_none() && depth == 0
 }
 
-/// Remove matching surrounding single or double quotes, trimming whitespace first.
-pub(crate) fn strip_quotes(s: &str) -> &str {
-    let s = s.trim();
-    let bytes = s.as_bytes();
-    if bytes.len() >= 2
-        && ((bytes[0] == b'"' && bytes[bytes.len() - 1] == b'"')
-            || (bytes[0] == b'\'' && bytes[bytes.len() - 1] == b'\''))
-    {
-        &s[1..s.len() - 1]
-    } else {
-        s
-    }
-}
+pub(crate) use datjit_core::util::strip_quotes;
 
 #[cfg(test)]
 mod tests {

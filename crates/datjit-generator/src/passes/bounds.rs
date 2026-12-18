@@ -25,10 +25,7 @@ use datjit_core::value::Value;
 
 use crate::context::GenerationContext;
 use crate::passes::lookup::{ref_target, row_by_key};
-use crate::passes::{
-    float_to_i64_saturating, format_datetime_rfc3339_utc, parse_temporal_utc, unwrap_nullable,
-    unwrap_ref,
-};
+use crate::passes::{float_to_i64_saturating, format_datetime_rfc3339_utc, parse_temporal_utc};
 use crate::primitive_gen::scale_decimal_bound;
 use crate::rng::SeededRng;
 
@@ -232,7 +229,7 @@ fn clamp_float(fv: f64, bound: f64, kind: BoundKind) -> f64 {
 fn resolve_bound_i64(target: &BoundTarget, row: &IndexMap<String, Value>) -> Option<i64> {
     match target {
         BoundTarget::Literal(RangeValue::Int(n)) => Some(*n),
-        BoundTarget::Field(name) => row.get(name).and_then(|v| unwrap_ref(v).as_i64()),
+        BoundTarget::Field(name) => row.get(name).and_then(|v| v.unwrap_ref().as_i64()),
         _ => None,
     }
 }
@@ -242,7 +239,7 @@ fn resolve_bound_f64(target: &BoundTarget, row: &IndexMap<String, Value>) -> Opt
         BoundTarget::Literal(RangeValue::Int(n)) => Some(*n as f64),
         BoundTarget::Literal(RangeValue::Float(f)) => Some(*f),
         BoundTarget::Literal(_) => None,
-        BoundTarget::Field(name) => row.get(name).and_then(|v| unwrap_ref(v).as_f64()),
+        BoundTarget::Field(name) => row.get(name).and_then(|v| v.unwrap_ref().as_f64()),
     }?;
     val.is_finite().then_some(val)
 }
@@ -259,7 +256,7 @@ fn resolve_bound_decimal(target: &BoundTarget, row: &IndexMap<String, Value>) ->
         }
         BoundTarget::Literal(_) => None,
         BoundTarget::Field(name) => {
-            let v = unwrap_ref(row.get(name)?);
+            let v = row.get(name)?.unwrap_ref();
             match v {
                 Value::Decimal(d) => Some(*d),
                 Value::Int(n) => Some(Decimal::from(*n)),
@@ -296,9 +293,15 @@ pub fn apply_date_offsets(
             _ => None,
         });
         if let Some((target, day_range)) = after_dec {
-            if let Some(val) = compute_date_offset(
-                entity, field, fname, row, ctx, row_rng, target, day_range, true,
-            ) {
+            let spec = DateOffsetSpec {
+                entity,
+                field,
+                fname,
+                target,
+                day_range,
+                is_after: true,
+            };
+            if let Some(val) = compute_date_offset(&spec, row, ctx, row_rng) {
                 row.insert(fname.clone(), val);
             }
         }
@@ -308,48 +311,58 @@ pub fn apply_date_offsets(
             _ => None,
         });
         if let Some((target, day_range)) = before_dec {
-            if let Some(val) = compute_date_offset(
-                entity, field, fname, row, ctx, row_rng, target, day_range, false,
-            ) {
+            let spec = DateOffsetSpec {
+                entity,
+                field,
+                fname,
+                target,
+                day_range,
+                is_after: false,
+            };
+            if let Some(val) = compute_date_offset(&spec, row, ctx, row_rng) {
                 row.insert(fname.clone(), val);
             }
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+struct DateOffsetSpec<'a> {
+    entity: &'a Entity,
+    field: &'a Field,
+    fname: &'a str,
+    target: &'a FieldPath,
+    day_range: Option<(i64, i64)>,
+    is_after: bool,
+}
+
 fn compute_date_offset(
-    entity: &Entity,
-    field: &Field,
-    fname: &str,
+    spec: &DateOffsetSpec<'_>,
     row: &IndexMap<String, Value>,
     ctx: &mut GenerationContext<'_>,
     row_rng: &SeededRng,
-    target: &FieldPath,
-    day_range: Option<(i64, i64)>,
-    is_after: bool,
 ) -> Option<Value> {
-    let (base_dt, src_is_date_only, src_had_tz) = resolve_date_source(entity, row, ctx, target)?;
-    let (lo, hi) = day_range.unwrap_or((0, 30));
+    let (base_dt, src_is_date_only, src_had_tz) =
+        resolve_date_source(spec.entity, row, ctx, spec.target)?;
+    let (lo, hi) = spec.day_range.unwrap_or((0, 30));
 
     let days = if hi > lo {
-        let prefix = if is_after { "after:" } else { "before:" };
-        let mut sub = row_rng.substream(&format!("{prefix}{fname}"));
+        let prefix = if spec.is_after { "after:" } else { "before:" };
+        let mut sub = row_rng.substream(&format!("{prefix}{}", spec.fname));
         sample_offset_days(lo, hi, &mut sub)?
     } else {
         lo
     };
 
     let delta = Duration::try_days(days)?;
-    let shifted = if is_after {
+    let shifted = if spec.is_after {
         base_dt.checked_add_signed(delta)?
     } else {
         base_dt.checked_sub_signed(delta)?
     };
 
     Some(format_offset_value(
-        field,
-        row.get(fname),
+        spec.field,
+        row.get(spec.fname),
         shifted,
         src_is_date_only,
         src_had_tz,
@@ -396,7 +409,7 @@ fn has_timezone_suffix(s: &str) -> bool {
 }
 
 fn value_as_temporal(v: &Value) -> Option<(DateTime<Utc>, bool, bool)> {
-    match unwrap_ref(v) {
+    match v.unwrap_ref() {
         Value::Date(s) => parse_temporal_utc(s).map(|(dt, _)| (dt, true, false)),
         Value::DateTime(s) => {
             let had_tz = has_timezone_suffix(s);
@@ -419,7 +432,7 @@ fn format_offset_value(
     src_is_date_only: bool,
     src_had_tz: bool,
 ) -> Value {
-    let emit_date = match unwrap_nullable(&field.type_expr) {
+    let emit_date = match field.type_expr.unwrap_nullable() {
         TypeExpr::Primitive(PrimitiveType::Date) => true,
         TypeExpr::Primitive(PrimitiveType::DateTime) => false,
         _ => match current {

@@ -18,7 +18,6 @@ use datjit_core::value::Value;
 
 use crate::context::GenerationContext;
 use crate::passes::lookup::underlying_reference;
-use crate::passes::unwrap_ref;
 use crate::rng::SeededRng;
 
 /// Report whether `field` selects `@coverage` / `@coverage(all)`.
@@ -96,7 +95,7 @@ pub fn apply_coverage(
             .enumerate()
             .filter_map(|(idx, row)| {
                 row.get(fname)
-                    .filter(|v| !unwrap_ref(v).is_null())
+                    .filter(|v| !v.unwrap_ref().is_null())
                     .map(|_| idx)
             })
             .collect();
@@ -226,7 +225,7 @@ mod tests {
         assert_eq!(rows[1]["plant"], Value::Null);
         let covered: HashSet<i64> = rows
             .iter()
-            .filter_map(|r| unwrap_ref(&r["plant"]).as_i64())
+            .filter_map(|r| r["plant"].unwrap_ref().as_i64())
             .collect();
         assert_eq!(covered, HashSet::from([1, 2, 3]));
         assert!(sink.warnings().is_empty());

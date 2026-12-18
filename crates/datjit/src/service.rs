@@ -13,8 +13,9 @@ use indexmap::IndexMap;
 
 use datjit_core::error::DatjitError;
 use datjit_core::introspect::{self, DependencyGraph, Inspection, SchemaDiff, SchemaSummary};
-use datjit_core::model::{DdlDocument, VolumeSpec};
+use datjit_core::model::{tool_inference, DdlDocument};
 use datjit_core::normalize::normalize_document;
+use datjit_core::plan::resolve_entity_volume;
 use datjit_core::ports::{
     Clock, CorpusProvider, DataGenerator, DdlParser, FixedClock, GenerateOptions, GeneratedDataSet,
     GenerationProfile, LlmProvider, NoopWarningSink, OutputWriter, WarningSink, WriteOptions,
@@ -34,11 +35,38 @@ pub use datjit_core::plan::DEFAULT_ENTITY_VOLUME;
 
 /// Public facade tying together parsing, validation, generation, output writing,
 /// corpus introspection, and schema analysis.
+///
+/// # Example
+///
+/// ```
+/// use datjit::{DatjitService, WriteOptions};
+///
+/// let schema = r#"
+/// domain: docs_example
+/// seed: 42
+/// volume:
+///   User: 2
+/// entities:
+///   User:
+///     id: uuid @primary
+///     email: email
+/// "#;
+///
+/// let svc = DatjitService::new_default();
+/// let doc = svc.parse(schema).unwrap();
+/// svc.validate(&doc).unwrap();
+/// let ds = svc.generate(&doc).unwrap();
+/// assert_eq!(ds.entities["User"].row_count(), 2);
+///
+/// let mut buf = Vec::new();
+/// svc.write(&ds, Some(&doc), "json", &mut buf, &WriteOptions::default()).unwrap();
+/// assert!(String::from_utf8(buf).unwrap().contains("\"User\""));
+/// ```
 #[derive(Clone)]
 pub struct DatjitService {
-    parser: Arc<dyn DdlParser + Send + Sync>,
-    generator: Arc<dyn DataGenerator + Send + Sync>,
-    writers: BTreeMap<&'static str, Arc<dyn OutputWriter + Send + Sync>>,
+    parser: Arc<dyn DdlParser>,
+    generator: Arc<dyn DataGenerator>,
+    writers: BTreeMap<&'static str, Arc<dyn OutputWriter>>,
     corpus: Arc<dyn CorpusProvider>,
     seed: Option<u64>,
     locale: Option<String>,
@@ -57,7 +85,7 @@ impl DatjitService {
     /// Infallible: default wiring cannot fail.
     pub fn new_default() -> Self {
         let corpus: Arc<dyn CorpusProvider> = Arc::new(CorpusRegistry::embedded_only("en-US"));
-        let generator: Arc<dyn DataGenerator + Send + Sync> =
+        let generator: Arc<dyn DataGenerator> =
             Arc::new(GenerationEngine::new(Arc::clone(&corpus)));
         Self {
             parser: Arc::new(YamlParser),
@@ -188,12 +216,20 @@ impl DatjitService {
         introspect::diff_schema_summaries(prev, next)
     }
 
+    /// Infer CRUD tool definitions and triggers for every entity in `doc` in document order.
+    pub fn infer_tools(&self, doc: &DdlDocument) -> Vec<tool_inference::InferredTools> {
+        doc.entities
+            .values()
+            .map(tool_inference::infer_tools)
+            .collect()
+    }
+
     fn default_generate_options(&self) -> GenerateOptions {
         GenerateOptions {
             seed: self.seed,
             locale: self.locale.clone(),
             volumes: self.volumes.clone(),
-            profile: self.profile,
+            profile: Some(self.profile),
             dirty_rate: self.dirty_rate,
             dirty_kinds: Vec::new(),
             entity_filter: None,
@@ -205,11 +241,7 @@ impl DatjitService {
         for (entity, count) in &opts.volumes {
             volumes.insert(entity.clone(), *count);
         }
-        let profile = if opts.profile != GenerationProfile::Realistic {
-            opts.profile
-        } else {
-            self.profile
-        };
+        let profile = Some(opts.profile.unwrap_or(self.profile));
         GenerateOptions {
             seed: opts.seed.or(self.seed),
             locale: opts
@@ -234,11 +266,30 @@ impl Default for DatjitService {
 }
 
 /// Fluent builder for constructing a customized [`DatjitService`].
+///
+/// # Example
+///
+/// ```
+/// use datjit::{DatjitService, GenerationProfile};
+///
+/// let svc = DatjitService::builder()
+///     .with_seed(7)
+///     .with_profile(GenerationProfile::Edge)
+///     .with_volume("Item", 3)
+///     .build()
+///     .unwrap();
+///
+/// let doc = svc
+///     .parse("domain: demo\nentities:\n  Item:\n    id: uuid @primary\n    label: string\n")
+///     .unwrap();
+/// let ds = svc.generate(&doc).unwrap();
+/// assert_eq!(ds.entities["Item"].row_count(), 3);
+/// ```
 #[derive(Default)]
 pub struct ServiceBuilder {
-    parser: Option<Arc<dyn DdlParser + Send + Sync>>,
-    generator: Option<Arc<dyn DataGenerator + Send + Sync>>,
-    writers: Option<BTreeMap<&'static str, Arc<dyn OutputWriter + Send + Sync>>>,
+    parser: Option<Arc<dyn DdlParser>>,
+    generator: Option<Arc<dyn DataGenerator>>,
+    writers: Option<BTreeMap<&'static str, Arc<dyn OutputWriter>>>,
     corpus: Option<Arc<dyn CorpusProvider>>,
     overlay_dir: Option<PathBuf>,
     llm: Option<Arc<dyn LlmProvider>>,
@@ -253,19 +304,19 @@ pub struct ServiceBuilder {
 
 impl ServiceBuilder {
     /// Override the [`DdlParser`] adapter.
-    pub fn with_parser(mut self, parser: Arc<dyn DdlParser + Send + Sync>) -> Self {
+    pub fn with_parser(mut self, parser: Arc<dyn DdlParser>) -> Self {
         self.parser = Some(parser);
         self
     }
 
     /// Override the [`DataGenerator`] adapter.
-    pub fn with_generator(mut self, generator: Arc<dyn DataGenerator + Send + Sync>) -> Self {
+    pub fn with_generator(mut self, generator: Arc<dyn DataGenerator>) -> Self {
         self.generator = Some(generator);
         self
     }
 
     /// Register or replace an [`OutputWriter`] under its [`OutputWriter::format`] key.
-    pub fn with_writer(mut self, writer: Arc<dyn OutputWriter + Send + Sync>) -> Self {
+    pub fn with_writer(mut self, writer: Arc<dyn OutputWriter>) -> Self {
         let map = self.writers.get_or_insert_with(default_writers);
         map.insert(writer.format(), writer);
         self
@@ -362,7 +413,7 @@ impl ServiceBuilder {
             (None, None) => Arc::new(CorpusRegistry::embedded_only(effective_locale)),
         };
 
-        let generator: Arc<dyn DataGenerator + Send + Sync> = match self.generator {
+        let generator: Arc<dyn DataGenerator> = match self.generator {
             Some(g) => g,
             None => {
                 let mut engine = GenerationEngine::new(Arc::clone(&corpus));
@@ -397,9 +448,9 @@ impl ServiceBuilder {
     }
 }
 
-fn default_writers() -> BTreeMap<&'static str, Arc<dyn OutputWriter + Send + Sync>> {
-    let mut writers: BTreeMap<&'static str, Arc<dyn OutputWriter + Send + Sync>> = BTreeMap::new();
-    let builtins: [Arc<dyn OutputWriter + Send + Sync>; 5] = [
+fn default_writers() -> BTreeMap<&'static str, Arc<dyn OutputWriter>> {
+    let mut writers: BTreeMap<&'static str, Arc<dyn OutputWriter>> = BTreeMap::new();
+    let builtins: [Arc<dyn OutputWriter>; 5] = [
         Arc::new(JsonWriter::default()),
         Arc::new(NdJsonWriter::new()),
         Arc::new(CsvWriter::new()),
@@ -428,17 +479,7 @@ pub fn planned_entity_rows(
     doc: &DdlDocument,
     overrides: &IndexMap<String, usize>,
 ) -> usize {
-    if let Some(&n) = overrides.get(entity) {
-        return n;
-    }
-    doc.volume
-        .get(entity)
-        .map(|spec| match spec {
-            VolumeSpec::Exact(n) => *n,
-            VolumeSpec::Range(lo, hi) => lo.saturating_add(*hi) / 2,
-            VolumeSpec::Inferred => DEFAULT_ENTITY_VOLUME,
-        })
-        .unwrap_or(DEFAULT_ENTITY_VOLUME)
+    resolve_entity_volume(doc, entity, overrides)
 }
 
 /// Compute the total planned rows across all entities in `doc` using saturating
@@ -568,5 +609,59 @@ entities:
         let mut overrides = IndexMap::new();
         overrides.insert("User".to_string(), usize::MAX);
         assert_eq!(planned_total_rows(&doc, &overrides), usize::MAX);
+    }
+
+    #[test]
+    fn per_call_realistic_profile_overrides_service_hostile_profile() {
+        let hostile_svc = DatjitService::builder()
+            .with_seed(42)
+            .with_profile(GenerationProfile::Hostile)
+            .build()
+            .expect("hostile service");
+        let realistic_svc = DatjitService::builder()
+            .with_seed(42)
+            .with_profile(GenerationProfile::Realistic)
+            .build()
+            .expect("realistic service");
+
+        let schema = r#"
+domain: profile_override
+volume:
+  Item: 25
+entities:
+  Item:
+    id: uuid @primary
+    label: string
+"#;
+        let doc = realistic_svc.parse(schema).expect("parse");
+
+        let baseline = realistic_svc.generate(&doc).expect("realistic baseline");
+        let overridden = hostile_svc
+            .generate_with_options(
+                &doc,
+                &GenerateOptions {
+                    profile: Some(GenerationProfile::Realistic),
+                    ..Default::default()
+                },
+            )
+            .expect("overridden realistic");
+        assert_eq!(
+            baseline.entities["Item"].rows,
+            overridden.entities["Item"].rows
+        );
+
+        // Passing profile: None inherits the service's Hostile profile.
+        let inherited = hostile_svc
+            .generate_with_options(&doc, &GenerateOptions::default())
+            .expect("inherited hostile");
+        let direct_hostile = hostile_svc.generate(&doc).expect("direct hostile");
+        assert_eq!(
+            inherited.entities["Item"].rows,
+            direct_hostile.entities["Item"].rows
+        );
+        assert_ne!(
+            inherited.entities["Item"].rows,
+            baseline.entities["Item"].rows
+        );
     }
 }

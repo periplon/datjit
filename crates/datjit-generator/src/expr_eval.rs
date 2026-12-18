@@ -113,11 +113,7 @@ pub fn is_truthy(val: &Value) -> bool {
 
 /// Unwrap any nested [`Value::Ref`] to its underlying key value.
 pub fn unwrap_ref(val: &Value) -> &Value {
-    let mut cur = val;
-    while let Value::Ref(_, inner) = cur {
-        cur = inner.as_ref();
-    }
-    cur
+    val.unwrap_ref()
 }
 
 /// Compare two runtime values for equality, supporting cross-kind numeric

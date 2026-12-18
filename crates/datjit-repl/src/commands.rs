@@ -7,12 +7,11 @@ use std::str::FromStr;
 
 use datjit::{
     diff_schema_summaries, format_deps_dot, format_deps_mermaid, format_deps_text,
-    format_diff_text, load_schema_summary, schema_diff_to_json, schema_summary_to_json,
-    schema_summary_to_yaml, values_to_json_pretty, DatjitRuntime, DatjitService, GenerateOptions,
-    GenerationProfile, Runtime, SqlDialect, SqlIndexMode, ValueRequest, WriteOptions,
+    format_diff_text, load_schema_summary, parse_seed_str, schema_diff_to_json,
+    schema_summary_to_json, schema_summary_to_yaml, values_to_json_pretty, DatjitRuntime,
+    DatjitService, GenerateOptions, GenerationProfile, Runtime, SqlDialect, SqlIndexMode,
+    ValueRequest, VolumeSpec, WriteOptions,
 };
-use datjit_core::model::tool_inference;
-use datjit_core::model::VolumeSpec;
 
 use crate::state::SessionState;
 
@@ -90,7 +89,7 @@ pub(crate) fn dispatch_line(
         "generate" => cmd_generate(state, svc, out, err),
         "validate" => cmd_validate(state, svc, out, err),
         "inspect" => cmd_inspect(state, svc, &args, out, err),
-        "corpus" => cmd_corpus(svc, &args, out, err),
+        "corpus" => cmd_corpus(state, svc, &args, out, err),
         "formats" => cmd_formats(svc, out),
         "schema" => cmd_schema(state, svc, &args, out, err),
         "sample" => cmd_sample(state, svc, &args, out, err),
@@ -268,7 +267,7 @@ fn cmd_set(
     let key = args[0];
     let rest = &args[1..];
     match key {
-        "seed" => match rest[0].parse::<u64>() {
+        "seed" => match parse_seed_str(rest[0]) {
             Ok(n) => {
                 state.seed = Some(n);
                 let _ = writeln!(out, "seed={n}");
@@ -407,11 +406,28 @@ fn cmd_generate(
         return;
     };
 
+    if let Some(ref target_entity) = state.entity_filter {
+        if !doc.entities.contains_key(target_entity.as_str()) {
+            let avail: Vec<&str> = doc.entities.keys().map(String::as_str).collect();
+            let _ = writeln!(
+                err,
+                "error: unknown entity {target_entity:?} (available: {})",
+                avail.join(", ")
+            );
+            return;
+        }
+    }
+
+    if let Err(e) = svc.validate(doc) {
+        let _ = writeln!(err, "error: validate: {e}");
+        return;
+    }
+
     let gen_opts = GenerateOptions {
         seed: state.seed,
         locale: state.locale.clone(),
         volumes: state.volumes.iter().map(|(k, v)| (k.clone(), *v)).collect(),
-        profile: state.profile,
+        profile: Some(state.profile),
         dirty_rate: state.dirty_rate,
         dirty_kinds: Vec::new(),
         entity_filter: None,
@@ -525,8 +541,7 @@ fn cmd_inspect(
 
     if infer_tools {
         let _ = writeln!(out, "tools:");
-        for (name, ent) in &doc.entities {
-            let inferred = tool_inference::infer_tools(ent);
+        for inferred in svc.infer_tools(doc) {
             let mut verbs = Vec::new();
             if inferred.list.is_some() {
                 verbs.push("list");
@@ -543,12 +558,18 @@ fn cmd_inspect(
             if inferred.delete.is_some() {
                 verbs.push("delete");
             }
-            let _ = writeln!(out, "{name}: {}", verbs.join(", "));
+            let _ = writeln!(out, "{}: {}", inferred.entity_name, verbs.join(", "));
         }
     }
 }
 
-fn cmd_corpus(svc: &DatjitService, args: &[&str], out: &mut dyn Write, err: &mut dyn Write) {
+fn cmd_corpus(
+    state: &SessionState,
+    svc: &DatjitService,
+    args: &[&str],
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) {
     if args.is_empty() {
         let _ = writeln!(err, "usage: corpus list|info [key]");
         return;
@@ -577,10 +598,11 @@ fn cmd_corpus(svc: &DatjitService, args: &[&str], out: &mut dyn Write, err: &mut
                 let _ = writeln!(out, "{}: {status}", args[1]);
                 return;
             }
+            let locale = state.locale.as_deref().unwrap_or("en-US");
             let keys = svc.corpus_keys();
             let mut total = 0usize;
             for key in &keys {
-                match svc.corpus().list("en-US", key) {
+                match svc.corpus().list(locale, key) {
                     Ok(entries) => total += entries.len(),
                     Err(e) => {
                         let _ = writeln!(err, "error: corpus info {key}: {e}");
@@ -744,7 +766,7 @@ fn cmd_sample(
             semantic: Some(semantic.to_string()),
             seed: Some(base_seed.wrapping_add(i as u64)),
             locale: state.locale.clone(),
-            profile: state.profile,
+            profile: Some(state.profile),
             ..ValueRequest::default()
         }) {
             Ok(v) => vals.push(v),

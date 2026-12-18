@@ -468,6 +468,7 @@ dependencies = [
  "datjit-parser",
  "datjit-test",
  "indexmap",
+ "rust_decimal",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -480,7 +481,6 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "datjit",
- "datjit-core",
  "datjit-corpus",
  "datjit-generator",
  "datjit-llm",
@@ -501,7 +501,6 @@ dependencies = [
  "rand 0.8.8",
  "rust_decimal",
  "serde",
- "serde_json",
  "thiserror",
 ]
 
@@ -588,7 +587,6 @@ name = "datjit-repl"
 version = "0.1.0"
 dependencies = [
  "datjit",
- "datjit-core",
  "rustyline",
  "serde_json",
  "tempfile",
@@ -599,8 +597,6 @@ name = "datjit-test"
 version = "0.1.0"
 dependencies = [
  "datjit",
- "datjit-core",
- "indexmap",
  "tempfile",
 ]
 

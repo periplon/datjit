@@ -33,6 +33,7 @@ impl FromStr for GenerationProfile {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.trim().to_ascii_lowercase().as_str() {
+            "" => Ok(Self::default()),
             "realistic" => Ok(GenerationProfile::Realistic),
             "edge" => Ok(GenerationProfile::Edge),
             "hostile" => Ok(GenerationProfile::Hostile),
@@ -68,6 +69,7 @@ impl FromStr for SqlIndexMode {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.trim().to_ascii_lowercase().as_str() {
+            "" => Ok(Self::default()),
             "manual" => Ok(SqlIndexMode::Manual),
             "auto" => Ok(SqlIndexMode::Auto),
             "none" => Ok(SqlIndexMode::None),
@@ -87,8 +89,8 @@ pub struct GenerateOptions {
     pub locale: Option<String>,
     #[serde(default)]
     pub volumes: IndexMap<String, usize>,
-    #[serde(default)]
-    pub profile: GenerationProfile,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<GenerationProfile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dirty_rate: Option<f64>,
     #[serde(default)]
@@ -97,6 +99,13 @@ pub struct GenerateOptions {
     /// then return only this entity in the output dataset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entity_filter: Option<String>,
+}
+
+impl GenerateOptions {
+    /// Return the configured profile or [`GenerationProfile::Realistic`] when unset.
+    pub fn effective_profile(&self) -> GenerationProfile {
+        self.profile.unwrap_or_default()
+    }
 }
 
 /// Runtime options passed to output writers.
@@ -242,6 +251,14 @@ mod tests {
     #[test]
     fn test_generation_profile_from_str() {
         assert_eq!(
+            "".parse::<GenerationProfile>().unwrap(),
+            GenerationProfile::Realistic
+        );
+        assert_eq!(
+            "   ".parse::<GenerationProfile>().unwrap(),
+            GenerationProfile::Realistic
+        );
+        assert_eq!(
             "realistic".parse::<GenerationProfile>().unwrap(),
             GenerationProfile::Realistic
         );
@@ -254,10 +271,22 @@ mod tests {
             GenerationProfile::Hostile
         );
         assert!("invalid".parse::<GenerationProfile>().is_err());
+
+        assert_eq!(
+            GenerateOptions::default().effective_profile(),
+            GenerationProfile::Realistic
+        );
+        let opts = GenerateOptions {
+            profile: Some(GenerationProfile::Edge),
+            ..Default::default()
+        };
+        assert_eq!(opts.effective_profile(), GenerationProfile::Edge);
     }
 
     #[test]
     fn test_sql_index_mode_from_str() {
+        assert_eq!("".parse::<SqlIndexMode>().unwrap(), SqlIndexMode::Manual);
+        assert_eq!("  ".parse::<SqlIndexMode>().unwrap(), SqlIndexMode::Manual);
         assert_eq!(
             "manual".parse::<SqlIndexMode>().unwrap(),
             SqlIndexMode::Manual

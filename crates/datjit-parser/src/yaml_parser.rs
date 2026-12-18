@@ -31,7 +31,7 @@ impl DdlParser for YamlParser {
 
         let mut doc = DdlDocument::new(domain);
         doc.version = get_scalar_string(mapping, "version");
-        doc.seed = get_u64(mapping, "seed");
+        doc.seed = parse_seed_field(mapping, "seed", "root")?;
         doc.locale = get_string(mapping, "locale").unwrap_or_else(|| "en-US".into());
 
         // Parse volume
@@ -113,8 +113,32 @@ fn yaml_scalar_to_string(val: &YamlValue) -> Option<String> {
     }
 }
 
-fn get_u64(mapping: &serde_yaml::Mapping, key: &str) -> Option<u64> {
-    mapping.get(yaml_key(key)).and_then(|v| v.as_u64())
+fn parse_seed_field(
+    mapping: &serde_yaml::Mapping,
+    key: &str,
+    location: &str,
+) -> Result<Option<u64>, DatjitError> {
+    let Some(val) = mapping.get(yaml_key(key)) else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    if let Some(u) = val.as_u64() {
+        return Ok(Some(u));
+    }
+    if let Some(i) = val.as_i64() {
+        return Ok(Some(i as u64));
+    }
+    if let Some(s) = val.as_str() {
+        return datjit_core::util::parse_seed_str(s)
+            .map(Some)
+            .map_err(|e| DatjitError::parse(location, e.to_string()));
+    }
+    Err(DatjitError::parse(
+        location,
+        format!("invalid {key}: expected integer"),
+    ))
 }
 
 fn parse_volume(value: &YamlValue) -> Result<IndexMap<String, VolumeSpec>, DatjitError> {
@@ -193,7 +217,7 @@ fn parse_generation_config(value: &YamlValue) -> Result<GenerationConfig, Datjit
 
     let mut cfg = GenerationConfig::default();
 
-    if let Some(seed) = get_u64(mapping, "seed") {
+    if let Some(seed) = parse_seed_field(mapping, "seed", "generation")? {
         cfg.seed = Some(seed);
     }
     if let Some(locale) = get_string(mapping, "locale") {
@@ -983,11 +1007,17 @@ fn parse_delete_override(
         .as_mapping()
         .ok_or_else(|| DatjitError::parse("tools", "expected mapping for delete"))?;
 
-    let strategy = get_string(m, "strategy").map(|s| match s.as_str() {
-        "soft" => DeleteStrategy::Soft,
-        "hard" => DeleteStrategy::Hard,
-        _ => DeleteStrategy::Hard,
-    });
+    let strategy = match get_string(m, "strategy").as_deref() {
+        None => None,
+        Some("soft") => Some(DeleteStrategy::Soft),
+        Some("hard") => Some(DeleteStrategy::Hard),
+        Some(other) => {
+            return Err(DatjitError::parse(
+                "tools",
+                format!("unknown delete strategy: {other:?} (expected soft|hard)"),
+            ));
+        }
+    };
 
     Ok(Some(DeleteOverride {
         disabled: false,
@@ -1092,11 +1122,18 @@ fn parse_mcp_tools(value: &YamlValue) -> Result<IndexMap<String, McpToolDef>, Da
             .unwrap_or_default();
 
         let kind = match get_string(tool_mapping, "kind").as_deref() {
+            None | Some("action") => McpToolKind::Action,
             Some("lookup") => McpToolKind::Lookup,
             Some("validation") => McpToolKind::Validation,
             Some("dropdown") => McpToolKind::Dropdown,
-            Some("action") => McpToolKind::Action,
-            _ => McpToolKind::Action,
+            Some(other) => {
+                return Err(DatjitError::parse(
+                    "mcp_tools",
+                    format!(
+                        "unknown kind for {name}: {other:?} (expected lookup|validation|dropdown|action)"
+                    ),
+                ));
+            }
         };
 
         result.insert(
@@ -2059,5 +2096,71 @@ entities:
           value: "'ok'"
 "#;
         assert!(YamlParser.parse(bad_compute).is_err());
+    }
+
+    #[test]
+    fn test_signed_and_invalid_seed_parsing() {
+        let neg_top = r#"
+domain: test
+seed: -42
+entities:
+  User:
+    id: uuid @primary
+"#;
+        let doc = YamlParser.parse(neg_top).unwrap();
+        assert_eq!(doc.seed, Some((-42_i64) as u64));
+        assert_eq!(doc.generation.seed, Some((-42_i64) as u64));
+
+        let neg_gen = r#"
+domain: test
+generation:
+  seed: -7
+entities:
+  User:
+    id: uuid @primary
+"#;
+        let doc2 = YamlParser.parse(neg_gen).unwrap();
+        assert_eq!(doc2.generation.seed, Some((-7_i64) as u64));
+
+        for bad in [
+            "domain: test\nseed: not_an_int\nentities:\n  User:\n    id: uuid\n",
+            "domain: test\nseed: 3.14\nentities:\n  User:\n    id: uuid\n",
+            "domain: test\ngeneration:\n  seed: true\nentities:\n  User:\n    id: uuid\n",
+        ] {
+            let err = YamlParser.parse(bad).unwrap_err();
+            assert!(
+                matches!(err, DatjitError::Parse { .. }),
+                "expected parse error for {bad:?}, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_unknown_delete_strategy_and_mcp_tool_kind_rejected() {
+        let bad_delete = r#"
+domain: test
+entities:
+  User:
+    id: uuid @primary
+tools:
+  User:
+    delete:
+      strategy: archive
+"#;
+        let err = YamlParser.parse(bad_delete).unwrap_err();
+        assert!(err.to_string().contains("unknown delete strategy"));
+
+        let bad_mcp = r#"
+domain: test
+entities:
+  User:
+    id: uuid @primary
+mcp_tools:
+  do_thing:
+    kind: teleport
+    description: bad kind
+"#;
+        let err = YamlParser.parse(bad_mcp).unwrap_err();
+        assert!(err.to_string().contains("unknown kind"));
     }
 }

@@ -52,6 +52,11 @@ pub fn apply_stateful_sequences(
         }
         touched = true;
 
+        let target = StatefulFieldTarget {
+            entity_name: &entity.name,
+            fname,
+            field,
+        };
         for dec in &field.decorators {
             match dec {
                 Decorator::Series {
@@ -60,16 +65,12 @@ pub fn apply_stateful_sequences(
                     jitter,
                 } => {
                     let mut sub = ent_rng.substream(&format!("series:{fname}"));
-                    apply_series(
-                        &entity.name,
-                        fname,
-                        field,
+                    let spec = SeriesSpec {
                         start,
                         interval,
-                        jitter.as_deref(),
-                        rows,
-                        &mut sub,
-                    )?;
+                        jitter: jitter.as_deref(),
+                    };
+                    apply_series(&target, &spec, rows, &mut sub)?;
                     break;
                 }
                 Decorator::Walk {
@@ -80,32 +81,24 @@ pub fn apply_stateful_sequences(
                     max,
                 } => {
                     let mut sub = ent_rng.substream(&format!("walk:{fname}"));
-                    apply_walk(
-                        &entity.name,
-                        fname,
-                        field,
-                        *start,
-                        *drift,
-                        *volatility,
-                        *min,
-                        *max,
-                        rows,
-                        &mut sub,
-                    )?;
+                    let spec = WalkSpec {
+                        start: *start,
+                        drift: *drift,
+                        volatility: *volatility,
+                        min: *min,
+                        max: *max,
+                    };
+                    apply_walk(&target, &spec, rows, &mut sub)?;
                     break;
                 }
                 Decorator::Chain { transitions, start } => {
                     let mut sub = ent_rng.substream(&format!("chain:{fname}"));
-                    apply_chain(
-                        &entity.name,
-                        fname,
-                        field,
+                    let spec = ChainSpec {
                         transitions,
-                        start.as_deref(),
-                        &ctx.doc.enums,
-                        rows,
-                        &mut sub,
-                    )?;
+                        start: start.as_deref(),
+                        enums: &ctx.doc.enums,
+                    };
+                    apply_chain(&target, &spec, rows, &mut sub)?;
                     break;
                 }
                 _ => {}
@@ -124,27 +117,59 @@ pub fn apply_stateful_sequences(
     Ok(touched)
 }
 
-#[allow(clippy::too_many_arguments)]
+struct StatefulFieldTarget<'a> {
+    entity_name: &'a str,
+    fname: &'a str,
+    field: &'a Field,
+}
+
+struct SeriesSpec<'a> {
+    start: &'a str,
+    interval: &'a str,
+    jitter: Option<&'a str>,
+}
+
+struct WalkSpec {
+    start: f64,
+    drift: f64,
+    volatility: f64,
+    min: Option<f64>,
+    max: Option<f64>,
+}
+
+struct ChainSpec<'a> {
+    transitions: &'a str,
+    start: Option<&'a str>,
+    enums: &'a IndexMap<String, EnumDef>,
+}
+
 fn apply_series(
-    entity_name: &str,
-    fname: &str,
-    field: &Field,
-    start: &str,
-    interval: &str,
-    jitter: Option<&str>,
+    target: &StatefulFieldTarget<'_>,
+    spec: &SeriesSpec<'_>,
     rows: &mut [IndexMap<String, Value>],
     sub: &mut impl Rng,
 ) -> Result<(), DatjitError> {
-    let cfg = parse_series_config(start, interval, jitter)
-        .map_err(|msg| DatjitError::validation_field(entity_name, fname, msg))?;
-    let date_only = matches!(field.type_expr, TypeExpr::Primitive(PrimitiveType::Date));
+    let cfg = parse_series_config(spec.start, spec.interval, spec.jitter)
+        .map_err(|msg| DatjitError::validation_field(target.entity_name, target.fname, msg))?;
+    let date_only = matches!(
+        target.field.type_expr,
+        TypeExpr::Primitive(PrimitiveType::Date)
+    );
 
     for (i, row) in rows.iter_mut().enumerate() {
         let step_offset = checked_scale_duration(cfg.interval, i).ok_or_else(|| {
-            DatjitError::validation_field(entity_name, fname, "@series: interval duration overflow")
+            DatjitError::validation_field(
+                target.entity_name,
+                target.fname,
+                "@series: interval duration overflow",
+            )
         })?;
         let mut t = cfg.start.checked_add_signed(step_offset).ok_or_else(|| {
-            DatjitError::validation_field(entity_name, fname, "@series: timestamp overflow")
+            DatjitError::validation_field(
+                target.entity_name,
+                target.fname,
+                "@series: timestamp overflow",
+            )
         })?;
 
         if cfg.jitter > Duration::zero() {
@@ -154,8 +179,8 @@ fn apply_series(
             if let Some(delta) = nanos_f64_to_duration(delta_nanos) {
                 t = t.checked_add_signed(delta).ok_or_else(|| {
                     DatjitError::validation_field(
-                        entity_name,
-                        fname,
+                        target.entity_name,
+                        target.fname,
                         "@series: jittered timestamp overflow",
                     )
                 })?;
@@ -167,30 +192,23 @@ fn apply_series(
         } else {
             Value::DateTime(format_datetime_rfc3339_utc(t))
         };
-        row.insert(fname.to_string(), val);
+        row.insert(target.fname.to_string(), val);
     }
 
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn apply_walk(
-    entity_name: &str,
-    fname: &str,
-    field: &Field,
-    start: f64,
-    drift: f64,
-    volatility: f64,
-    min: Option<f64>,
-    max: Option<f64>,
+    target: &StatefulFieldTarget<'_>,
+    spec: &WalkSpec,
     rows: &mut [IndexMap<String, Value>],
     sub: &mut impl Rng,
 ) -> Result<(), DatjitError> {
-    let cfg = parse_walk_config(start, drift, volatility, min, max)
-        .map_err(|msg| DatjitError::validation_field(entity_name, fname, msg))?;
+    let cfg = parse_walk_config(spec.start, spec.drift, spec.volatility, spec.min, spec.max)
+        .map_err(|msg| DatjitError::validation_field(target.entity_name, target.fname, msg))?;
 
     let (lo, hi) = if cfg.min.is_none() && cfg.max.is_none() {
-        match extract_numeric_range(&field.decorators) {
+        match extract_numeric_range(&target.field.decorators) {
             Some((rlo, rhi)) => (Some(rlo), Some(rhi)),
             None => (None, None),
         }
@@ -217,7 +235,10 @@ fn apply_walk(
                 }
             }
         }
-        row.insert(fname.to_string(), format_walk_value(&field.type_expr, x));
+        row.insert(
+            target.fname.to_string(),
+            format_walk_value(&target.field.type_expr, x),
+        );
     }
 
     Ok(())
@@ -253,30 +274,29 @@ fn format_walk_value(ty: &TypeExpr, x: f64) -> Value {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn apply_chain(
-    entity_name: &str,
-    fname: &str,
-    field: &Field,
-    transitions: &str,
-    start: Option<&str>,
-    enums: &IndexMap<String, EnumDef>,
+    target: &StatefulFieldTarget<'_>,
+    spec: &ChainSpec<'_>,
     rows: &mut [IndexMap<String, Value>],
     sub: &mut impl Rng,
 ) -> Result<(), DatjitError> {
-    let cfg = parse_chain_config(transitions, start)
-        .map_err(|msg| DatjitError::validation_field(entity_name, fname, msg))?;
+    let cfg = parse_chain_config(spec.transitions, spec.start)
+        .map_err(|msg| DatjitError::validation_field(target.entity_name, target.fname, msg))?;
 
     let mut state = match cfg.start {
         Some(s) => s,
         None => {
-            let variants = chain_enum_values(field, enums).ok_or_else(|| {
-                DatjitError::validation_field(entity_name, fname, "@chain requires an enum field")
+            let variants = chain_enum_values(target.field, spec.enums).ok_or_else(|| {
+                DatjitError::validation_field(
+                    target.entity_name,
+                    target.fname,
+                    "@chain requires an enum field",
+                )
             })?;
             variants.into_iter().next().ok_or_else(|| {
                 DatjitError::validation_field(
-                    entity_name,
-                    fname,
+                    target.entity_name,
+                    target.fname,
                     "@chain enum field has no variants",
                 )
             })?
@@ -302,7 +322,7 @@ fn apply_chain(
                 }
             }
         }
-        row.insert(fname.to_string(), Value::String(state.clone()));
+        row.insert(target.fname.to_string(), Value::String(state.clone()));
     }
 
     Ok(())
@@ -541,17 +561,17 @@ mod tests {
         }
         let mut crng = CountingRng(SeededRng::new(1), 0);
         let mut rows2: Vec<IndexMap<String, Value>> = (0..5).map(|_| IndexMap::new()).collect();
-        apply_chain(
-            "Ticket",
-            "status",
-            &ent.fields["status"],
-            "open>done:1.0",
-            Some("done"), // immediately absorbing
-            &doc.enums,
-            &mut rows2,
-            &mut crng,
-        )
-        .unwrap();
+        let chain_target = StatefulFieldTarget {
+            entity_name: "Ticket",
+            fname: "status",
+            field: &ent.fields["status"],
+        };
+        let chain_spec = ChainSpec {
+            transitions: "open>done:1.0",
+            start: Some("done"), // immediately absorbing
+            enums: &doc.enums,
+        };
+        apply_chain(&chain_target, &chain_spec, &mut rows2, &mut crng).unwrap();
         assert_eq!(
             crng.1, 4,
             "must consume 1 draw for each row i > 0 even when absorbing"
@@ -584,36 +604,36 @@ mod tests {
         let series_field = Field::new("day", TypeExpr::Primitive(PrimitiveType::Date));
         let mut s_rows: Vec<IndexMap<String, Value>> = (0..5).map(|_| IndexMap::new()).collect();
         let mut s_rng = CountingRng(SeededRng::new(1), 0);
-        apply_series(
-            "M",
-            "day",
-            &series_field,
-            "2026-01-01",
-            "1d",
-            None,
-            &mut s_rows,
-            &mut s_rng,
-        )
-        .unwrap();
+        let series_target = StatefulFieldTarget {
+            entity_name: "M",
+            fname: "day",
+            field: &series_field,
+        };
+        let series_spec = SeriesSpec {
+            start: "2026-01-01",
+            interval: "1d",
+            jitter: None,
+        };
+        apply_series(&series_target, &series_spec, &mut s_rows, &mut s_rng).unwrap();
         assert_eq!(s_rng.1, 0, "@series with jitter=0 must consume 0 draws");
 
         // @walk single row (row 0 only) consumes 0 draws
         let walk_field = Field::new("px", TypeExpr::Primitive(PrimitiveType::Decimal(38, 30)));
         let mut w_rows: Vec<IndexMap<String, Value>> = vec![IndexMap::new()];
         let mut w_rng = CountingRng(SeededRng::new(1), 0);
-        apply_walk(
-            "M",
-            "px",
-            &walk_field,
-            42.5,
-            1.0,
-            2.0,
-            None,
-            None,
-            &mut w_rows,
-            &mut w_rng,
-        )
-        .unwrap();
+        let walk_target = StatefulFieldTarget {
+            entity_name: "M",
+            fname: "px",
+            field: &walk_field,
+        };
+        let walk_spec = WalkSpec {
+            start: 42.5,
+            drift: 1.0,
+            volatility: 2.0,
+            min: None,
+            max: None,
+        };
+        apply_walk(&walk_target, &walk_spec, &mut w_rows, &mut w_rng).unwrap();
         assert_eq!(w_rng.1, 0, "@walk row 0 must consume 0 draws");
 
         // Decimal overflow saturates by sign (Decimal::MAX / Decimal::MIN) and scale > 28 never panics

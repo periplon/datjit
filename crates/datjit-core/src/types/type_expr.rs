@@ -22,6 +22,17 @@ pub enum TypeExpr {
     Named(String),
 }
 
+impl TypeExpr {
+    /// Recursively unwrap nested [`CompoundType::Nullable`] wrappers.
+    pub fn unwrap_nullable(&self) -> &TypeExpr {
+        let mut cur = self;
+        while let TypeExpr::Compound(CompoundType::Nullable(inner)) = cur {
+            cur = inner;
+        }
+        cur
+    }
+}
+
 /// Reference to an enum, either inline or by name.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum EnumRef {

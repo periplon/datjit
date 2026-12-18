@@ -7,7 +7,7 @@ use datjit_core::ports::generator::{EntityData, GeneratedDataSet};
 use datjit_core::ports::{OutputWriter, WriteOptions};
 use datjit_core::value::Value;
 
-use crate::encode::{hex_encode, resolve_entity_order, resolve_field_order, unwrap_ref};
+use crate::encode::{hex_encode, resolve_entity_order, resolve_field_order};
 
 pub struct YamlWriter;
 
@@ -111,7 +111,7 @@ fn write_row_mapping_in_seq(out: &mut String, pairs: &[(&str, &Value)], indent: 
 
 fn write_kv_entry(out: &mut String, prefix: &str, key: &str, value: &Value, key_indent: usize) {
     let key_str = format_yaml_key(key);
-    match unwrap_ref(value) {
+    match value.unwrap_ref() {
         Value::List(items) | Value::Tuple(items) => {
             if items.is_empty() {
                 let _ = writeln!(out, "{prefix}{key_str}: []");
@@ -137,7 +137,7 @@ fn write_kv_entry(out: &mut String, prefix: &str, key: &str, value: &Value, key_
 fn write_yaml_sequence(out: &mut String, items: &[Value], indent: usize) {
     let pad = " ".repeat(indent);
     for item in items {
-        match unwrap_ref(item) {
+        match item.unwrap_ref() {
             Value::List(nested) | Value::Tuple(nested) => {
                 if nested.is_empty() {
                     let _ = writeln!(out, "{pad}- []");

@@ -20,22 +20,6 @@ use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
 use datjit_core::types::{CompoundType, TypeExpr};
 use datjit_core::value::Value;
 
-/// Recursively unwrap [`Value::Ref`] wrappers to the underlying key value.
-pub(crate) fn unwrap_ref(mut v: &Value) -> &Value {
-    while let Value::Ref(_, inner) = v {
-        v = inner.as_ref();
-    }
-    v
-}
-
-/// Recursively unwrap [`CompoundType::Nullable`] wrappers to the underlying type.
-pub(crate) fn unwrap_nullable(mut ty: &TypeExpr) -> &TypeExpr {
-    while let TypeExpr::Compound(CompoundType::Nullable(inner)) = ty {
-        ty = inner.as_ref();
-    }
-    ty
-}
-
 /// Report whether `ty` contains a [`TypeExpr::Reference`] anywhere in its structure.
 pub(crate) fn type_has_reference(ty: &TypeExpr) -> bool {
     match ty {
@@ -107,7 +91,7 @@ pub(crate) fn float_to_i64_saturating(f: f64) -> i64 {
 /// Unlike [`Value::to_output_string`], floats are formatted without forced `.2` truncation so
 /// map keys such as `1.5=high` or `10=ten` match cleanly.
 pub(crate) fn value_display(v: &Value) -> String {
-    match unwrap_ref(v) {
+    match v.unwrap_ref() {
         Value::String(s) => s.clone(),
         Value::Int(n) => n.to_string(),
         Value::Float(f) => f.to_string(),

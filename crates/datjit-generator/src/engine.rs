@@ -169,7 +169,7 @@ impl DataGenerator for GenerationEngine {
             self.clock.clone(),
             self.warnings.clone(),
         )
-        .with_profile(opts.profile);
+        .with_profile(opts.effective_profile());
 
         let mut dataset = GeneratedDataSet::new();
 

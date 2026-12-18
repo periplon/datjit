@@ -20,7 +20,7 @@ pub struct RunOptions {
     pub locale: Option<String>,
     pub volumes: IndexMap<String, usize>,
     pub entity: Option<String>,
-    pub profile: GenerationProfile,
+    pub profile: Option<GenerationProfile>,
     pub dirty_rate: Option<f64>,
     /// Optional cooperative cancellation flag checked before validation and before generation.
     pub cancel: Option<Arc<AtomicBool>>,
@@ -62,7 +62,7 @@ impl RunOptions {
     }
 
     pub fn with_profile(mut self, profile: GenerationProfile) -> Self {
-        self.profile = profile;
+        self.profile = Some(profile);
         self
     }
 
@@ -85,7 +85,7 @@ pub struct RowsRequest<'a> {
     pub seed: Option<u64>,
     pub locale: Option<String>,
     pub volumes: IndexMap<String, usize>,
-    pub profile: GenerationProfile,
+    pub profile: Option<GenerationProfile>,
     pub cancel: Option<Arc<AtomicBool>>,
 }
 
@@ -97,7 +97,7 @@ impl<'a> RowsRequest<'a> {
             seed: None,
             locale: None,
             volumes: IndexMap::new(),
-            profile: GenerationProfile::Realistic,
+            profile: None,
             cancel: None,
         }
     }
@@ -119,7 +119,7 @@ pub struct ValueRequest {
     /// Synthesized field name (defaults to `"value"`).
     pub unique_key: Option<String>,
     /// Optional generation profile.
-    pub profile: GenerationProfile,
+    pub profile: Option<GenerationProfile>,
     /// Optional cooperative cancellation flag.
     pub cancel: Option<Arc<AtomicBool>>,
 }
@@ -139,6 +139,26 @@ impl ValueRequest {
             type_expr: Some(type_expr),
             ..Self::default()
         }
+    }
+}
+
+/// Port for compiling an arbitrary host DSL or schema source into a [`DdlDocument`].
+pub trait DocumentCompiler<S: ?Sized>: Send + Sync {
+    /// Compile `source` into a [`DdlDocument`].
+    fn compile(&self, source: &S) -> Result<DdlDocument, DatjitError>;
+}
+
+/// Functional [`DocumentCompiler`] adapter wrapping a `Send + Sync` closure or function.
+#[derive(Debug, Clone, Copy)]
+pub struct CompileFn<F>(pub F);
+
+impl<S, F> DocumentCompiler<S> for CompileFn<F>
+where
+    S: ?Sized,
+    F: Fn(&S) -> Result<DdlDocument, DatjitError> + Send + Sync,
+{
+    fn compile(&self, source: &S) -> Result<DdlDocument, DatjitError> {
+        (self.0)(source)
     }
 }
 
@@ -171,6 +191,28 @@ pub trait Runtime: Send + Sync {
 }
 
 /// Service-backed, immutable, `Send + Sync` [`Runtime`] implementation.
+///
+/// # Example
+///
+/// ```
+/// use datjit::{DatjitRuntime, RunOptions, Runtime, ValueRequest};
+///
+/// let rt = DatjitRuntime::new_default();
+/// let doc = rt
+///     .service()
+///     .parse("domain: rt_doc\nvolume:\n  User: 2\nentities:\n  User:\n    id: uuid @primary\n    email: email\n")
+///     .unwrap();
+///
+/// let rows = rt
+///     .generate_entity(&doc, "User", &RunOptions::new().with_seed(42))
+///     .unwrap();
+/// assert_eq!(rows.len(), 2);
+///
+/// let email = rt
+///     .generate_value(&ValueRequest::semantic("email"))
+///     .unwrap();
+/// assert!(email.as_str().unwrap().contains('@'));
+/// ```
 #[derive(Clone)]
 pub struct DatjitRuntime {
     service: Arc<DatjitService>,
@@ -467,5 +509,20 @@ entities:
             })
             .expect("generate_value with volume override");
         assert!(val.as_str().is_some_and(|s| s.contains('@')));
+    }
+
+    #[test]
+    fn document_compiler_and_compile_fn_work() {
+        let rt = DatjitRuntime::new_default();
+        let svc = rt.service().clone();
+        let compiler = CompileFn(move |src: &str| svc.parse(src));
+        assert_send_sync::<CompileFn<fn(&str) -> Result<DdlDocument, DatjitError>>>();
+
+        let doc = compiler.compile(DOC_YAML).expect("compile");
+        assert_eq!(doc.domain, "rt_test");
+        let ds = rt
+            .generate_document(&doc, &RunOptions::new().with_seed(1))
+            .expect("generate");
+        assert_eq!(ds.entities["Org"].row_count(), 2);
     }
 }

@@ -461,6 +461,7 @@ fn cli_usage_errors_exit_code_2() {
             "xml",
         ],
         &["corpus", "update", "--source", "bad_without_equals"],
+        &["generate", minimal_str, "--seed", "not_a_number"],
     ];
 
     for args in cases {
@@ -473,4 +474,97 @@ fn cli_usage_errors_exit_code_2() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
+}
+
+#[test]
+fn cli_validate_corpus_dir_negative_seed_nested_output_and_stderr_warnings() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data_dir = dir.path().join("data");
+    fs::create_dir_all(&data_dir).unwrap();
+    fs::write(
+        data_dir.join("custom_planet.json"),
+        r#"["Arrakis","Caladan"]"#,
+    )
+    .unwrap();
+
+    let schema_path = dir.path().join("warn_and_overlay.yaml");
+    fs::write(
+        &schema_path,
+        r#"
+domain: cli_pr8
+volume:
+  World: 3
+entities:
+  World:
+    id: uuid @primary
+    planet: custom.planet
+    score: int @range(1..10)
+rules:
+  - "World.score > 100 @warn"
+"#,
+    )
+    .unwrap();
+
+    // 1. validate --corpus-dir succeeds for custom overlay semantic type
+    let val = bin()
+        .args([
+            "validate",
+            schema_path.to_str().unwrap(),
+            "--corpus-dir",
+            dir.path().to_str().unwrap(),
+        ])
+        .output()
+        .expect("validate with corpus-dir");
+    assert!(
+        val.status.success(),
+        "validate --corpus-dir failed: {}",
+        String::from_utf8_lossy(&val.stderr)
+    );
+    assert_eq!(String::from_utf8(val.stdout).unwrap().trim(), "OK");
+
+    // 2. generate --seed -42 -o nested/dir/out.json creates parent dirs & prints @warn to stderr
+    let nested_out = dir.path().join("nested").join("subdir").join("out.json");
+    let gen1 = bin()
+        .args([
+            "generate",
+            schema_path.to_str().unwrap(),
+            "--corpus-dir",
+            dir.path().to_str().unwrap(),
+            "--seed",
+            "-42",
+            "-o",
+            nested_out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("generate nested output");
+    assert!(
+        gen1.status.success(),
+        "generate failed: {}",
+        String::from_utf8_lossy(&gen1.stderr)
+    );
+    assert!(nested_out.exists(), "nested output file must exist");
+    let stderr1 = String::from_utf8_lossy(&gen1.stderr);
+    assert!(
+        stderr1.contains("warning:"),
+        "expected @warn diagnostic on stderr, got: {stderr1}"
+    );
+
+    // Determinism check for negative seed
+    let gen2 = bin()
+        .args([
+            "generate",
+            schema_path.to_str().unwrap(),
+            "--corpus-dir",
+            dir.path().to_str().unwrap(),
+            "--seed",
+            "-42",
+        ])
+        .output()
+        .expect("generate repeat");
+    assert!(gen2.status.success());
+    assert_eq!(
+        fs::read(&nested_out).unwrap(),
+        gen2.stdout,
+        "negative seed output must be byte-identical"
+    );
 }
