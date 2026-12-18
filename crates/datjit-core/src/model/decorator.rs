@@ -1,4 +1,23 @@
+use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
+
+/// A target for `@min`, `@max`, `@emin`, `@emax` — either a literal bound or a sibling field identifier.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum BoundTarget {
+    Literal(RangeValue),
+    Field(String),
+}
+
+/// Optional per-decorator overrides for `@llm` and `@llm_values`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LlmOverrides {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<usize>,
+}
 
 /// A decorator annotation that modifies field or entity behavior.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -7,8 +26,10 @@ pub enum Decorator {
     Auto,
     Unique,
     Primary,
+    Id,
     Index,
     Immutable,
+    Internal,
 
     // Value Constraints
     Range {
@@ -18,11 +39,11 @@ pub enum Decorator {
         hi_exclusive: bool,
     },
     Min {
-        value: RangeValue,
+        value: BoundTarget,
         exclusive: bool,
     },
     Max {
-        value: RangeValue,
+        value: BoundTarget,
         exclusive: bool,
     },
     Len(usize, usize),
@@ -38,13 +59,81 @@ pub enum Decorator {
     Dist(Distribution),
     NullRate(f64),
 
-    // Relational
+    // Relational & Schema Fidelity
     Count(CountSpec),
     From(Vec<String>),
-    After(FieldPath),
-    Before(FieldPath),
+    After {
+        target: FieldPath,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        day_range: Option<(i64, i64)>,
+    },
+    Before {
+        target: FieldPath,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        day_range: Option<(i64, i64)>,
+    },
     Within(DurationLiteral, FieldPath),
     Correlated(String, f64),
+    Render {
+        mode: String,
+    },
+    Lookup {
+        ref_field: String,
+        take_field: String,
+    },
+    Coverage {
+        mode: String,
+    },
+    Map {
+        source_field: String,
+        entries: IndexMap<String, String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        default: Option<String>,
+    },
+
+    // Stateful Sequences
+    Series {
+        start: String,
+        interval: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        jitter: Option<String>,
+    },
+    Walk {
+        start: f64,
+        drift: f64,
+        volatility: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max: Option<f64>,
+    },
+    Chain {
+        transitions: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<String>,
+    },
+
+    // Dirty Data & Profiles
+    Dirty {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rate: Option<f64>,
+        #[serde(default)]
+        kinds: Vec<String>,
+    },
+    Profile(String),
+
+    // LLM Generation
+    Llm {
+        prompt: String,
+        #[serde(default)]
+        overrides: LlmOverrides,
+    },
+    LlmValues {
+        count: usize,
+        prompt: String,
+        #[serde(default)]
+        overrides: LlmOverrides,
+    },
 
     // Derivation
     Derived(Expression),
@@ -93,6 +182,12 @@ pub enum Decorator {
 
     // Multi-branch conditional computation
     Compute(Vec<ComputeBranch>),
+
+    // Forward-compatible unknown decorator fallback
+    Custom {
+        name: String,
+        raw_args: Vec<String>,
+    },
 }
 
 /// A single branch in a `compute:` block.
@@ -128,7 +223,7 @@ pub enum CountSpec {
     Range(usize, usize),
 }
 
-/// A literal value for @default.
+/// A literal value for @default and expressions.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum LiteralValue {
     String(String),
@@ -146,7 +241,7 @@ pub enum Distribution {
     LogNormal { mu: f64, sigma: f64 },
     Exponential { lambda: f64 },
     Geometric { p: f64 },
-    Zipf { s: f64 },
+    Zipf { s: f64, n: Option<u64> },
     Bimodal { peaks: (f64, f64) },
     Categorical(Vec<f64>),
     Weighted(Vec<(String, f64)>),
@@ -168,6 +263,10 @@ impl FieldPath {
             segments: input.split('.').map(String::from).collect(),
         }
     }
+
+    pub fn to_dotted(&self) -> String {
+        self.segments.join(".")
+    }
 }
 
 /// Duration literal like "90d", "1y", "3m".
@@ -176,11 +275,12 @@ pub struct DurationLiteral {
     pub value: String,
 }
 
-/// Expression for @derived fields.
+/// Expression AST for `@derived`, `compute:`, `default_chain:`, and `rules:`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Expression {
     Literal(LiteralValue),
     FieldRef(FieldPath),
+    List(Vec<Expression>),
     FunctionCall {
         name: String,
         args: Vec<Expression>,
@@ -200,7 +300,7 @@ pub enum Expression {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum BinaryOp {
     Add,
     Sub,
@@ -217,7 +317,7 @@ pub enum BinaryOp {
     Or,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum UnaryOp {
     Not,
     Neg,
@@ -231,6 +331,7 @@ mod tests {
     fn test_field_path_parse() {
         let fp = FieldPath::parse("Order.shipped_at");
         assert_eq!(fp.segments, vec!["Order", "shipped_at"]);
+        assert_eq!(fp.to_dotted(), "Order.shipped_at");
     }
 
     #[test]

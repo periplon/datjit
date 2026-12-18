@@ -1,0 +1,17 @@
+domain: test_scalar_arrays
+version: 0.1.0
+seed: 42
+
+volume:
+  Sample: 12
+
+entities:
+  Sample:
+    id: uuid @primary
+    # Scalar array of ints. @count keeps it non-empty so the golden faithfully
+    # records a populated array rather than an empty one.
+    scores: "[int] @count(2..4)"
+    # Scalar array of strings.
+    labels: "[string] @count(2..4)"
+    # Map from string keys to int values.
+    counts: "{string: int}"

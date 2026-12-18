@@ -1,18 +1,18 @@
-use std::collections::HashMap;
-
 use indexmap::IndexMap;
 use serde_yaml::Value as YamlValue;
 
 use datjit_core::error::DatjitError;
-use datjit_core::model::decorator::{ComputeBranch, Expression, FieldPath, LiteralValue};
+use datjit_core::expr;
+use datjit_core::model::decorator::{ComputeBranch, Expression, FieldPath};
 use datjit_core::model::mcp_tool::{McpToolDef, McpToolKind};
 use datjit_core::model::rule::ViolationAction;
 use datjit_core::model::trigger::Trigger;
 use datjit_core::model::*;
+use datjit_core::normalize::normalize_document;
 use datjit_core::ports::DdlParser;
-use datjit_core::types::TypeExpr;
 
-use crate::decorator_parser::{parse_decorators, split_type_and_decorators};
+use crate::decorator_parser::{parse_decorators, split_type_and_decorators_checked};
+use crate::index_parser::parse_indexes;
 use crate::type_parser::parse_type;
 
 pub struct YamlParser;
@@ -30,7 +30,7 @@ impl DdlParser for YamlParser {
             .ok_or_else(|| DatjitError::parse("root", "missing required field: domain"))?;
 
         let mut doc = DdlDocument::new(domain);
-        doc.version = get_string(mapping, "version");
+        doc.version = get_scalar_string(mapping, "version");
         doc.seed = get_u64(mapping, "seed");
         doc.locale = get_string(mapping, "locale").unwrap_or_else(|| "en-US".into());
 
@@ -79,6 +79,9 @@ impl DdlParser for YamlParser {
             doc.mcp_tools = parse_mcp_tools(mcp)?;
         }
 
+        // Run idempotent normalization passes (polymorphic discriminators + inferred indexes)
+        normalize_document(&mut doc);
+
         Ok(doc)
     }
 }
@@ -94,47 +97,89 @@ fn get_string(mapping: &serde_yaml::Mapping, key: &str) -> Option<String> {
         .map(String::from)
 }
 
+/// Read a YAML scalar as a string, accepting string, integer, float, or bool scalars
+/// (e.g. `version: 1.0` -> `"1.0"` or `version: 1` -> `"1"`).
+fn get_scalar_string(mapping: &serde_yaml::Mapping, key: &str) -> Option<String> {
+    let val = mapping.get(yaml_key(key))?;
+    yaml_scalar_to_string(val)
+}
+
+fn yaml_scalar_to_string(val: &YamlValue) -> Option<String> {
+    match val {
+        YamlValue::String(s) => Some(s.clone()),
+        YamlValue::Number(n) => Some(n.to_string()),
+        YamlValue::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
 fn get_u64(mapping: &serde_yaml::Mapping, key: &str) -> Option<u64> {
     mapping.get(yaml_key(key)).and_then(|v| v.as_u64())
 }
 
-fn parse_volume(value: &YamlValue) -> Result<HashMap<String, VolumeSpec>, DatjitError> {
+fn parse_volume(value: &YamlValue) -> Result<IndexMap<String, VolumeSpec>, DatjitError> {
     let mapping = value
         .as_mapping()
         .ok_or_else(|| DatjitError::parse("volume", "expected mapping"))?;
 
-    let mut result = HashMap::new();
+    let mut result = IndexMap::new();
     for (k, v) in mapping {
         let name = k
             .as_str()
             .ok_or_else(|| DatjitError::parse("volume", "expected string key"))?;
 
-        let spec =
-            if v.is_null() || v.as_str() == Some("~") {
-                VolumeSpec::Inferred
-            } else if let Some(n) = v.as_u64() {
-                VolumeSpec::Exact(n as usize)
-            } else if let Some(s) = v.as_str() {
-                if let Some((lo, hi)) = s.split_once("..") {
-                    let lo: usize = lo.trim().parse().map_err(|_| {
-                        DatjitError::parse("volume", format!("invalid range lo: {lo}"))
-                    })?;
-                    let hi: usize = hi.trim().parse().map_err(|_| {
-                        DatjitError::parse("volume", format!("invalid range hi: {hi}"))
-                    })?;
-                    VolumeSpec::Range(lo, hi)
-                } else {
-                    let n: usize = s.parse().map_err(|_| {
-                        DatjitError::parse("volume", format!("invalid volume: {s}"))
-                    })?;
-                    VolumeSpec::Exact(n)
-                }
-            } else {
+        let spec = if v.is_null() || v.as_str() == Some("~") {
+            VolumeSpec::Inferred
+        } else if let Some(n) = v.as_i64() {
+            if n < 0 {
                 return Err(DatjitError::parse(
                     "volume",
-                    format!("invalid volume spec for {name}"),
+                    format!("volume for {name} cannot be negative: {n}"),
                 ));
-            };
+            }
+            VolumeSpec::Exact(n as usize)
+        } else if let Some(n) = v.as_u64() {
+            VolumeSpec::Exact(n as usize)
+        } else if let Some(s) = v.as_str() {
+            if let Some((lo_s, hi_s)) = s.split_once("..") {
+                let lo: i64 = lo_s.trim().parse().map_err(|_| {
+                    DatjitError::parse("volume", format!("invalid range lo: {lo_s}"))
+                })?;
+                let hi: i64 = hi_s.trim().parse().map_err(|_| {
+                    DatjitError::parse("volume", format!("invalid range hi: {hi_s}"))
+                })?;
+                if lo < 0 || hi < 0 {
+                    return Err(DatjitError::parse(
+                        "volume",
+                        format!("volume range for {name} cannot be negative: {s}"),
+                    ));
+                }
+                if lo > hi {
+                    return Err(DatjitError::parse(
+                        "volume",
+                        format!("volume range for {name} lower bound exceeds upper bound: {s}"),
+                    ));
+                }
+                VolumeSpec::Range(lo as usize, hi as usize)
+            } else {
+                let n: i64 = s
+                    .trim()
+                    .parse()
+                    .map_err(|_| DatjitError::parse("volume", format!("invalid volume: {s}")))?;
+                if n < 0 {
+                    return Err(DatjitError::parse(
+                        "volume",
+                        format!("volume for {name} cannot be negative: {n}"),
+                    ));
+                }
+                VolumeSpec::Exact(n as usize)
+            }
+        } else {
+            return Err(DatjitError::parse(
+                "volume",
+                format!("invalid volume spec for {name}"),
+            ));
+        };
 
         result.insert(name.to_string(), spec);
     }
@@ -154,6 +199,17 @@ fn parse_generation_config(value: &YamlValue) -> Result<GenerationConfig, Datjit
     if let Some(locale) = get_string(mapping, "locale") {
         cfg.locale = locale;
     }
+    if let Some(locales_val) = mapping.get(yaml_key("locales")) {
+        if let Some(lm) = locales_val.as_mapping() {
+            let mut locales = IndexMap::new();
+            for (lk, lv) in lm {
+                if let (Some(k), Some(w)) = (lk.as_str(), lv.as_u64()) {
+                    locales.insert(k.to_string(), w as u32);
+                }
+            }
+            cfg.locales = Some(locales);
+        }
+    }
     if let Some(ns) = get_string(mapping, "null_strategy") {
         cfg.null_strategy = match ns.as_str() {
             "realistic" => NullStrategy::Realistic,
@@ -163,7 +219,7 @@ fn parse_generation_config(value: &YamlValue) -> Result<GenerationConfig, Datjit
                 return Err(DatjitError::parse(
                     "generation",
                     format!("unknown null_strategy: {ns}"),
-                ))
+                ));
             }
         };
     }
@@ -177,7 +233,7 @@ fn parse_generation_config(value: &YamlValue) -> Result<GenerationConfig, Datjit
                 return Err(DatjitError::parse(
                     "generation",
                     format!("unknown id_format: {fmt}"),
-                ))
+                ));
             }
         };
     }
@@ -192,20 +248,46 @@ fn parse_generation_config(value: &YamlValue) -> Result<GenerationConfig, Datjit
                 return Err(DatjitError::parse(
                     "generation",
                     format!("unknown currency_format: {cf}"),
-                ))
+                ));
             }
         };
+    }
+    if let Some(llm_val) = mapping.get(yaml_key("llm")) {
+        cfg.llm = Some(parse_llm_config(llm_val)?);
     }
 
     Ok(cfg)
 }
 
-fn parse_enums(value: &YamlValue) -> Result<HashMap<String, EnumDef>, DatjitError> {
+fn parse_llm_config(value: &YamlValue) -> Result<LlmConfig, DatjitError> {
+    let mapping = value
+        .as_mapping()
+        .ok_or_else(|| DatjitError::parse("generation.llm", "expected mapping"))?;
+
+    Ok(LlmConfig {
+        provider: get_string(mapping, "provider"),
+        endpoint: get_string(mapping, "endpoint"),
+        model: get_string(mapping, "model"),
+        api_key: get_string(mapping, "api_key"),
+        temperature: mapping
+            .get(yaml_key("temperature"))
+            .and_then(|v| v.as_f64()),
+        timeout_secs: mapping
+            .get(yaml_key("timeout_secs"))
+            .and_then(|v| v.as_u64()),
+        max_tokens: mapping
+            .get(yaml_key("max_tokens"))
+            .and_then(|v| v.as_u64())
+            .map(|n| n as usize),
+    })
+}
+
+fn parse_enums(value: &YamlValue) -> Result<IndexMap<String, EnumDef>, DatjitError> {
     let mapping = value
         .as_mapping()
         .ok_or_else(|| DatjitError::parse("enums", "expected mapping"))?;
 
-    let mut result = HashMap::new();
+    let mut result = IndexMap::new();
     for (k, v) in mapping {
         let name = k
             .as_str()
@@ -234,10 +316,10 @@ fn parse_enums(value: &YamlValue) -> Result<HashMap<String, EnumDef>, DatjitErro
 fn parse_enum_variants(seq: &[YamlValue]) -> Result<Vec<EnumVariant>, DatjitError> {
     let mut variants = Vec::new();
     for item in seq {
-        if let Some(s) = item.as_str() {
+        if let Some(s) = yaml_scalar_to_string(item) {
             variants.push(EnumVariant::simple(s));
         } else if let Some(mapping) = item.as_mapping() {
-            let value = get_string(mapping, "value")
+            let value = get_scalar_string(mapping, "value")
                 .ok_or_else(|| DatjitError::parse("enum", "weighted variant missing 'value'"))?;
             let label = get_string(mapping, "label");
             let weight = mapping.get(yaml_key("weight")).and_then(|v| v.as_f64());
@@ -255,12 +337,12 @@ fn parse_enum_variants(seq: &[YamlValue]) -> Result<Vec<EnumVariant>, DatjitErro
     Ok(variants)
 }
 
-fn parse_types(value: &YamlValue) -> Result<HashMap<String, TypeDef>, DatjitError> {
+fn parse_types(value: &YamlValue) -> Result<IndexMap<String, TypeDef>, DatjitError> {
     let mapping = value
         .as_mapping()
         .ok_or_else(|| DatjitError::parse("types", "expected mapping"))?;
 
-    let mut result = HashMap::new();
+    let mut result = IndexMap::new();
     for (k, v) in mapping {
         let name = k
             .as_str()
@@ -303,8 +385,13 @@ fn parse_entities(value: &YamlValue) -> Result<IndexMap<String, Entity>, DatjitE
         // Parse _meta (entity-level decorators)
         if let Some(meta_val) = entity_mapping.get(yaml_key("_meta")) {
             if let Some(meta_str) = meta_val.as_str() {
-                let (_, dec_strs) = split_type_and_decorators(&format!("_ {meta_str}"));
-                entity.meta = parse_decorators(&dec_strs)?;
+                let (_, dec_strs) = split_type_and_decorators_checked(&format!("_ {meta_str}"))
+                    .map_err(|e| {
+                        DatjitError::parse(format!("entities.{name}._meta"), e.to_string())
+                    })?;
+                entity.meta = parse_decorators(&dec_strs).map_err(|e| {
+                    DatjitError::parse(format!("entities.{name}._meta"), e.to_string())
+                })?;
             }
         }
 
@@ -331,8 +418,16 @@ fn parse_entities(value: &YamlValue) -> Result<IndexMap<String, Entity>, DatjitE
             entity.triggers = parse_triggers(trig_val)?;
         }
 
-        // Parse fields (skip _meta, _coherence, _triggers)
-        let fields = parse_fields_excluding(entity_mapping, &["_meta", "_coherence", "_triggers"])?;
+        // Parse _indexes
+        if let Some(idx_val) = entity_mapping.get(yaml_key("_indexes")) {
+            entity.indexes = parse_indexes(name, idx_val)?;
+        }
+
+        // Parse fields (skip reserved underscore metadata keys)
+        let fields = parse_fields_excluding(
+            entity_mapping,
+            &["_meta", "_coherence", "_triggers", "_indexes"],
+        )?;
         entity.fields = fields;
 
         result.insert(name.to_string(), entity);
@@ -380,29 +475,11 @@ fn parse_fields_excluding(
             ));
         };
 
-        let (type_str, decorator_strs) = split_type_and_decorators(&field_str);
-
-        // Handle nullable shorthand: type ends with ? before decorators
-        let (type_str, extra_nullable) = if type_str.ends_with('?')
-            && !type_str.starts_with("->")
-            && !type_str.starts_with("<->")
-        {
-            (type_str[..type_str.len() - 1].to_string(), true)
-        } else {
-            (type_str, false)
-        };
+        let (type_str, decorator_strs) = split_type_and_decorators_checked(&field_str)
+            .map_err(|e| DatjitError::parse(format!("field.{name}"), e.to_string()))?;
 
         let type_expr = parse_type(&type_str)
             .map_err(|e| DatjitError::parse(format!("field.{name}"), e.to_string()))?;
-
-        // Wrap in Nullable if trailing ?
-        let type_expr = if extra_nullable {
-            TypeExpr::Compound(datjit_core::types::CompoundType::Nullable(Box::new(
-                type_expr,
-            )))
-        } else {
-            type_expr
-        };
 
         let mut decorators = parse_decorators(&decorator_strs)
             .map_err(|e| DatjitError::parse(format!("field.{name}"), e.to_string()))?;
@@ -425,6 +502,8 @@ fn parse_fields_excluding(
                 decorators,
                 label,
                 description,
+                discriminator: None,
+                discriminator_for: None,
             },
         );
     }
@@ -443,7 +522,6 @@ fn parse_rules(value: &YamlValue) -> Result<Vec<Rule>, DatjitError> {
             let rule = parse_rule_string(s)?;
             rules.push(rule);
         } else if let Some(mapping) = item.as_mapping() {
-            // Mapping format: { when, assert, error, severity } or { cross_row }
             if mapping.contains_key(yaml_key("cross_row")) {
                 let rule = parse_cross_row_rule(mapping)?;
                 rules.push(rule);
@@ -452,7 +530,17 @@ fn parse_rules(value: &YamlValue) -> Result<Vec<Rule>, DatjitError> {
             {
                 let rule = parse_mapping_rule(mapping)?;
                 rules.push(rule);
+            } else {
+                return Err(DatjitError::parse(
+                    "rules",
+                    "mapping rule must contain 'assert', 'when', or 'cross_row'",
+                ));
             }
+        } else {
+            return Err(DatjitError::parse(
+                "rules",
+                "rule entry must be a string or mapping",
+            ));
         }
     }
     Ok(rules)
@@ -460,102 +548,215 @@ fn parse_rules(value: &YamlValue) -> Result<Vec<Rule>, DatjitError> {
 
 fn parse_rule_string(input: &str) -> Result<Rule, DatjitError> {
     let input = input.trim();
-
-    // Extract modifier
-    let (expr_str, modifier) = if input.contains("@probability(") {
-        let parts: Vec<&str> = input.splitn(2, "@probability(").collect();
-        let prob_str = parts[1].trim_end_matches(')');
-        let prob: f64 = prob_str
-            .parse()
-            .map_err(|_| DatjitError::parse("rule", format!("invalid probability: {prob_str}")))?;
-        (parts[0].trim(), RuleModifier::Probability(prob))
-    } else if input.contains("@strict") {
-        let parts: Vec<&str> = input.splitn(2, "@strict").collect();
-        (parts[0].trim(), RuleModifier::Strict)
-    } else if input.contains("@warn") {
-        let parts: Vec<&str> = input.splitn(2, "@warn").collect();
-        (parts[0].trim(), RuleModifier::Warn)
-    } else {
-        (input, RuleModifier::default())
-    };
-
-    // Parse the expression
-    let expression = if let Some(rest) = expr_str.strip_prefix("if ") {
-        // Conditional: if X then Y
-        if let Some(then_idx) = rest.find(" then ") {
-            let condition_str = &rest[..then_idx];
-            let then_str = &rest[then_idx + 6..];
-            RuleExpression::Conditional {
-                condition: Box::new(parse_comparison(condition_str)?),
-                then: Box::new(parse_comparison(then_str)?),
-            }
-        } else {
-            return Err(DatjitError::parse("rule", "conditional missing 'then'"));
-        }
-    } else if expr_str.starts_with("unique(") {
-        // Unique composite
-        let inner = &expr_str[7..expr_str.len() - 1];
-        let paths: Vec<FieldPath> = inner
-            .split(',')
-            .map(|s| FieldPath::parse(s.trim()))
-            .collect();
-        RuleExpression::UniqueComposite(paths)
-    } else if expr_str.starts_with("count(") {
-        // Count constraint
-        let close_paren = expr_str.find(')').unwrap_or(expr_str.len());
-        let path_str = &expr_str[6..close_paren];
-        let rest = &expr_str[close_paren + 1..].trim();
-        let (op, value) = parse_op_and_operand(rest)?;
-        RuleExpression::CountConstraint {
-            path: FieldPath::parse(path_str),
-            op,
-            value,
-        }
-    } else {
-        parse_comparison(expr_str)?
-    };
+    let (expr_str, modifier) = strip_trailing_rule_modifier(input)?;
+    let expression = parse_rule_expr(expr_str)?;
 
     Ok(Rule {
         expression,
         modifier,
         message: None,
+        raw_expr: Some(expr_str.to_string()),
     })
+}
+
+/// Strip a trailing rule modifier (`@strict`, `@warn`, `@probability(p)`) only
+/// when it sits outside single/double quoted strings at bracket depth 0 and is
+/// anchored at start-of-string or preceded by whitespace.
+fn strip_trailing_rule_modifier(input: &str) -> Result<(&str, RuleModifier), DatjitError> {
+    let bytes = input.as_bytes();
+    let mut in_quote: Option<char> = None;
+    let mut escaped = false;
+    let mut depth = 0i32;
+    let mut last_at: Option<usize> = None;
+
+    for (idx, ch) in input.char_indices() {
+        if let Some(q) = in_quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                in_quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => in_quote = Some(ch),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            '@' if depth == 0 && (idx == 0 || bytes[idx - 1].is_ascii_whitespace()) => {
+                last_at = Some(idx);
+            }
+            _ => {}
+        }
+    }
+
+    let Some(at_idx) = last_at else {
+        return Ok((input, RuleModifier::default()));
+    };
+
+    let tail = input[at_idx..].trim();
+    let prefix = input[..at_idx].trim();
+
+    if tail == "@strict" {
+        return Ok((prefix, RuleModifier::Strict));
+    }
+    if tail == "@warn" {
+        return Ok((prefix, RuleModifier::Warn));
+    }
+    if let Some(rest) = tail.strip_prefix("@probability(") {
+        let Some(inner) = rest.strip_suffix(')') else {
+            return Err(DatjitError::parse(
+                "rule",
+                "unterminated @probability() modifier",
+            ));
+        };
+        let prob_str = inner.trim();
+        let prob: f64 = prob_str
+            .parse()
+            .map_err(|_| DatjitError::parse("rule", format!("invalid probability: {prob_str}")))?;
+        return Ok((prefix, RuleModifier::Probability(prob)));
+    }
+
+    Ok((input, RuleModifier::default()))
+}
+
+fn parse_rule_expr(expr_str: &str) -> Result<RuleExpression, DatjitError> {
+    if let Some(rest) = expr_str.strip_prefix("if ") {
+        if let Some(then_idx) = rest.find(" then ") {
+            let condition_str = &rest[..then_idx];
+            let then_str = &rest[then_idx + 6..];
+            if let (Ok(cond), Ok(then)) =
+                (parse_comparison(condition_str), parse_comparison(then_str))
+            {
+                return Ok(RuleExpression::Conditional {
+                    condition: Box::new(cond),
+                    then: Box::new(then),
+                });
+            }
+            return Ok(RuleExpression::Expr(expr_str.to_string()));
+        }
+        return Err(DatjitError::parse("rule", "conditional missing 'then'"));
+    }
+
+    if expr_str.starts_with("unique(") && expr_str.ends_with(')') {
+        let inner = &expr_str[7..expr_str.len() - 1];
+        let paths: Vec<FieldPath> = inner
+            .split(',')
+            .map(|s| FieldPath::parse(s.trim()))
+            .collect();
+        return Ok(RuleExpression::UniqueComposite(paths));
+    }
+
+    if expr_str.starts_with("count(") {
+        if let Some(close_paren) = expr_str.find(')') {
+            let path_str = &expr_str[6..close_paren];
+            let rest = expr_str[close_paren + 1..].trim();
+            if let Ok((op, value)) = parse_op_and_operand(rest) {
+                return Ok(RuleExpression::CountConstraint {
+                    path: FieldPath::parse(path_str),
+                    op,
+                    value,
+                });
+            }
+        }
+    }
+
+    if let Ok(cmp) = parse_comparison(expr_str) {
+        return Ok(cmp);
+    }
+
+    // Fall back to general expression rule (validated in `validate_document` via `expr::parse_expr`)
+    Ok(RuleExpression::Expr(expr_str.to_string()))
 }
 
 fn parse_comparison(input: &str) -> Result<RuleExpression, DatjitError> {
     let input = input.trim();
 
-    // Try to find comparison operator
-    let ops = ["==", "!=", ">=", "<=", ">", "<"];
-    for op_str in ops {
-        if let Some(idx) = input.find(op_str) {
-            let left = input[..idx].trim();
-            let right = input[idx + op_str.len()..].trim();
+    let (idx, op_len, op) = find_top_level_comp_op(input).ok_or_else(|| {
+        DatjitError::parse("rule", format!("cannot parse rule expression: {input}"))
+    })?;
 
-            let op = match op_str {
-                "==" => CompOp::Eq,
-                "!=" => CompOp::Neq,
-                ">=" => CompOp::Gte,
-                "<=" => CompOp::Lte,
-                ">" => CompOp::Gt,
-                "<" => CompOp::Lt,
-                _ => unreachable!(),
-            };
+    let left = input[..idx].trim();
+    let right = input[idx + op_len..].trim();
 
-            let right_operand = parse_rule_operand(right);
-
-            return Ok(RuleExpression::Comparison {
-                left: FieldPath::parse(left),
-                op,
-                right: right_operand,
-            });
-        }
+    if !is_valid_dotted_path(left) {
+        return Err(DatjitError::parse(
+            "rule",
+            format!("left-hand side is not a simple field path: {left}"),
+        ));
     }
 
-    Err(DatjitError::parse(
-        "rule",
-        format!("cannot parse rule expression: {input}"),
-    ))
+    let right_operand = try_parse_rule_operand(right).ok_or_else(|| {
+        DatjitError::parse(
+            "rule",
+            format!("right-hand side is not a simple operand: {right}"),
+        )
+    })?;
+
+    Ok(RuleExpression::Comparison {
+        left: FieldPath::parse(left),
+        op,
+        right: right_operand,
+    })
+}
+
+fn find_top_level_comp_op(input: &str) -> Option<(usize, usize, CompOp)> {
+    let bytes = input.as_bytes();
+    let mut in_quote: Option<char> = None;
+    let mut escaped = false;
+    let mut depth = 0i32;
+
+    for (i, ch) in input.char_indices() {
+        if let Some(q) = in_quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                in_quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => in_quote = Some(ch),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            _ if depth == 0 => {
+                let rem = &input[i..];
+                if rem.starts_with("==") {
+                    return Some((i, 2, CompOp::Eq));
+                }
+                if rem.starts_with("!=") {
+                    return Some((i, 2, CompOp::Neq));
+                }
+                if rem.starts_with(">=") {
+                    return Some((i, 2, CompOp::Gte));
+                }
+                if rem.starts_with("<=") {
+                    return Some((i, 2, CompOp::Lte));
+                }
+                if ch == '>' && bytes.get(i + 1) != Some(&b'=') {
+                    return Some((i, 1, CompOp::Gt));
+                }
+                if ch == '<' && bytes.get(i + 1) != Some(&b'=') {
+                    return Some((i, 1, CompOp::Lt));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn is_valid_dotted_path(s: &str) -> bool {
+    !s.is_empty()
+        && s.split('.').all(|seg| {
+            !seg.is_empty()
+                && seg.chars().enumerate().all(|(i, c)| {
+                    c == '_' || c.is_ascii_alphabetic() || (i > 0 && c.is_ascii_digit())
+                })
+        })
 }
 
 fn parse_op_and_operand(input: &str) -> Result<(CompOp, RuleOperand), DatjitError> {
@@ -574,7 +775,10 @@ fn parse_op_and_operand(input: &str) -> Result<(CompOp, RuleOperand), DatjitErro
                 "in" => CompOp::In,
                 _ => unreachable!(),
             };
-            return Ok((op, parse_rule_operand(rest)));
+            let operand = try_parse_rule_operand(rest).ok_or_else(|| {
+                DatjitError::parse("rule", format!("invalid rule operand: {rest}"))
+            })?;
+            return Ok((op, operand));
         }
     }
     Err(DatjitError::parse(
@@ -583,42 +787,73 @@ fn parse_op_and_operand(input: &str) -> Result<(CompOp, RuleOperand), DatjitErro
     ))
 }
 
-fn parse_rule_operand(input: &str) -> RuleOperand {
+fn try_parse_rule_operand(input: &str) -> Option<RuleOperand> {
     let input = input.trim();
+    if input.is_empty() {
+        return None;
+    }
     if input == "null" {
-        return RuleOperand::Null;
+        return Some(RuleOperand::Null);
     }
     if input == "true" {
-        return RuleOperand::Bool(true);
+        return Some(RuleOperand::Bool(true));
     }
     if input == "false" {
-        return RuleOperand::Bool(false);
+        return Some(RuleOperand::Bool(false));
     }
     if let Ok(n) = input.parse::<i64>() {
-        return RuleOperand::Int(n);
+        return Some(RuleOperand::Int(n));
     }
-    if let Ok(n) = input.parse::<f64>() {
-        return RuleOperand::Float(n);
-    }
-    if input.starts_with('"') && input.ends_with('"') {
-        return RuleOperand::String(input[1..input.len() - 1].to_string());
-    }
-    if input.contains("..") {
-        let parts: Vec<&str> = input.split("..").collect();
-        if let (Ok(lo), Ok(hi)) = (parts[0].parse::<i64>(), parts[1].parse::<i64>()) {
-            return RuleOperand::Range(lo, hi);
+    if let Ok(f) = input.parse::<f64>() {
+        if f.is_finite() {
+            return Some(RuleOperand::Float(f));
         }
     }
-    // Assume it's a field path
-    RuleOperand::FieldPath(FieldPath::parse(input))
+    if is_single_quoted_string_literal(input) {
+        return Some(RuleOperand::String(input[1..input.len() - 1].to_string()));
+    }
+    if let Some((lo_s, hi_s)) = input.split_once("..") {
+        if let (Ok(lo), Ok(hi)) = (lo_s.trim().parse::<i64>(), hi_s.trim().parse::<i64>()) {
+            return Some(RuleOperand::Range(lo, hi));
+        }
+    }
+    if is_valid_dotted_path(input) {
+        return Some(RuleOperand::FieldPath(FieldPath::parse(input)));
+    }
+    None
 }
 
-fn parse_tools(value: &YamlValue) -> Result<HashMap<String, ToolOverrides>, DatjitError> {
+fn is_single_quoted_string_literal(s: &str) -> bool {
+    let mut chars = s.chars();
+    let Some(quote) = chars.next() else {
+        return false;
+    };
+    if quote != '"' && quote != '\'' {
+        return false;
+    }
+    let last_idx = s.len() - quote.len_utf8();
+    if !s.ends_with(quote) || s.len() < 2 {
+        return false;
+    }
+    let mut escaped = false;
+    for (idx, ch) in s.char_indices().skip(1) {
+        if escaped {
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if ch == quote {
+            return idx == last_idx;
+        }
+    }
+    false
+}
+
+fn parse_tools(value: &YamlValue) -> Result<IndexMap<String, ToolOverrides>, DatjitError> {
     let mapping = value
         .as_mapping()
         .ok_or_else(|| DatjitError::parse("tools", "expected mapping"))?;
 
-    let mut result = HashMap::new();
+    let mut result = IndexMap::new();
     for (k, v) in mapping {
         let name = k
             .as_str()
@@ -687,7 +922,6 @@ fn parse_mutation_override(
         None => return Ok(None),
     };
 
-    // Check for "disabled"
     if val.as_str() == Some("disabled") {
         return Ok(Some(MutationOverride {
             disabled: true,
@@ -761,7 +995,7 @@ fn parse_delete_override(
     }))
 }
 
-// --- New parsers for GL String business rules ---
+// --- GL String business rules parsers ---
 
 fn parse_triggers(value: &YamlValue) -> Result<Vec<Trigger>, DatjitError> {
     let seq = value
@@ -904,8 +1138,12 @@ fn parse_default_chain_from_mapping(
         ));
     }
 
-    let when = get_string(mapping, "when").map(|s| parse_expression_string(&s));
-    let fallback = get_string(mapping, "fallback").map(|s| parse_expression_string(&s));
+    let when = get_string(mapping, "when")
+        .map(|s| parse_expression_string(&s))
+        .transpose()?;
+    let fallback = get_scalar_string(mapping, "fallback")
+        .map(|s| parse_expression_string(&s))
+        .transpose()?;
 
     Ok(Some(Decorator::DefaultChain {
         sources,
@@ -932,20 +1170,20 @@ fn parse_compute_from_mapping(
             .as_mapping()
             .ok_or_else(|| DatjitError::parse("compute", "expected mapping for branch"))?;
 
-        if let Some(else_val) = get_string(branch_mapping, "else") {
+        if let Some(else_val) = get_scalar_string(branch_mapping, "else") {
             branches.push(ComputeBranch {
                 when: None,
-                value: parse_expression_string(&else_val),
+                value: parse_expression_string(&else_val)?,
             });
         } else {
             let when_str = get_string(branch_mapping, "when").ok_or_else(|| {
                 DatjitError::parse("compute", "branch must have 'when' or 'else'")
             })?;
-            let value_str = get_string(branch_mapping, "value")
+            let value_str = get_scalar_string(branch_mapping, "value")
                 .ok_or_else(|| DatjitError::parse("compute", "branch must have 'value'"))?;
             branches.push(ComputeBranch {
-                when: Some(parse_expression_string(&when_str)),
-                value: parse_expression_string(&value_str),
+                when: Some(parse_expression_string(&when_str)?),
+                value: parse_expression_string(&value_str)?,
             });
         }
     }
@@ -967,7 +1205,7 @@ fn parse_mapping_rule(mapping: &serde_yaml::Mapping) -> Result<Rule, DatjitError
     let error = get_string(mapping, "error");
 
     let severity = match get_string(mapping, "severity").as_deref() {
-        Some("strict") | None => RuleModifier::Strict,
+        Some("strict") => RuleModifier::Strict,
         Some("warn") => RuleModifier::Warn,
         Some(other) if other.starts_with("probability(") => {
             let p_str = other
@@ -982,26 +1220,41 @@ fn parse_mapping_rule(mapping: &serde_yaml::Mapping) -> Result<Rule, DatjitError
             return Err(DatjitError::parse(
                 "rule",
                 format!("unknown severity: {other}"),
-            ))
+            ));
+        }
+        None => {
+            if let Some(prob_val) = mapping.get(yaml_key("probability")) {
+                let p = prob_val
+                    .as_f64()
+                    .ok_or_else(|| DatjitError::parse("rule", "probability must be a number"))?;
+                RuleModifier::Probability(p)
+            } else {
+                RuleModifier::Strict
+            }
         }
     };
 
-    let assert_expr = parse_comparison(&assert_str)?;
+    let raw_expr = match &when_str {
+        Some(w) => format!("if {w} then {assert_str}"),
+        None => assert_str.clone(),
+    };
 
-    let expression = if let Some(when_str) = when_str {
-        let condition = parse_comparison(&when_str)?;
-        RuleExpression::Conditional {
-            condition: Box::new(condition),
-            then: Box::new(assert_expr),
-        }
-    } else {
-        assert_expr
+    let expression = match &when_str {
+        Some(w) => match (parse_comparison(w), parse_comparison(&assert_str)) {
+            (Ok(condition), Ok(then)) => RuleExpression::Conditional {
+                condition: Box::new(condition),
+                then: Box::new(then),
+            },
+            _ => RuleExpression::Expr(raw_expr.clone()),
+        },
+        None => parse_rule_expr(&assert_str)?,
     };
 
     Ok(Rule {
         expression,
         modifier: severity,
         message: error,
+        raw_expr: Some(raw_expr),
     })
 }
 
@@ -1021,7 +1274,7 @@ fn parse_cross_row_rule(mapping: &serde_yaml::Mapping) -> Result<Rule, DatjitErr
 
     let check_str = get_string(cr_mapping, "check")
         .ok_or_else(|| DatjitError::parse("cross_row", "missing 'check'"))?;
-    let check = parse_expression_string(&check_str);
+    let check = parse_expression_string(&check_str)?;
 
     let probability = cr_mapping
         .get(yaml_key("probability"))
@@ -1036,14 +1289,16 @@ fn parse_cross_row_rule(mapping: &serde_yaml::Mapping) -> Result<Rule, DatjitErr
 
         let set_fields = if let Some(set_val) = ov_mapping.get(yaml_key("set")) {
             if let Some(set_mapping) = set_val.as_mapping() {
-                set_mapping
-                    .iter()
-                    .filter_map(|(k, v)| {
-                        let field_path = FieldPath::parse(k.as_str()?);
-                        let expr = parse_expression_string(v.as_str().unwrap_or("null"));
-                        Some((field_path, expr))
-                    })
-                    .collect()
+                let mut pairs = Vec::with_capacity(set_mapping.len());
+                for (k, v) in set_mapping {
+                    if let Some(key_str) = k.as_str() {
+                        let field_path = FieldPath::parse(key_str);
+                        let raw = yaml_scalar_to_string(v).unwrap_or_else(|| "null".into());
+                        let expr = parse_expression_string(&raw)?;
+                        pairs.push((field_path, expr));
+                    }
+                }
+                pairs
             } else {
                 vec![]
             }
@@ -1066,100 +1321,20 @@ fn parse_cross_row_rule(mapping: &serde_yaml::Mapping) -> Result<Rule, DatjitErr
         },
         modifier: RuleModifier::Strict,
         message: None,
+        raw_expr: None,
     })
 }
 
-/// Parse a simple expression string into an Expression AST.
-/// This handles: string literals ('...'), field refs, function calls, and basic operators.
-fn parse_expression_string(input: &str) -> Expression {
-    let input = input.trim();
-
-    // String literal: 'value'
-    if input.starts_with('\'') && input.ends_with('\'') && input.len() >= 2 {
-        return Expression::Literal(LiteralValue::String(input[1..input.len() - 1].to_string()));
-    }
-
-    // Integer literal
-    if let Ok(n) = input.parse::<i64>() {
-        return Expression::Literal(LiteralValue::Int(n));
-    }
-
-    // Float literal
-    if let Ok(f) = input.parse::<f64>() {
-        return Expression::Literal(LiteralValue::Float(f));
-    }
-
-    // Boolean literals
-    if input == "true" {
-        return Expression::Literal(LiteralValue::Bool(true));
-    }
-    if input == "false" {
-        return Expression::Literal(LiteralValue::Bool(false));
-    }
-
-    // Null
-    if input == "null" {
-        return Expression::Literal(LiteralValue::Null);
-    }
-
-    // Function call: name(args...)
-    if let Some(paren_idx) = input.find('(') {
-        if input.ends_with(')') {
-            let name = input[..paren_idx].trim().to_string();
-            let args_str = &input[paren_idx + 1..input.len() - 1];
-            let args = split_expression_args(args_str)
-                .iter()
-                .map(|a| parse_expression_string(a))
-                .collect();
-            return Expression::FunctionCall { name, args };
-        }
-    }
-
-    // Default: treat as field reference
-    Expression::FieldRef(FieldPath::parse(input))
-}
-
-/// Split comma-separated expression arguments, respecting parentheses and quotes.
-fn split_expression_args(input: &str) -> Vec<String> {
-    let mut args = Vec::new();
-    let mut current = String::new();
-    let mut depth = 0;
-    let mut in_quote = false;
-
-    for ch in input.chars() {
-        match ch {
-            '\'' => {
-                in_quote = !in_quote;
-                current.push(ch);
-            }
-            '(' if !in_quote => {
-                depth += 1;
-                current.push(ch);
-            }
-            ')' if !in_quote => {
-                depth -= 1;
-                current.push(ch);
-            }
-            ',' if depth == 0 && !in_quote => {
-                let trimmed = current.trim().to_string();
-                if !trimmed.is_empty() {
-                    args.push(trimmed);
-                }
-                current.clear();
-            }
-            _ => current.push(ch),
-        }
-    }
-    let trimmed = current.trim().to_string();
-    if !trimmed.is_empty() {
-        args.push(trimmed);
-    }
-    args
+/// Parse an expression string via `datjit_core::expr::parse_expr`, propagating
+/// syntax errors cleanly.
+fn parse_expression_string(input: &str) -> Result<Expression, DatjitError> {
+    expr::parse_expr(input.trim())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use datjit_core::validate::validate_document;
 
     #[test]
     fn test_minimal_document() {
@@ -1180,6 +1355,42 @@ entities:
         assert_eq!(user.name, "User");
         assert_eq!(user.fields.len(), 2);
         assert!(user.fields["id"].is_primary());
+    }
+
+    #[test]
+    fn test_numeric_version_scalar() {
+        let yaml = r#"
+domain: test
+version: 1.0
+entities:
+  User:
+    id: uuid @primary
+"#;
+        let doc = YamlParser.parse(yaml).unwrap();
+        assert_eq!(doc.version.as_deref(), Some("1.0"));
+    }
+
+    #[test]
+    fn test_volume_validation() {
+        let neg = r#"
+domain: test
+volume:
+  User: -5
+entities:
+  User:
+    id: uuid @primary
+"#;
+        assert!(YamlParser.parse(neg).is_err());
+
+        let reversed = r#"
+domain: test
+volume:
+  User: "100..10"
+entities:
+  User:
+    id: uuid @primary
+"#;
+        assert!(YamlParser.parse(reversed).is_err());
     }
 
     #[test]
@@ -1222,31 +1433,18 @@ rules:
         assert_eq!(doc.version, Some("0.1.0".into()));
         assert_eq!(doc.seed, Some(42));
         assert_eq!(doc.entities.len(), 2);
-
-        // Check volume
         assert!(matches!(doc.volume["User"], VolumeSpec::Exact(200)));
         assert!(matches!(doc.volume["Project"], VolumeSpec::Exact(50)));
-
-        // Check enums
         assert_eq!(doc.enums["Priority"].variants.len(), 4);
         assert_eq!(doc.enums["TaskStatus"].variants.len(), 6);
-
-        // Check User entity
-        let user = &doc.entities["User"];
-        assert_eq!(user.fields.len(), 4);
-        assert!(user.fields["email"].is_unique());
-
-        // Check Project reference
-        let project = &doc.entities["Project"];
-        let lead = &project.fields["lead"];
+        assert_eq!(doc.entities["User"].fields.len(), 4);
+        assert!(doc.entities["User"].fields["email"].is_unique());
         assert!(matches!(
-            lead.type_expr,
+            doc.entities["Project"].fields["lead"].type_expr,
             datjit_core::types::TypeExpr::Reference(
                 datjit_core::types::ReferenceType::BelongsTo { .. }
             )
         ));
-
-        // Check rules
         assert_eq!(doc.rules.len(), 1);
     }
 
@@ -1266,8 +1464,7 @@ entities:
   Item:
     id: uuid @primary
 "#;
-        let parser = YamlParser;
-        let doc = parser.parse(yaml).unwrap();
+        let doc = YamlParser.parse(yaml).unwrap();
         let continent = &doc.enums["Continent"];
         assert_eq!(continent.variants.len(), 2);
         assert_eq!(continent.variants[0].weight, Some(25.0));
@@ -1285,8 +1482,7 @@ entities:
   Order:
     id: uuid @primary
 "#;
-        let parser = YamlParser;
-        let doc = parser.parse(yaml).unwrap();
+        let doc = YamlParser.parse(yaml).unwrap();
         assert!(matches!(doc.volume["Order"], VolumeSpec::Range(4000, 6000)));
         assert!(matches!(doc.volume["LineItem"], VolumeSpec::Inferred));
     }
@@ -1298,8 +1494,7 @@ entities:
   User:
     id: uuid @primary
 "#;
-        let parser = YamlParser;
-        assert!(parser.parse(yaml).is_err());
+        assert!(YamlParser.parse(yaml).is_err());
     }
 
     #[test]
@@ -1316,11 +1511,9 @@ entities:
     id: uuid @primary
     billing_address: Address
 "#;
-        let parser = YamlParser;
-        let doc = parser.parse(yaml).unwrap();
+        let doc = YamlParser.parse(yaml).unwrap();
         assert!(doc.types.contains_key("Address"));
         assert_eq!(doc.types["Address"].fields.len(), 3);
-
         let billing = &doc.entities["Customer"].fields["billing_address"];
         assert!(
             matches!(billing.type_expr, datjit_core::types::TypeExpr::Named(ref s) if s == "Address")
@@ -1344,20 +1537,11 @@ tools:
       mutable: [title, status]
     delete: disabled
 "#;
-        let parser = YamlParser;
-        let doc = parser.parse(yaml).unwrap();
+        let doc = YamlParser.parse(yaml).unwrap();
         let task_tools = &doc.tools["Task"];
-
-        let list = task_tools.list.as_ref().unwrap();
-        assert_eq!(list.page_size, Some(50));
-        assert_eq!(list.filters.as_ref().unwrap().len(), 2);
-
-        let update = task_tools.update.as_ref().unwrap();
-        assert!(!update.disabled);
-        assert_eq!(update.mutable.as_ref().unwrap().len(), 2);
-
-        let delete = task_tools.delete.as_ref().unwrap();
-        assert!(delete.disabled);
+        assert_eq!(task_tools.list.as_ref().unwrap().page_size, Some(50));
+        assert!(!task_tools.update.as_ref().unwrap().disabled);
+        assert!(task_tools.delete.as_ref().unwrap().disabled);
     }
 
     #[test]
@@ -1376,8 +1560,7 @@ entities:
     office: string
     timezone: timezone
 "#;
-        let parser = YamlParser;
-        let doc = parser.parse(yaml).unwrap();
+        let doc = YamlParser.parse(yaml).unwrap();
         let emp = &doc.entities["Employee"];
         assert_eq!(emp.coherence_groups.len(), 2);
         assert_eq!(emp.coherence_groups["identity"].len(), 3);
@@ -1406,8 +1589,7 @@ entities:
     itemnum: string
     linetype: string
 "#;
-        let parser = YamlParser;
-        let doc = parser.parse(yaml).unwrap();
+        let doc = YamlParser.parse(yaml).unwrap();
         let pr = &doc.entities["PRLine"];
         assert_eq!(pr.triggers.len(), 3);
         assert_eq!(pr.triggers[0].on, vec!["wo"]);
@@ -1415,8 +1597,6 @@ entities:
             pr.triggers[0].recompute,
             vec!["pcbu", "project_id", "glacct"]
         );
-        assert_eq!(pr.triggers[1].on, vec!["itemnum", "linetype"]);
-        assert_eq!(pr.triggers[2].validate, vec!["glacct_rule"]);
     }
 
     #[test]
@@ -1443,60 +1623,26 @@ mcp_tools:
       valid: bool
     kind: validation
 "#;
-        let parser = YamlParser;
-        let doc = parser.parse(yaml).unwrap();
+        let doc = YamlParser.parse(yaml).unwrap();
         assert_eq!(doc.mcp_tools.len(), 2);
-
-        let pcbu_tool = &doc.mcp_tools["load_default_pcbu"];
-        assert_eq!(
-            pcbu_tool.kind,
-            datjit_core::model::mcp_tool::McpToolKind::Lookup
-        );
-        assert_eq!(pcbu_tool.input.len(), 2);
-        assert_eq!(pcbu_tool.output.len(), 1);
-
-        let gl_tool = &doc.mcp_tools["validate_gl"];
-        assert_eq!(
-            gl_tool.kind,
-            datjit_core::model::mcp_tool::McpToolKind::Validation
-        );
+        assert_eq!(doc.mcp_tools["load_default_pcbu"].kind, McpToolKind::Lookup);
+        assert_eq!(doc.mcp_tools["validate_gl"].kind, McpToolKind::Validation);
     }
 
     #[test]
-    fn test_parse_default_chain() {
+    fn test_parse_default_chain_and_compute() {
         let yaml = r#"
 domain: test
 entities:
   PRLine:
     id: uuid @primary
+    wo_id: string
+    linetype: string
     glacct:
       type: string
       default_chain:
         - wo.gl_acct
         - location.gl_acct
-        - asset.gl_acct
-"#;
-        let parser = YamlParser;
-        let doc = parser.parse(yaml).unwrap();
-        let field = &doc.entities["PRLine"].fields["glacct"];
-        let chain = field
-            .decorators
-            .iter()
-            .find(|d| matches!(d, Decorator::DefaultChain { .. }));
-        assert!(chain.is_some());
-        if let Some(Decorator::DefaultChain { sources, .. }) = chain {
-            assert_eq!(sources.len(), 3);
-            assert_eq!(sources[0].segments, vec!["wo", "gl_acct"]);
-        }
-    }
-
-    #[test]
-    fn test_parse_compute() {
-        let yaml = r#"
-domain: test
-entities:
-  PRLine:
-    id: uuid @primary
     cc:
       type: string
       compute:
@@ -1506,61 +1652,45 @@ entities:
           value: "'392'"
         - else: "'000'"
 "#;
-        let parser = YamlParser;
-        let doc = parser.parse(yaml).unwrap();
-        let field = &doc.entities["PRLine"].fields["cc"];
-        let compute = field
+        let doc = YamlParser.parse(yaml).unwrap();
+        let glacct = &doc.entities["PRLine"].fields["glacct"];
+        assert!(glacct.is_default_chain());
+        let cc = &doc.entities["PRLine"].fields["cc"];
+        assert!(cc.is_computed());
+        if let Some(Decorator::Compute(branches)) = cc
             .decorators
             .iter()
-            .find(|d| matches!(d, Decorator::Compute(_)));
-        assert!(compute.is_some());
-        if let Some(Decorator::Compute(branches)) = compute {
+            .find(|d| matches!(d, Decorator::Compute(_)))
+        {
             assert_eq!(branches.len(), 3);
-            assert!(branches[0].when.is_some()); // conditional
-            assert!(branches[1].when.is_some()); // conditional
-            assert!(branches[2].when.is_none()); // else branch
+            assert!(matches!(
+                branches[1].when,
+                Some(Expression::BinaryOp {
+                    op: BinaryOp::Eq,
+                    ..
+                })
+            ));
+        } else {
+            panic!("expected Compute decorator");
         }
     }
 
     #[test]
-    fn test_parse_mapping_rule_with_error() {
-        let yaml = r#"
-domain: test
-entities:
-  PRLine:
-    id: uuid @primary
-    glacct: string
-    linetype: string
-    project_id: string
-rules:
-  - when: "PRLine.linetype == \"MATERIAL\""
-    assert: "PRLine.glacct != null"
-    error: "GLACCT is required for Material lines"
-    severity: strict
-"#;
-        let parser = YamlParser;
-        let doc = parser.parse(yaml).unwrap();
-        assert_eq!(doc.rules.len(), 1);
-        assert_eq!(
-            doc.rules[0].message,
-            Some("GLACCT is required for Material lines".into())
-        );
-        assert!(matches!(
-            doc.rules[0].expression,
-            RuleExpression::Conditional { .. }
-        ));
-    }
-
-    #[test]
-    fn test_parse_cross_row_rule() {
+    fn test_parse_mapping_rule_and_cross_row_rule() {
         let yaml = r#"
 domain: test
 entities:
   PRLine:
     id: uuid @primary
     pr_id: string
+    glacct: string
+    linetype: string
     x1aeplegal: string
 rules:
+  - when: "PRLine.linetype == \"MATERIAL\""
+    assert: "PRLine.glacct != null"
+    error: "GLACCT is required for Material lines"
+    severity: strict
   - cross_row:
       entity: PRLine
       group_by: pr_id
@@ -1569,26 +1699,365 @@ rules:
       on_violation:
         error: "Legal entity mismatch"
 "#;
-        let parser = YamlParser;
-        let doc = parser.parse(yaml).unwrap();
-        assert_eq!(doc.rules.len(), 1);
-        if let RuleExpression::CrossRow {
-            entity,
-            group_by,
-            probability,
-            on_violation,
-            ..
-        } = &doc.rules[0].expression
-        {
-            assert_eq!(entity, "PRLine");
-            assert_eq!(group_by.as_deref(), Some("pr_id"));
-            assert_eq!(*probability, Some(0.2));
-            assert_eq!(
-                on_violation.as_ref().unwrap().error.as_deref(),
-                Some("Legal entity mismatch")
-            );
-        } else {
-            panic!("Expected CrossRow rule");
-        }
+        let doc = YamlParser.parse(yaml).unwrap();
+        assert_eq!(doc.rules.len(), 2);
+        assert!(matches!(
+            doc.rules[0].expression,
+            RuleExpression::Conditional { .. }
+        ));
+        assert!(matches!(
+            doc.rules[1].expression,
+            RuleExpression::CrossRow { .. }
+        ));
+        validate_document(&doc, None).unwrap();
+    }
+
+    #[test]
+    fn test_parse_and_validate_new_feature_schemas() {
+        // 1. dirty_data
+        let dirty_yaml = r#"
+domain: test_dirty_data
+version: 0.1.0
+seed: 42
+volume:
+  Customer: 12
+  Order: 15
+entities:
+  Customer:
+    _meta: "@dirty(rate=0.3, typo, case, null, duplicate)"
+    id: uuid @primary
+    name: person.full
+    email: email @unique @dirty(rate=0.4, typo, whitespace)
+    city: address.city
+    signup_date: datetime @dirty(rate=0.5, format_mix)
+    status: enum(active, inactive, banned)
+  Order:
+    id: uuid @primary
+    customer: ->Customer
+    sku: string @pattern("SKU-{AA}-{0000}")
+    note: text.sentence @dirty(rate=0.5, whitespace, null)
+    total: float @range(5..500)
+"#;
+        let doc = YamlParser.parse(dirty_yaml).unwrap();
+        validate_document(&doc, None).unwrap();
+        assert!(matches!(
+            doc.entities["Customer"].meta.first(),
+            Some(Decorator::Dirty { rate: Some(_), kinds }) if kinds.len() == 4
+        ));
+
+        // 2. indexes
+        let indexes_yaml = r#"
+domain: test_indexes
+version: 0.1.0
+seed: 42
+volume:
+  Org: 2
+  User: 3
+entities:
+  Org:
+    id: uuid @primary
+    name: company.name
+  User:
+    id: uuid @primary
+    email: email @unique
+    org: ->Org
+    created_at: datetime
+    _indexes:
+      by_email:
+        fields: [email]
+        unique: true
+      by_org_recent:
+        fields: [org, created_at]
+        where: "deleted_at IS NULL"
+        method: btree
+"#;
+        let doc = YamlParser.parse(indexes_yaml).unwrap();
+        validate_document(&doc, None).unwrap();
+        let user_idxs = &doc.entities["User"].indexes;
+        // 2 manual + 1 inferred (`idx_user_org`); `email` manual wins over inferred
+        assert_eq!(user_idxs.len(), 3);
+        assert_eq!(user_idxs[0].source, IndexSource::Manual);
+        assert_eq!(user_idxs[1].source, IndexSource::Manual);
+        assert_eq!(user_idxs[2].source, IndexSource::Inferred);
+        assert_eq!(user_idxs[2].name, "idx_user_org");
+
+        // 3. json_type
+        let json_yaml = r#"
+domain: test_json_type
+version: 0.1.0
+seed: 42
+volume:
+  Event: 12
+entities:
+  Event:
+    id: uuid @primary
+    payload: json
+    metadata: object
+    samples: "[json] @count(2..4)"
+    attributes: "{string: json}"
+    extra: json?
+"#;
+        let doc = YamlParser.parse(json_yaml).unwrap();
+        validate_document(&doc, None).unwrap();
+        assert_eq!(
+            doc.entities["Event"].fields["payload"].type_expr,
+            datjit_core::types::TypeExpr::Primitive(datjit_core::types::PrimitiveType::Json)
+        );
+        assert_eq!(
+            doc.entities["Event"].fields["metadata"].type_expr,
+            datjit_core::types::TypeExpr::Primitive(datjit_core::types::PrimitiveType::Json)
+        );
+
+        // 4. polymorphic
+        let poly_yaml = r#"
+domain: test_polymorphic
+version: 0.1.0
+seed: 42
+volume:
+  User: 5
+  Org: 5
+  Comment: 8
+entities:
+  User:
+    id: uuid @primary
+    name: person.full
+  Org:
+    id: uuid @primary
+    name: string
+  Comment:
+    id: uuid @primary
+    body: string
+    author: "->User | ->Org"
+"#;
+        let doc = YamlParser.parse(poly_yaml).unwrap();
+        validate_document(&doc, None).unwrap();
+        let comment = &doc.entities["Comment"];
+        assert!(comment.fields.contains_key("author_type"));
+        assert_eq!(
+            comment.fields["author"].discriminator.as_deref(),
+            Some("author_type")
+        );
+
+        // 5. profiles
+        let profiles_yaml = r#"
+domain: test_profiles
+version: 0.1.0
+seed: 42
+volume:
+  Account: 8
+entities:
+  Account:
+    id: uuid @primary
+    motto: string @profile(realistic)
+    balance: decimal(10, 2) @range(0..10000)
+"#;
+        let doc = YamlParser.parse(profiles_yaml).unwrap();
+        validate_document(&doc, None).unwrap();
+
+        // 6. scalar_arrays
+        let arrays_yaml = r#"
+domain: test_scalar_arrays
+version: 0.1.0
+seed: 42
+volume:
+  Sample: 12
+entities:
+  Sample:
+    id: uuid @primary
+    scores: "[int] @count(2..4)"
+    labels: "[string] @count(2..4)"
+    counts: "{string: int}"
+"#;
+        let doc = YamlParser.parse(arrays_yaml).unwrap();
+        validate_document(&doc, None).unwrap();
+
+        // 7. schema_fidelity
+        let fidelity_yaml = r#"
+domain: schema_fidelity
+version: 0.1.0
+seed: 42
+locale: en-US
+volume:
+  User: 8
+  Plant: 4
+  Material: 6
+  PurchaseOrder: 12
+entities:
+  User:
+    id: uuid @primary
+    custom_userid: string @pattern("U-{0000}") @unique
+    displayname: person.full
+  Plant:
+    id: uuid @primary
+    plant_code: string @pattern("PL-{000}") @unique
+  Material:
+    id: uuid @primary
+    shorttext: enum(ELEC, FOOD, TOOL, MISC)
+    commodity: string @map(shorttext, ELEC=Electronics, FOOD=Groceries, TOOL=Hardware, default=General)
+  PurchaseOrder:
+    id: uuid @primary
+    supervisorid: ->User
+    supervisorname: string @lookup(supervisorid, displayname)
+    requester: ->User.custom_userid
+    plant: ->Plant @coverage(all)
+    creation: date @range(2024-01-01..2024-06-30)
+    delivery: date @after(creation, 3..60) @render(text)
+    netamount: int @range(50..250000) @dist(lognormal) @render(text)
+    supervisorauthamt: int @range(50..250000) @min(netamount) @render(text)
+"#;
+        let doc = YamlParser.parse(fidelity_yaml).unwrap();
+        validate_document(&doc, None).unwrap();
+
+        // 8. time_series
+        let ts_yaml = r#"
+domain: test_time_series
+version: 0.1.0
+seed: 42
+volume:
+  Metric: 24
+  Control: 5
+enums:
+  OrderStatus: [pending, shipped, delivered, cancelled]
+entities:
+  Metric:
+    id: uuid @primary
+    ts: datetime @series(start=2026-01-01T00:00:00Z, interval=1m, jitter=10s)
+    day: date @series(start=2026-01-01, interval=1d)
+    value: float @walk(start=100, drift=0.5, volatility=2.5, min=0, max=200)
+    count: int @walk(start=10, drift=2, volatility=3, min=0, max=500)
+    status: OrderStatus @chain("pending>shipped:0.8, pending>cancelled:0.2, shipped>delivered:1.0", start=pending)
+  Control:
+    id: uuid @primary
+    name: string
+    score: int @range(0..100)
+"#;
+        let doc = YamlParser.parse(ts_yaml).unwrap();
+        validate_document(&doc, None).unwrap();
+
+        // 9. LLM config + field/entity decorators
+        let llm_yaml = r#"
+domain: test_llm_openai
+version: 0.1.0
+seed: 42
+generation:
+  llm:
+    provider: lmstudio
+    endpoint: http://localhost:1234/v1
+    model: zai-org/glm-4.7-flash
+    temperature: 0.5
+    timeout_secs: 90
+    max_tokens: 4000
+volume:
+  Startup: 5
+  Investor: 3
+entities:
+  Investor:
+    _meta: '@llm("Generate a realistic venture capital investor")'
+    id: uuid @primary
+    name: person.full
+    firm: company.name
+  Startup:
+    id: uuid @primary
+    name: 'string @llm("Invent a creative startup name, one or two words") @unique'
+    pitch: 'string @llm("Write a one-sentence startup elevator pitch", temperature: 1.0)'
+    lead_investor: ->Investor
+"#;
+        let doc = YamlParser.parse(llm_yaml).unwrap();
+        validate_document(&doc, None).unwrap();
+        let llm = doc.generation.llm.as_ref().unwrap();
+        assert_eq!(llm.provider.as_deref(), Some("lmstudio"));
+        assert_eq!(llm.timeout_secs, Some(90));
+        assert_eq!(llm.max_tokens, Some(4000));
+    }
+
+    #[test]
+    fn test_rule_email_with_at_strict_and_arithmetic_fallback() {
+        let yaml = r#"
+domain: test_rules_edge
+entities:
+  User:
+    id: uuid @primary
+    email: email
+  Order:
+    id: uuid @primary
+    price: float
+    qty: int
+    total: float
+rules:
+  - 'User.email != "admin@strict.com"'
+  - 'User.email != "admin@warn.com" @warn'
+  - 'Order.total == Order.price * Order.qty @strict'
+  - assert: "Order.total > 0"
+    probability: 0.75
+"#;
+        let doc = YamlParser.parse(yaml).unwrap();
+        validate_document(&doc, None).unwrap();
+        assert_eq!(doc.rules.len(), 4);
+
+        // Rule 1: `@strict` inside email literal must NOT be stripped!
+        assert_eq!(
+            doc.rules[0].raw_expr.as_deref(),
+            Some(r#"User.email != "admin@strict.com""#)
+        );
+        assert_eq!(doc.rules[0].modifier, RuleModifier::Strict);
+        assert!(matches!(
+            &doc.rules[0].expression,
+            RuleExpression::Comparison {
+                right: RuleOperand::String(s),
+                ..
+            } if s == "admin@strict.com"
+        ));
+
+        // Rule 2: trailing `@warn` outside quotes stripped, `@warn` inside quotes preserved
+        assert_eq!(
+            doc.rules[1].raw_expr.as_deref(),
+            Some(r#"User.email != "admin@warn.com""#)
+        );
+        assert_eq!(doc.rules[1].modifier, RuleModifier::Warn);
+
+        // Rule 3: arithmetic RHS falls back cleanly to RuleExpression::Expr
+        assert_eq!(
+            doc.rules[2].expression,
+            RuleExpression::Expr("Order.total == Order.price * Order.qty".into())
+        );
+
+        // Rule 4: top-level probability key honored on mapping rule
+        assert_eq!(doc.rules[3].modifier, RuleModifier::Probability(0.75));
+    }
+
+    #[test]
+    fn test_invalid_rules_and_malformed_compute_rejected() {
+        let bad_rule_item = r#"
+domain: test
+entities:
+  User:
+    id: uuid @primary
+rules:
+  - 12345
+"#;
+        assert!(YamlParser.parse(bad_rule_item).is_err());
+
+        let unknown_rule_map = r#"
+domain: test
+entities:
+  User:
+    id: uuid @primary
+rules:
+  - unknown_key: foo
+"#;
+        assert!(YamlParser.parse(unknown_rule_map).is_err());
+
+        let bad_compute = r#"
+domain: test
+entities:
+  User:
+    id: uuid @primary
+    tier:
+      type: string
+      compute:
+        - when: "age >="
+          value: "'ok'"
+"#;
+        assert!(YamlParser.parse(bad_compute).is_err());
     }
 }

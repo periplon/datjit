@@ -88,6 +88,30 @@ impl SemanticType {
             None
         }
     }
+
+    /// Parse any lowercase identifier or lowercase dotted identifier (e.g. `custom.tag`
+    /// or `email`) into a SemanticType without restricting to built-in namespaces.
+    /// Validation against known semantic types and custom corpus overlays happens
+    /// later in `validate_document`.
+    pub fn parse_open(input: &str) -> Option<Self> {
+        if input.is_empty() {
+            return None;
+        }
+        let is_lower_ident = |seg: &str| {
+            !seg.is_empty()
+                && seg.chars().enumerate().all(|(i, c)| {
+                    c.is_ascii_lowercase() || c == '_' || (i > 0 && c.is_ascii_digit())
+                })
+        };
+        if !input.split('.').all(is_lower_ident) {
+            return None;
+        }
+        if let Some((ns, tag)) = input.split_once('.') {
+            Some(Self::new(ns, tag))
+        } else {
+            Some(Self::new(input, ""))
+        }
+    }
 }
 
 #[cfg(test)]

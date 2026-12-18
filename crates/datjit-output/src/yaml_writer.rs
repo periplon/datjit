@@ -94,6 +94,8 @@ fn value_to_yaml(value: &Value) -> serde_yaml::Value {
         Value::Bool(b) => serde_yaml::Value::Bool(*b),
         Value::Int(n) => serde_yaml::Value::Number(serde_yaml::Number::from(*n)),
         Value::Float(n) => serde_yaml::Value::Number(serde_yaml::Number::from(*n)),
+        Value::Decimal(d) => serde_yaml::from_str(&d.to_string())
+            .unwrap_or_else(|_| serde_yaml::Value::String(d.to_string())),
         Value::String(s) => serde_yaml::Value::String(s.clone()),
         Value::DateTime(s)
         | Value::Date(s)

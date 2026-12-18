@@ -342,6 +342,7 @@ mod tests {
             fields: field_map,
             coherence_groups: IndexMap::new(),
             triggers: Vec::new(),
+            indexes: Vec::new(),
         }
     }
 

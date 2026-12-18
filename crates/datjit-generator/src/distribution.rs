@@ -29,8 +29,8 @@ pub fn sample_distribution(
             let d = rand_distr::Geometric::new(*p).unwrap();
             d.sample(rng) as f64
         }
-        Distribution::Zipf { s } => {
-            let d = rand_distr::Zipf::new(1000u64, *s).unwrap();
+        Distribution::Zipf { s, n } => {
+            let d = rand_distr::Zipf::new(n.unwrap_or(1000u64), *s).unwrap();
             d.sample(rng)
         }
         Distribution::Bimodal { peaks } => {
@@ -178,7 +178,7 @@ mod tests {
     fn test_zipf() {
         let mut r = rng();
         for _ in 0..100 {
-            let v = sample_distribution(&Distribution::Zipf { s: 1.5 }, None, &mut r);
+            let v = sample_distribution(&Distribution::Zipf { s: 1.5, n: None }, None, &mut r);
             assert!(v >= 1.0);
         }
     }

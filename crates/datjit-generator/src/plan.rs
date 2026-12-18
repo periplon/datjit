@@ -34,7 +34,7 @@ fn build_dependency_graph(doc: &DdlDocument) -> HashMap<String, HashSet<String>>
         for field in entity.fields.values() {
             match &field.type_expr {
                 TypeExpr::Reference(ReferenceType::BelongsTo { target, .. })
-                | TypeExpr::Reference(ReferenceType::ManyToMany { target })
+                | TypeExpr::Reference(ReferenceType::ManyToMany { target, .. })
                     if doc.entities.contains_key(target) =>
                 {
                     entry.insert(target.clone());
@@ -167,6 +167,7 @@ mod tests {
                 "user",
                 TypeExpr::Reference(ReferenceType::BelongsTo {
                     target: "User".into(),
+                    target_field: None,
                     optional: false,
                 }),
             ),

@@ -540,6 +540,7 @@ mod tests {
                 "user",
                 TypeExpr::Reference(datjit_core::types::ReferenceType::BelongsTo {
                     target: "User".into(),
+                    target_field: None,
                     optional: false,
                 }),
             ),

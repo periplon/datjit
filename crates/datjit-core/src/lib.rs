@@ -1,5 +1,13 @@
 pub mod error;
+pub mod expr;
+pub mod introspect;
 pub mod model;
+pub mod normalize;
+pub mod plan;
 pub mod ports;
+pub mod render;
+pub mod rules;
+pub mod stateful;
 pub mod types;
+pub mod validate;
 pub mod value;

@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
@@ -19,30 +17,49 @@ pub struct DdlDocument {
     pub seed: Option<u64>,
     /// Default locale (default: "en-US")
     pub locale: String,
-    /// Volume configuration per entity
-    pub volume: HashMap<String, VolumeSpec>,
+    /// Volume configuration per entity (in definition order)
+    pub volume: IndexMap<String, VolumeSpec>,
     /// Generation configuration
     pub generation: GenerationConfig,
     /// Entity definitions in definition order
     pub entities: IndexMap<String, Entity>,
-    /// Named enum definitions
-    pub enums: HashMap<String, EnumDef>,
-    /// Reusable type definitions
-    pub types: HashMap<String, TypeDef>,
+    /// Named enum definitions in definition order
+    pub enums: IndexMap<String, EnumDef>,
+    /// Reusable type definitions in definition order
+    pub types: IndexMap<String, TypeDef>,
     /// Cross-entity rules
     pub rules: Vec<Rule>,
-    /// Tool overrides per entity
-    pub tools: HashMap<String, ToolOverrides>,
+    /// Tool overrides per entity in definition order
+    pub tools: IndexMap<String, ToolOverrides>,
     /// MCP tool declarations
     pub mcp_tools: IndexMap<String, McpToolDef>,
 }
 
 /// Volume specification for an entity.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VolumeSpec {
     Exact(usize),
     Range(usize, usize),
     Inferred, // ~ in the spec: inferred from relationships
+}
+
+/// LLM provider configuration block under `generation.llm`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LlmConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<usize>,
 }
 
 /// Generation configuration block.
@@ -50,11 +67,13 @@ pub enum VolumeSpec {
 pub struct GenerationConfig {
     pub seed: Option<u64>,
     pub locale: String,
-    pub locales: Option<HashMap<String, u32>>,
+    pub locales: Option<IndexMap<String, u32>>,
     pub null_strategy: NullStrategy,
     pub id_format: IdFormat,
     pub date_format: String,
     pub currency_format: CurrencyFormat,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub llm: Option<LlmConfig>,
 }
 
 impl Default for GenerationConfig {
@@ -67,6 +86,7 @@ impl Default for GenerationConfig {
             id_format: IdFormat::Uuid,
             date_format: "iso8601".into(),
             currency_format: CurrencyFormat::Decimal,
+            llm: None,
         }
     }
 }
@@ -123,7 +143,7 @@ pub struct MutationOverride {
     pub optional: Option<Vec<String>>,
     pub mutable: Option<Vec<String>>,
     pub immutable: Option<Vec<String>>,
-    pub defaults: Option<HashMap<String, String>>,
+    pub defaults: Option<IndexMap<String, String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -145,13 +165,13 @@ impl DdlDocument {
             version: None,
             seed: None,
             locale: "en-US".into(),
-            volume: HashMap::new(),
+            volume: IndexMap::new(),
             generation: GenerationConfig::default(),
             entities: IndexMap::new(),
-            enums: HashMap::new(),
-            types: HashMap::new(),
+            enums: IndexMap::new(),
+            types: IndexMap::new(),
             rules: Vec::new(),
-            tools: HashMap::new(),
+            tools: IndexMap::new(),
             mcp_tools: IndexMap::new(),
         }
     }
@@ -176,6 +196,7 @@ mod tests {
         assert_eq!(cfg.locale, "en-US");
         assert!(matches!(cfg.null_strategy, NullStrategy::Realistic));
         assert!(matches!(cfg.id_format, IdFormat::Uuid));
+        assert!(cfg.llm.is_none());
     }
 
     #[test]

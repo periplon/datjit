@@ -27,18 +27,21 @@ pub enum PrimitiveType {
     Bytes(Option<usize>),
     /// Explicit null
     Null,
-    /// Untyped / opaque JSON
+    /// Untyped / opaque value
     Any,
+    /// Free-form JSON object / blob (`json` or `object`)
+    Json,
 }
 
 impl PrimitiveType {
-    /// Try to parse a primitive type name, optionally with parameters.
+    /// Try to parse a bare primitive type name.
     /// Returns None if the name is not a known primitive.
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
             "string" => Some(PrimitiveType::String(None)),
             "int" => Some(PrimitiveType::Int(None)),
             "float" => Some(PrimitiveType::Float(None)),
+            "decimal" => Some(PrimitiveType::Decimal(10, 2)),
             "bool" => Some(PrimitiveType::Bool),
             "datetime" => Some(PrimitiveType::DateTime),
             "date" => Some(PrimitiveType::Date),
@@ -48,6 +51,7 @@ impl PrimitiveType {
             "bytes" => Some(PrimitiveType::Bytes(None)),
             "null" => Some(PrimitiveType::Null),
             "any" => Some(PrimitiveType::Any),
+            "json" | "object" => Some(PrimitiveType::Json),
             _ => None,
         }
     }
@@ -69,6 +73,8 @@ impl PrimitiveType {
                 | "null"
                 | "any"
                 | "decimal"
+                | "json"
+                | "object"
         )
     }
 }
@@ -89,6 +95,15 @@ mod tests {
         );
         assert_eq!(PrimitiveType::from_name("bool"), Some(PrimitiveType::Bool));
         assert_eq!(PrimitiveType::from_name("uuid"), Some(PrimitiveType::Uuid));
+        assert_eq!(
+            PrimitiveType::from_name("decimal"),
+            Some(PrimitiveType::Decimal(10, 2))
+        );
+        assert_eq!(PrimitiveType::from_name("json"), Some(PrimitiveType::Json));
+        assert_eq!(
+            PrimitiveType::from_name("object"),
+            Some(PrimitiveType::Json)
+        );
         assert_eq!(PrimitiveType::from_name("unknown"), None);
     }
 
@@ -96,6 +111,8 @@ mod tests {
     fn test_is_primitive_name() {
         assert!(PrimitiveType::is_primitive_name("string"));
         assert!(PrimitiveType::is_primitive_name("decimal"));
+        assert!(PrimitiveType::is_primitive_name("json"));
+        assert!(PrimitiveType::is_primitive_name("object"));
         assert!(!PrimitiveType::is_primitive_name("person"));
         assert!(!PrimitiveType::is_primitive_name("email"));
     }

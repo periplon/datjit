@@ -9,6 +9,79 @@ pub struct Rule {
     pub modifier: RuleModifier,
     /// Optional user-facing error message when the rule is violated.
     pub message: Option<String>,
+    /// Original raw rule expression string (without trailing modifier), when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_expr: Option<String>,
+}
+
+impl Rule {
+    /// Return the canonical expression string for this rule, or `None` for cross-row rules.
+    pub fn expr_string(&self) -> Option<String> {
+        if matches!(self.expression, RuleExpression::CrossRow { .. }) {
+            return None;
+        }
+        if let Some(raw) = &self.raw_expr {
+            return Some(raw.clone());
+        }
+        render_rule_expression(&self.expression)
+    }
+
+    /// Return whether this rule is a cross-row rule.
+    pub fn is_cross_row(&self) -> bool {
+        matches!(self.expression, RuleExpression::CrossRow { .. })
+    }
+}
+
+fn render_rule_expression(expr: &RuleExpression) -> Option<String> {
+    match expr {
+        RuleExpression::Comparison { left, op, right } => Some(format!(
+            "{} {} {}",
+            left.to_dotted(),
+            op.as_str(),
+            render_rule_operand(right)
+        )),
+        RuleExpression::Conditional { condition, then } => Some(format!(
+            "if {} then {}",
+            render_rule_expression(condition)?,
+            render_rule_expression(then)?
+        )),
+        RuleExpression::Aggregate {
+            func,
+            path,
+            op,
+            value,
+        } => Some(format!(
+            "{}({}) {} {}",
+            func.as_str(),
+            path.to_dotted(),
+            op.as_str(),
+            render_rule_operand(value)
+        )),
+        RuleExpression::UniqueComposite(paths) => {
+            let inner: Vec<String> = paths.iter().map(FieldPath::to_dotted).collect();
+            Some(format!("unique({})", inner.join(", ")))
+        }
+        RuleExpression::CountConstraint { path, op, value } => Some(format!(
+            "count({}) {} {}",
+            path.to_dotted(),
+            op.as_str(),
+            render_rule_operand(value)
+        )),
+        RuleExpression::Expr(s) => Some(s.clone()),
+        RuleExpression::CrossRow { .. } => None,
+    }
+}
+
+fn render_rule_operand(op: &RuleOperand) -> String {
+    match op {
+        RuleOperand::FieldPath(fp) => fp.to_dotted(),
+        RuleOperand::Int(n) => n.to_string(),
+        RuleOperand::Float(f) => f.to_string(),
+        RuleOperand::String(s) => format!("\"{s}\""),
+        RuleOperand::Bool(b) => b.to_string(),
+        RuleOperand::Null => "null".into(),
+        RuleOperand::Range(lo, hi) => format!("{lo}..{hi}"),
+    }
 }
 
 /// The parsed expression of a rule.
@@ -40,6 +113,8 @@ pub enum RuleExpression {
         op: CompOp,
         value: RuleOperand,
     },
+    /// General boolean expression rule (evaluated via `datjit_core::expr`).
+    Expr(String),
     /// Cross-row validation that runs after all rows of an entity are generated.
     CrossRow {
         entity: String,
@@ -73,7 +148,7 @@ pub enum RuleOperand {
 }
 
 /// Comparison operator.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CompOp {
     Eq,
     Neq,
@@ -84,14 +159,40 @@ pub enum CompOp {
     In,
 }
 
+impl CompOp {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            CompOp::Eq => "==",
+            CompOp::Neq => "!=",
+            CompOp::Lt => "<",
+            CompOp::Gt => ">",
+            CompOp::Lte => "<=",
+            CompOp::Gte => ">=",
+            CompOp::In => "in",
+        }
+    }
+}
+
 /// Aggregate function.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AggFunc {
     Sum,
     Count,
     Avg,
     Min,
     Max,
+}
+
+impl AggFunc {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            AggFunc::Sum => "sum",
+            AggFunc::Count => "count",
+            AggFunc::Avg => "avg",
+            AggFunc::Min => "min",
+            AggFunc::Max => "max",
+        }
+    }
 }
 
 /// Rule enforcement modifier.
@@ -126,7 +227,12 @@ mod tests {
             },
             modifier: RuleModifier::Strict,
             message: None,
+            raw_expr: None,
         };
         assert!(matches!(rule.expression, RuleExpression::Comparison { .. }));
+        assert_eq!(
+            rule.expr_string().as_deref(),
+            Some("Order.shipped_at > Order.placed_at")
+        );
     }
 }

@@ -506,7 +506,9 @@ fn generate_reference(
     ctx: &mut GenerationContext,
 ) -> Result<Value, DatjitError> {
     match ref_type {
-        ReferenceType::BelongsTo { target, optional } => {
+        ReferenceType::BelongsTo {
+            target, optional, ..
+        } => {
             let row_count = ctx.entity_rows(target).len();
             if row_count == 0 {
                 if *optional {
@@ -524,7 +526,7 @@ fn generate_reference(
                 .unwrap_or(Value::Null);
             Ok(Value::Ref(target.clone(), Box::new(pk_val)))
         }
-        ReferenceType::SelfRef { optional } => {
+        ReferenceType::SelfRef { optional, .. } => {
             let row_count = ctx.entity_rows(entity_name).len();
             if row_count == 0 || *optional && ctx.rng.gen_bool(0.7) {
                 return Ok(Value::Null);
