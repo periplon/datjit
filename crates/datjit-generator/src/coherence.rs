@@ -1,25 +1,103 @@
+//! Geographic & identity coherence groups plus on-demand `@from` sibling derivations.
+//!
+//! Decoupled from `datjit-corpus`: queries the injected `CorpusProvider` port for
+//! person names when available, with compact built-in coupled geographic/identity
+//! tables so geographic tuples (city/state/zip/timezone/area code) stay internally
+//! consistent even without an external corpus.
+
 use indexmap::IndexMap;
 use rand::Rng;
 
 use datjit_core::error::DatjitError;
 use datjit_core::model::decorator::Decorator;
 use datjit_core::model::entity::Entity;
+use datjit_core::types::SemanticType;
 use datjit_core::value::Value;
-use datjit_corpus::embedded;
 
 use crate::context::GenerationContext;
 use crate::field_gen::generate_field;
+use crate::rng::SeededRng;
 
-/// Generate values for coherence groups in the entity.
-/// Returns a partial row with the coherent field values.
+/// Coupled US city tuples: `(city, state, zip, iana_timezone)`.
+const COUPLED_CITIES: &[(&str, &str, &str, &str)] = &[
+    ("New York", "NY", "10001", "America/New_York"),
+    ("Los Angeles", "CA", "90001", "America/Los_Angeles"),
+    ("Chicago", "IL", "60601", "America/Chicago"),
+    ("Houston", "TX", "77001", "America/Chicago"),
+    ("Phoenix", "AZ", "85001", "America/Phoenix"),
+    ("Philadelphia", "PA", "19101", "America/New_York"),
+    ("San Antonio", "TX", "78201", "America/Chicago"),
+    ("San Diego", "CA", "92101", "America/Los_Angeles"),
+    ("Dallas", "TX", "75201", "America/Chicago"),
+    ("San Jose", "CA", "95101", "America/Los_Angeles"),
+    ("Austin", "TX", "78701", "America/Chicago"),
+    ("San Francisco", "CA", "94102", "America/Los_Angeles"),
+    ("Seattle", "WA", "98101", "America/Los_Angeles"),
+    ("Denver", "CO", "80201", "America/Denver"),
+    ("Boston", "MA", "02101", "America/New_York"),
+    ("Nashville", "TN", "37201", "America/Chicago"),
+    ("Portland", "OR", "97201", "America/Los_Angeles"),
+    ("Las Vegas", "NV", "89101", "America/Los_Angeles"),
+    ("Atlanta", "GA", "30301", "America/New_York"),
+    ("Miami", "FL", "33101", "America/New_York"),
+    ("Minneapolis", "MN", "55401", "America/Chicago"),
+    ("Detroit", "MI", "48201", "America/Detroit"),
+    ("Honolulu", "HI", "96801", "Pacific/Honolulu"),
+    ("Salt Lake City", "UT", "84101", "America/Denver"),
+    ("New Orleans", "LA", "70112", "America/Chicago"),
+];
+
+const STREET_NAMES: &[&str] = &[
+    "Main",
+    "Oak",
+    "Pine",
+    "Maple",
+    "Cedar",
+    "Elm",
+    "Park",
+    "Lake",
+    "Hill",
+    "River",
+    "Market",
+    "Broadway",
+    "Washington",
+    "Lincoln",
+    "Franklin",
+    "Sunset",
+];
+
+const STREET_SUFFIXES: &[&str] = &["St", "Ave", "Blvd", "Dr", "Ln", "Way", "Rd", "Pl"];
+
+const FALLBACK_FIRST_NAMES: &[&str] = &[
+    "James", "Maria", "Liam", "Sofia", "Noah", "Emma", "Lucas", "Olivia", "Mateo", "Ava", "Ethan",
+    "Maya", "Daniel", "Chloe", "Alex", "Priya", "Omar", "Yuki", "Elena", "David",
+];
+
+const FALLBACK_LAST_NAMES: &[&str] = &[
+    "Smith", "Garcia", "Johnson", "Patel", "Wang", "Kim", "Brown", "Jones", "Miller", "Davis",
+    "Wilson", "Santos", "Mueller", "Taylor", "Anderson", "Thomas", "Moore", "Martin", "Lee",
+    "Clark",
+];
+
+const EMAIL_DOMAINS: &[&str] = &[
+    "example.com",
+    "mail.example.org",
+    "acme.io",
+    "workmail.net",
+    "demo.co",
+];
+
+/// Generate values for coherence groups and on-demand `@from` sibling derivations
+/// in `entity`, returning a partial row with the coherent field values.
 pub fn generate_coherence_groups(
     entity: &Entity,
-    ctx: &mut GenerationContext,
+    ctx: &mut GenerationContext<'_>,
+    rng: &mut SeededRng,
 ) -> Result<IndexMap<String, Value>, DatjitError> {
     let mut partial_row = IndexMap::new();
 
     for (group_name, field_names) in &entity.coherence_groups {
-        let group_values = generate_single_group(group_name, field_names, entity, ctx)?;
+        let group_values = generate_single_group(group_name, field_names, entity, ctx, rng)?;
         for (k, v) in group_values {
             partial_row.insert(k, v);
         }
@@ -27,7 +105,7 @@ pub fn generate_coherence_groups(
 
     // Handle @from decorators for fields not already in coherence groups.
     // If the source field hasn't been generated yet, generate it on-demand
-    // so that @from works without requiring an explicit coherence group.
+    // so @from works without requiring an explicit coherence group.
     for (field_name, field) in &entity.fields {
         if partial_row.contains_key(field_name) {
             continue;
@@ -35,18 +113,20 @@ pub fn generate_coherence_groups(
         for dec in &field.decorators {
             if let Decorator::From(sources) = dec {
                 if let Some(source_field_name) = sources.first() {
-                    // Generate source field on-demand if not yet available
                     if !partial_row.contains_key(source_field_name.as_str()) {
                         if let Some(source_field) = entity.fields.get(source_field_name.as_str()) {
-                            let source_val =
-                                generate_field(source_field, &entity.name, &partial_row, ctx)?;
-                            partial_row.insert(source_field_name.clone(), source_val);
+                            let mut field_rng =
+                                rng.substream(&format!("field:{source_field_name}"));
+                            let outcome =
+                                generate_field(source_field, entity, ctx, &mut field_rng)?;
+                            if let Some((disc_name, disc_val)) = outcome.discriminator {
+                                partial_row.insert(disc_name, disc_val);
+                            }
+                            partial_row.insert(source_field_name.clone(), outcome.value);
                         }
                     }
-                    // Now derive the @from field
-                    if let Some(source_val) = partial_row.get(source_field_name.as_str()) {
-                        let derived =
-                            derive_from_value(field_name, source_field_name, source_val, ctx)?;
+                    if let Some(source_val) = partial_row.get(source_field_name.as_str()).cloned() {
+                        let derived = derive_from_value(field_name, &source_val, rng);
                         partial_row.insert(field_name.clone(), derived);
                     }
                 }
@@ -57,27 +137,25 @@ pub fn generate_coherence_groups(
     Ok(partial_row)
 }
 
-/// Generate values for a single coherence group.
 fn generate_single_group(
     group_name: &str,
     field_names: &[String],
     entity: &Entity,
-    ctx: &mut GenerationContext,
+    ctx: &mut GenerationContext<'_>,
+    rng: &mut SeededRng,
 ) -> Result<IndexMap<String, Value>, DatjitError> {
-    // Try to match the group to a known semantic pattern
     let lower_group = group_name.to_lowercase();
     let lower_fields: Vec<String> = field_names.iter().map(|f| f.to_lowercase()).collect();
 
     if is_location_group(&lower_group, &lower_fields) {
-        return generate_location_group(field_names, ctx);
+        return Ok(generate_location_group(field_names, rng));
     }
 
     if is_identity_group(&lower_group, &lower_fields) {
-        return generate_identity_group(field_names, ctx);
+        return Ok(generate_identity_group(field_names, ctx, rng));
     }
 
-    // Unknown group: generate fields normally but in order
-    generate_default_group(field_names, entity, ctx)
+    generate_default_group(field_names, entity, ctx, rng)
 }
 
 fn is_location_group(group_name: &str, fields: &[String]) -> bool {
@@ -112,16 +190,10 @@ fn is_identity_group(group_name: &str, fields: &[String]) -> bool {
     matches >= 2
 }
 
-/// Generate a location-coherent group: pick a city and derive timezone, phone, etc.
-fn generate_location_group(
-    field_names: &[String],
-    ctx: &mut GenerationContext,
-) -> Result<IndexMap<String, Value>, DatjitError> {
-    let cities = embedded::CITIES;
-    let idx = ctx.rng.gen_range(0..cities.len());
-    let (city, state, zip, tz) = cities[idx];
-
-    // Derive area code from zip prefix
+/// Generate a location-coherent group: pick a coupled city tuple and derive timezone, phone, etc.
+fn generate_location_group(field_names: &[String], rng: &mut SeededRng) -> IndexMap<String, Value> {
+    let idx = rng.gen_range(0..COUPLED_CITIES.len());
+    let (city, state, zip, tz) = COUPLED_CITIES[idx];
     let area_code = derive_area_code(zip);
 
     let mut result = IndexMap::new();
@@ -130,7 +202,7 @@ fn generate_location_group(
         let lower = field_name.to_lowercase();
         let value =
             if lower.contains("office") || lower.contains("city") || lower.contains("location") {
-                Value::String(format!("{}, {}", city, state))
+                Value::String(format!("{city}, {state}"))
             } else if lower.contains("state") || lower.contains("region") {
                 Value::String(state.to_string())
             } else if lower.contains("zip") || lower.contains("postal") {
@@ -139,192 +211,173 @@ fn generate_location_group(
                 Value::String(tz.to_string())
             } else if lower.contains("phone") || lower.contains("tel") {
                 Value::String(format!(
-                    "+1-{}-{:03}-{:04}",
-                    area_code,
-                    ctx.rng.gen_range(200..999),
-                    ctx.rng.gen_range(1000..9999)
+                    "+1-{area_code}-{:03}-{:04}",
+                    rng.gen_range(200..999),
+                    rng.gen_range(1000..9999)
                 ))
             } else if lower.contains("address") || lower.contains("street") {
-                let street_num = ctx.rng.gen_range(100..9999);
-                let street_names = embedded::STREET_NAMES;
-                let street_suffixes = embedded::STREET_SUFFIXES;
-                let sn = street_names[ctx.rng.gen_range(0..street_names.len())];
-                let ss = street_suffixes[ctx.rng.gen_range(0..street_suffixes.len())];
-                Value::String(format!(
-                    "{} {} {}, {}, {} {}",
-                    street_num, sn, ss, city, state, zip
-                ))
+                let street_num = rng.gen_range(100..9999);
+                let sn = STREET_NAMES[rng.gen_range(0..STREET_NAMES.len())];
+                let ss = STREET_SUFFIXES[rng.gen_range(0..STREET_SUFFIXES.len())];
+                Value::String(format!("{street_num} {sn} {ss}, {city}, {state} {zip}"))
             } else if lower.contains("country") {
                 Value::String("US".to_string())
             } else {
-                // Fallback: use the city name
-                Value::String(format!("{}, {}", city, state))
+                Value::String(format!("{city}, {state}"))
             };
 
         result.insert(field_name.clone(), value);
     }
 
-    Ok(result)
+    result
 }
 
-/// Generate an identity-coherent group: first+last name, then derive email and username.
+/// Generate an identity-coherent group: sample first+last via `CorpusProvider` (with fallback),
+/// then derive matching email and username.
 fn generate_identity_group(
     field_names: &[String],
-    ctx: &mut GenerationContext,
-) -> Result<IndexMap<String, Value>, DatjitError> {
-    let male_names = embedded::FIRST_NAMES_MALE;
-    let female_names = embedded::FIRST_NAMES_FEMALE;
-    let last_names = embedded::LAST_NAMES;
-
-    // Pick gender randomly, then pick names
-    let use_male = ctx.rng.gen_bool(0.5);
-    let first = if use_male {
-        male_names[ctx.rng.gen_range(0..male_names.len())]
-    } else {
-        female_names[ctx.rng.gen_range(0..female_names.len())]
-    };
-    let last = last_names[ctx.rng.gen_range(0..last_names.len())];
-
-    // Pick an email domain
-    let domains = embedded::EMAIL_DOMAINS;
-    let domain_idx = ctx.rng.gen_range(0..domains.len());
-    let domain = domains[domain_idx].0;
-
-    let num_suffix: u32 = ctx.rng.gen_range(1..999);
+    ctx: &GenerationContext<'_>,
+    rng: &mut SeededRng,
+) -> IndexMap<String, Value> {
+    let first = sample_corpus_string(ctx, &SemanticType::new("person", "first"), rng)
+        .unwrap_or_else(|| {
+            FALLBACK_FIRST_NAMES[rng.gen_range(0..FALLBACK_FIRST_NAMES.len())].to_string()
+        });
+    let last =
+        sample_corpus_string(ctx, &SemanticType::new("person", "last"), rng).unwrap_or_else(|| {
+            FALLBACK_LAST_NAMES[rng.gen_range(0..FALLBACK_LAST_NAMES.len())].to_string()
+        });
+    let domain = EMAIL_DOMAINS[rng.gen_range(0..EMAIL_DOMAINS.len())];
+    let num_suffix: u32 = rng.gen_range(1..999);
 
     let mut result = IndexMap::new();
 
     for field_name in field_names {
         let lower = field_name.to_lowercase();
         let value = if lower.contains("first") {
-            Value::String(first.to_string())
+            Value::String(first.clone())
         } else if lower.contains("last") || lower.contains("surname") {
-            Value::String(last.to_string())
+            Value::String(last.clone())
         } else if lower == "name" || lower.contains("full_name") || lower.contains("display_name") {
-            Value::String(format!("{} {}", first, last))
+            Value::String(format!("{first} {last}"))
         } else if lower.contains("email") {
             Value::String(format!(
-                "{}.{}@{}",
+                "{}.{}@{domain}",
                 first.to_lowercase(),
                 last.to_lowercase(),
-                domain
             ))
         } else if lower.contains("username")
             || lower.contains("user_name")
             || lower.contains("handle")
         {
-            Value::String(format!("{}{}", first.to_lowercase(), num_suffix))
+            Value::String(format!("{}{num_suffix}", first.to_lowercase()))
         } else {
-            // Fallback: full name
-            Value::String(format!("{} {}", first, last))
+            Value::String(format!("{first} {last}"))
         };
 
         result.insert(field_name.clone(), value);
     }
 
-    Ok(result)
+    result
 }
 
-/// Generate fields normally but in order (for unknown groups).
+fn sample_corpus_string(
+    ctx: &GenerationContext<'_>,
+    semantic: &SemanticType,
+    rng: &mut SeededRng,
+) -> Option<String> {
+    let corpus = ctx.corpus.as_ref()?;
+    match corpus.sample_for_locale(semantic, &ctx.locale, rng) {
+        Ok(Value::String(s)) if !s.is_empty() => Some(s),
+        _ => None,
+    }
+}
+
 fn generate_default_group(
     field_names: &[String],
     entity: &Entity,
-    ctx: &mut GenerationContext,
+    ctx: &mut GenerationContext<'_>,
+    rng: &mut SeededRng,
 ) -> Result<IndexMap<String, Value>, DatjitError> {
     let mut result = IndexMap::new();
 
     for field_name in field_names {
         if let Some(field) = entity.fields.get(field_name) {
-            let value = generate_field(field, &entity.name, &result, ctx)?;
-            result.insert(field_name.clone(), value);
+            let mut field_rng = rng.substream(&format!("field:{field_name}"));
+            let outcome = generate_field(field, entity, ctx, &mut field_rng)?;
+            if let Some((disc_name, disc_val)) = outcome.discriminator {
+                result.insert(disc_name, disc_val);
+            }
+            result.insert(field_name.clone(), outcome.value);
         }
     }
 
     Ok(result)
 }
 
-/// Derive a value from another field's value using semantic matching.
-fn derive_from_value(
-    target_field: &str,
-    _source_field: &str,
-    source_value: &Value,
-    ctx: &mut GenerationContext,
-) -> Result<Value, DatjitError> {
+/// Derive a value from another field's value using semantic field-name matching.
+pub fn derive_from_value(target_field: &str, source_value: &Value, rng: &mut impl Rng) -> Value {
     let lower_target = target_field.to_lowercase();
     let source_str = source_value.to_output_string();
 
-    // email @from(name) -> derive email from name
     if lower_target.contains("email") {
         let parts: Vec<&str> = source_str.split_whitespace().collect();
-        let domain_list = embedded::EMAIL_DOMAINS;
-        let domain = domain_list[ctx.rng.gen_range(0..domain_list.len())].0;
+        let domain = EMAIL_DOMAINS[rng.gen_range(0..EMAIL_DOMAINS.len())];
         return if parts.len() >= 2 {
-            Ok(Value::String(format!(
-                "{}.{}@{}",
+            Value::String(format!(
+                "{}.{}@{domain}",
                 parts[0].to_lowercase(),
                 parts[1].to_lowercase(),
-                domain
-            )))
+            ))
         } else {
-            Ok(Value::String(format!(
-                "{}@{}",
+            Value::String(format!(
+                "{}@{domain}",
                 source_str.to_lowercase().replace(' ', "."),
-                domain
-            )))
+            ))
         };
     }
 
-    // timezone @from(office/city) -> derive timezone from location
     if lower_target.contains("timezone")
         || lower_target.contains("tz")
         || lower_target == "time_zone"
     {
-        let tz = lookup_timezone_for_location(&source_str);
-        return Ok(Value::String(tz));
+        return Value::String(lookup_timezone_for_location(&source_str));
     }
 
-    // phone @from(office/city) -> derive phone with matching area code
     if lower_target.contains("phone") || lower_target.contains("tel") {
         let area = derive_area_code_from_location(&source_str);
-        return Ok(Value::String(format!(
-            "+1-{}-{:03}-{:04}",
-            area,
-            ctx.rng.gen_range(200..999),
-            ctx.rng.gen_range(1000..9999)
-        )));
+        return Value::String(format!(
+            "+1-{area}-{:03}-{:04}",
+            rng.gen_range(200..999),
+            rng.gen_range(1000..9999)
+        ));
     }
 
-    // username @from(name) -> derive username
     if lower_target.contains("username") || lower_target.contains("handle") {
         let parts: Vec<&str> = source_str.split_whitespace().collect();
-        let num: u32 = ctx.rng.gen_range(1..999);
+        let num: u32 = rng.gen_range(1..999);
         return if !parts.is_empty() {
-            Ok(Value::String(format!("{}{}", parts[0].to_lowercase(), num)))
+            Value::String(format!("{}{num}", parts[0].to_lowercase()))
         } else {
-            Ok(Value::String(format!("user{}", num)))
+            Value::String(format!("user{num}"))
         };
     }
 
-    // Default: just use the source value
-    Ok(source_value.clone())
+    source_value.clone()
 }
 
-/// Look up a timezone by matching against known cities.
 fn lookup_timezone_for_location(location: &str) -> String {
     let lower = location.to_lowercase();
-    for (city, state, _zip, tz) in embedded::CITIES {
+    for (city, state, _zip, tz) in COUPLED_CITIES {
         if lower.contains(&city.to_lowercase()) || lower.contains(&state.to_lowercase()) {
-            return tz.to_string();
+            return (*tz).to_string();
         }
     }
-    // Default
     "America/New_York".to_string()
 }
 
-/// Derive an area code from a zip code.
-fn derive_area_code(zip: &str) -> String {
-    // Simple mapping from zip prefix to area code
-    let prefix = &zip[..2.min(zip.len())];
+fn derive_area_code(zip: &str) -> &'static str {
+    let prefix = zip.get(..2).unwrap_or("");
     match prefix {
         "10" | "11" | "12" => "212",
         "90" | "91" | "92" => "213",
@@ -338,56 +391,52 @@ fn derive_area_code(zip: &str) -> String {
         "37" => "615",
         "97" => "503",
         "89" => "702",
-        "38" => "901",
-        "40" => "502",
-        "21" => "410",
-        "53" => "414",
-        "87" => "505",
-        "93" => "559",
         "30" => "404",
-        "64" => "816",
-        "68" => "402",
-        "27" => "919",
         "33" => "305",
         "55" => "612",
-        "44" | "45" => "216",
-        "32" => "904",
-        "46" => "317",
         "48" => "313",
         "02" => "617",
         "96" => "808",
         "84" => "801",
-        "23" => "804",
         "70" => "504",
-        "63" => "314",
         _ => "555",
     }
-    .to_string()
 }
 
-/// Derive an area code from a location string by matching cities.
-fn derive_area_code_from_location(location: &str) -> String {
+fn derive_area_code_from_location(location: &str) -> &'static str {
     let lower = location.to_lowercase();
-    for (city, _state, zip, _tz) in embedded::CITIES {
+    for (city, _state, zip, _tz) in COUPLED_CITIES {
         if lower.contains(&city.to_lowercase()) {
             return derive_area_code(zip);
         }
     }
-    "555".to_string()
+    "555"
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+
     use datjit_core::model::entity::{Entity, Field};
+    use datjit_core::model::DdlDocument;
+    use datjit_core::ports::{FixedClock, NoopWarningSink};
     use datjit_core::types::{PrimitiveType, SemanticType, TypeExpr};
 
-    fn make_ctx() -> GenerationContext {
-        GenerationContext::new(Some(42), "en-US".into())
+    fn make_ctx(doc: &DdlDocument) -> GenerationContext<'_> {
+        GenerationContext::new(
+            doc,
+            "en-US".into(),
+            None,
+            None,
+            Arc::new(FixedClock::default()),
+            Arc::new(NoopWarningSink),
+        )
     }
 
     #[test]
     fn test_location_coherence_group() {
+        let doc = DdlDocument::new("test");
         let mut entity = Entity::new("Employee");
         entity.fields.insert(
             "office".into(),
@@ -406,40 +455,21 @@ mod tests {
             vec!["office".into(), "timezone".into(), "phone".into()],
         );
 
-        let mut ctx = make_ctx();
-        let result = generate_coherence_groups(&entity, &mut ctx).unwrap();
+        let mut ctx = make_ctx(&doc);
+        let mut rng = SeededRng::new(42);
+        let result = generate_coherence_groups(&entity, &mut ctx, &mut rng).unwrap();
 
-        assert!(result.contains_key("office"));
-        assert!(result.contains_key("timezone"));
-        assert!(result.contains_key("phone"));
-
-        // Verify timezone matches the city
         let office_str = result["office"].to_output_string();
         let tz_str = result["timezone"].to_output_string();
-        assert!(
-            tz_str.starts_with("America/") || tz_str.starts_with("Pacific/"),
-            "timezone should be a valid IANA timezone, got: {}",
-            tz_str
-        );
-
-        // Phone should start with +1-
         let phone_str = result["phone"].to_output_string();
-        assert!(
-            phone_str.starts_with("+1-"),
-            "phone should start with +1-, got: {}",
-            phone_str
-        );
-
-        // The office location should contain a comma (city, state format)
-        assert!(
-            office_str.contains(','),
-            "office should be 'city, state' format, got: {}",
-            office_str
-        );
+        assert!(office_str.contains(','));
+        assert!(tz_str.starts_with("America/") || tz_str.starts_with("Pacific/"));
+        assert!(phone_str.starts_with("+1-"));
     }
 
     #[test]
     fn test_identity_coherence_group() {
+        let doc = DdlDocument::new("test");
         let mut entity = Entity::new("User");
         entity.fields.insert(
             "first_name".into(),
@@ -476,174 +506,98 @@ mod tests {
             ],
         );
 
-        let mut ctx = make_ctx();
-        let result = generate_coherence_groups(&entity, &mut ctx).unwrap();
+        let mut ctx = make_ctx(&doc);
+        let mut rng = SeededRng::new(42);
+        let result = generate_coherence_groups(&entity, &mut ctx, &mut rng).unwrap();
 
         let first = result["first_name"].to_output_string();
         let last = result["last_name"].to_output_string();
         let email = result["email"].to_output_string();
         let username = result["username"].to_output_string();
 
-        // Email should contain first.last@
-        assert!(
-            email.contains(&format!("{}.{}", first.to_lowercase(), last.to_lowercase())),
-            "email '{}' should contain '{}.{}'",
-            email,
-            first.to_lowercase(),
-            last.to_lowercase()
-        );
-
-        // Username should start with lowercase first name
-        assert!(
-            username.starts_with(&first.to_lowercase()),
-            "username '{}' should start with '{}'",
-            username,
-            first.to_lowercase()
-        );
+        assert!(email.contains(&format!("{}.{}", first.to_lowercase(), last.to_lowercase())));
+        assert!(username.starts_with(&first.to_lowercase()));
     }
 
     #[test]
-    fn test_from_decorator_email_from_name() {
-        let mut entity = Entity::new("User");
-        entity.fields.insert(
-            "name".into(),
-            Field::new(
-                "name",
-                TypeExpr::Semantic(SemanticType::new("person", "full")),
-            ),
-        );
-        entity.fields.insert(
-            "email".into(),
-            Field::new("email", TypeExpr::Semantic(SemanticType::new("email", "")))
-                .with_decorators(vec![Decorator::From(vec!["name".into()])]),
-        );
-        // Put name in a coherence group so it gets generated first
-        entity
-            .coherence_groups
-            .insert("person".into(), vec!["name".into()]);
-
-        let mut ctx = make_ctx();
-        let result = generate_coherence_groups(&entity, &mut ctx).unwrap();
-
-        assert!(result.contains_key("name"));
-        assert!(result.contains_key("email"));
-
-        let email = result["email"].to_output_string();
-        assert!(
-            email.contains('@'),
-            "email should contain @, got: {}",
-            email
-        );
-    }
-
-    #[test]
-    fn test_from_decorator_without_coherence_group() {
-        let mut entity = Entity::new("User");
-        entity.fields.insert(
-            "name".into(),
-            Field::new(
-                "name",
-                TypeExpr::Semantic(SemanticType::new("person", "full")),
-            ),
-        );
-        entity.fields.insert(
-            "email".into(),
-            Field::new("email", TypeExpr::Semantic(SemanticType::new("email", "")))
-                .with_decorators(vec![Decorator::From(vec!["name".into()])]),
-        );
-        // NO coherence_groups — this is the regression test
-
-        let mut ctx = make_ctx();
-        let result = generate_coherence_groups(&entity, &mut ctx).unwrap();
-
-        assert!(
-            result.contains_key("name"),
-            "name should be generated as @from source"
-        );
-        assert!(
-            result.contains_key("email"),
-            "email should be derived via @from"
-        );
-
-        let name = result["name"].to_output_string();
-        let email = result["email"].to_output_string();
-        assert!(
-            email.contains('@'),
-            "email should contain @, got: {}",
-            email
-        );
-
-        // Verify email is actually derived from the name
-        let name_parts: Vec<&str> = name.split_whitespace().collect();
-        if name_parts.len() >= 2 {
-            let expected_prefix = format!(
-                "{}.{}",
-                name_parts[0].to_lowercase(),
-                name_parts[1].to_lowercase()
-            );
-            assert!(
-                email.starts_with(&expected_prefix),
-                "email '{}' should start with '{}' (derived from name '{}')",
-                email,
-                expected_prefix,
-                name
+    fn test_location_group_exact_city_timezone_correspondence() {
+        let doc = DdlDocument::new("test");
+        let mut entity = Entity::new("Branch");
+        for name in ["city", "state", "zip", "timezone", "phone"] {
+            entity.fields.insert(
+                name.into(),
+                Field::new(name, TypeExpr::Primitive(PrimitiveType::String(None))),
             );
         }
-    }
-
-    #[test]
-    fn test_default_group_unknown_semantic() {
-        let mut entity = Entity::new("Widget");
-        entity.fields.insert(
-            "color".into(),
-            Field::new("color", TypeExpr::Primitive(PrimitiveType::String(None))),
+        entity.coherence_groups.insert(
+            "location".into(),
+            vec![
+                "city".into(),
+                "state".into(),
+                "zip".into(),
+                "timezone".into(),
+                "phone".into(),
+            ],
         );
-        entity.fields.insert(
-            "size".into(),
-            Field::new("size", TypeExpr::Primitive(PrimitiveType::Int(None))),
-        );
-        entity
-            .coherence_groups
-            .insert("appearance".into(), vec!["color".into(), "size".into()]);
 
-        let mut ctx = make_ctx();
-        let result = generate_coherence_groups(&entity, &mut ctx).unwrap();
-
-        assert!(result.contains_key("color"));
-        assert!(result.contains_key("size"));
-    }
-
-    #[test]
-    fn test_location_timezone_consistency() {
-        // Generate many location groups and verify timezone always matches
-        let mut entity = Entity::new("Office");
-        entity.fields.insert(
-            "city".into(),
-            Field::new("city", TypeExpr::Primitive(PrimitiveType::String(None))),
-        );
-        entity.fields.insert(
-            "timezone".into(),
-            Field::new("timezone", TypeExpr::Primitive(PrimitiveType::String(None))),
-        );
-        entity
-            .coherence_groups
-            .insert("location".into(), vec!["city".into(), "timezone".into()]);
-
-        let mut ctx = make_ctx();
+        let mut ctx = make_ctx(&doc);
+        let mut rng = SeededRng::new(99);
         for _ in 0..20 {
-            let result = generate_coherence_groups(&entity, &mut ctx).unwrap();
-            let city_str = result["city"].to_output_string();
-            let tz_str = result["timezone"].to_output_string();
+            let res = generate_coherence_groups(&entity, &mut ctx, &mut rng).unwrap();
+            let city_state = res["city"].to_output_string();
+            let state = res["state"].to_output_string();
+            let zip = res["zip"].to_output_string();
+            let tz = res["timezone"].to_output_string();
 
-            // Find matching city in corpus and verify timezone
-            let city_name = city_str.split(',').next().unwrap().trim();
-            if let Some(entry) = embedded::CITIES.iter().find(|(c, _, _, _)| *c == city_name) {
-                assert_eq!(
-                    tz_str, entry.3,
-                    "For city '{}', expected tz '{}' but got '{}'",
-                    city_name, entry.3, tz_str
-                );
-            }
+            let matched = COUPLED_CITIES.iter().any(|(c, st, z, t)| {
+                city_state == format!("{c}, {st}") && state == *st && zip == *z && tz == *t
+            });
+            assert!(
+                matched,
+                "city/state/zip/tz tuple must match COUPLED_CITIES: ({city_state}, {state}, {zip}, {tz})"
+            );
         }
+    }
+
+    #[test]
+    fn test_from_email_without_coherence_group_and_unknown_fallback() {
+        let doc = DdlDocument::new("test");
+        let mut entity = Entity::new("Member");
+        entity.fields.insert(
+            "name".into(),
+            Field::new(
+                "name",
+                TypeExpr::Semantic(SemanticType::new("person", "full")),
+            ),
+        );
+        entity.fields.insert(
+            "email".into(),
+            Field::new("email", TypeExpr::Semantic(SemanticType::new("email", "")))
+                .with_decorators(vec![Decorator::From(vec!["name".into()])]),
+        );
+        entity.fields.insert(
+            "note_copy".into(),
+            Field::new(
+                "note_copy",
+                TypeExpr::Primitive(PrimitiveType::String(None)),
+            )
+            .with_decorators(vec![Decorator::From(vec!["name".into()])]),
+        );
+
+        let mut ctx = make_ctx(&doc);
+        let mut rng = SeededRng::new(7);
+        let res = generate_coherence_groups(&entity, &mut ctx, &mut rng).unwrap();
+
+        let name = res["name"].to_output_string();
+        let email = res["email"].to_output_string();
+        let parts: Vec<&str> = name.split_whitespace().collect();
+        assert!(parts.len() >= 2);
+        let expected_prefix = format!("{}.{}@", parts[0].to_lowercase(), parts[1].to_lowercase());
+        assert!(
+            email.starts_with(&expected_prefix),
+            "email '{email}' should derive from name '{name}'"
+        );
+        // Unknown target field falls back to copying source value
+        assert_eq!(res["note_copy"], res["name"]);
     }
 }

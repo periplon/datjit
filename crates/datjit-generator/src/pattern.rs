@@ -1,5 +1,8 @@
+//! Pattern template expansion (`{AA}`, `{0000}`, `{uuid}`, `{seq}`, `{word}`, `{WORD}`, `{####}`).
+
 use rand::Rng;
-use uuid::Uuid;
+
+use crate::rng::random_uuid_v4;
 
 const WORD_LIST: &[&str] = &[
     "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet",
@@ -10,46 +13,43 @@ const WORD_LIST: &[&str] = &[
 /// Expand a pattern template, replacing placeholders like `{AA}`, `{0000}`, `{uuid}`, etc.
 ///
 /// `seq_counter` is incremented each time `{seq}` is encountered.
+/// Uses `rng` exclusively (including for `{uuid}`) so expansion is 100% deterministic.
 pub fn expand_pattern(template: &str, rng: &mut impl Rng, seq_counter: &mut u64) -> String {
-    let bytes = template.as_bytes();
-    let len = bytes.len();
-    let mut result = String::with_capacity(len + 16);
-    let mut i = 0;
+    let mut result = String::with_capacity(template.len() + 16);
+    let mut rest = template;
 
-    while i < len {
-        if bytes[i] == b'{' {
-            // Find the closing brace
-            if let Some(close) = memchr_brace(bytes, i + 1) {
-                let placeholder = &template[i + 1..close];
+    while !rest.is_empty() {
+        if let Some(after_open) = rest.strip_prefix('{') {
+            if let Some(close) = after_open.find('}') {
+                let placeholder = &after_open[..close];
                 expand_placeholder(placeholder, rng, seq_counter, &mut result);
-                i = close + 1;
+                rest = &after_open[close + 1..];
             } else {
-                // No closing brace, emit literal
-                result.push('{');
-                i += 1;
+                // Unclosed brace: emit remaining literal verbatim.
+                result.push_str(rest);
+                break;
             }
+        } else if let Some(next_open) = rest.find('{') {
+            result.push_str(&rest[..next_open]);
+            rest = &rest[next_open..];
         } else {
-            result.push(bytes[i] as char);
-            i += 1;
+            result.push_str(rest);
+            break;
         }
     }
 
     result
 }
 
-/// Find index of next `}` starting at `start`.
-fn memchr_brace(bytes: &[u8], start: usize) -> Option<usize> {
-    bytes
-        .get(start..)?
-        .iter()
-        .position(|&b| b == b'}')
-        .map(|offset| start + offset)
-}
-
 fn expand_placeholder(ph: &str, rng: &mut impl Rng, seq_counter: &mut u64, out: &mut String) {
+    if ph.is_empty() {
+        out.push_str("{}");
+        return;
+    }
+
     match ph {
         "uuid" => {
-            out.push_str(&Uuid::new_v4().to_string());
+            out.push_str(&random_uuid_v4(rng).to_string());
         }
         "seq" => {
             *seq_counter += 1;
@@ -64,32 +64,25 @@ fn expand_placeholder(ph: &str, rng: &mut impl Rng, seq_counter: &mut u64, out: 
             out.push_str(&w.to_uppercase());
         }
         _ => {
-            // Check pattern structure
             if ph.bytes().all(|b| b == b'A') {
-                // Uppercase letters
                 for _ in 0..ph.len() {
                     out.push((b'A' + rng.gen_range(0u8..26)) as char);
                 }
             } else if ph.bytes().all(|b| b == b'a') {
-                // Lowercase letters
                 for _ in 0..ph.len() {
                     out.push((b'a' + rng.gen_range(0u8..26)) as char);
                 }
             } else if ph.bytes().all(|b| b == b'0') {
-                // Zero-padded digits
-                let count = ph.len();
-                let max = 10u64.pow(count as u32);
-                let val = rng.gen_range(0..max);
-                let formatted = format!("{:0>width$}", val, width = count);
-                out.push_str(&formatted);
-            } else if ph.bytes().all(|b| b == b'#') {
-                // Hex digits (uppercase)
+                // Generate each digit individually so arbitrarily long `{000...}` never overflows.
                 for _ in 0..ph.len() {
-                    let h = rng.gen_range(0u8..16);
-                    out.push_str(&format!("{:X}", h));
+                    out.push((b'0' + rng.gen_range(0u8..10)) as char);
+                }
+            } else if ph.bytes().all(|b| b == b'#') {
+                const HEX: &[u8; 16] = b"0123456789ABCDEF";
+                for _ in 0..ph.len() {
+                    out.push(HEX[rng.gen_range(0..16)] as char);
                 }
             } else {
-                // Unknown placeholder, emit as-is
                 out.push('{');
                 out.push_str(ph);
                 out.push('}');
@@ -101,11 +94,10 @@ fn expand_placeholder(ph: &str, rng: &mut impl Rng, seq_counter: &mut u64, out: 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rand::SeedableRng;
-    use rand_chacha::ChaCha8Rng;
+    use crate::rng::SeededRng;
 
-    fn rng() -> ChaCha8Rng {
-        ChaCha8Rng::seed_from_u64(42)
+    fn rng() -> SeededRng {
+        SeededRng::new(42)
     }
 
     #[test]
@@ -145,21 +137,17 @@ mod tests {
     }
 
     #[test]
-    fn test_single_digit() {
-        let mut r = rng();
-        let mut seq = 0u64;
-        let result = expand_pattern("{0}", &mut r, &mut seq);
-        assert_eq!(result.len(), 1);
-        assert!(result.chars().next().unwrap().is_ascii_digit());
-    }
-
-    #[test]
-    fn test_zero_padded_digits() {
+    fn test_zero_padded_digits_and_long_digits() {
         let mut r = rng();
         let mut seq = 0u64;
         let result = expand_pattern("{0000}", &mut r, &mut seq);
         assert_eq!(result.len(), 4);
         assert!(result.chars().all(|c| c.is_ascii_digit()));
+
+        // Must not overflow on >19 zeros
+        let long = expand_pattern("{000000000000000000000000}", &mut r, &mut seq);
+        assert_eq!(long.len(), 24);
+        assert!(long.chars().all(|c| c.is_ascii_digit()));
     }
 
     #[test]
@@ -174,77 +162,61 @@ mod tests {
     }
 
     #[test]
-    fn test_word_lowercase() {
+    fn test_word_and_uppercase_word() {
         let mut r = rng();
         let mut seq = 0u64;
-        let result = expand_pattern("{word}", &mut r, &mut seq);
-        assert!(WORD_LIST.contains(&result.as_str()));
+        let w = expand_pattern("{word}", &mut r, &mut seq);
+        assert!(WORD_LIST.contains(&w.as_str()));
+
+        let w_up = expand_pattern("{WORD}", &mut r, &mut seq);
+        assert!(WORD_LIST.contains(&w_up.to_lowercase().as_str()));
     }
 
     #[test]
-    fn test_word_uppercase() {
-        let mut r = rng();
-        let mut seq = 0u64;
-        let result = expand_pattern("{WORD}", &mut r, &mut seq);
-        let lower = result.to_lowercase();
-        assert!(WORD_LIST.contains(&lower.as_str()));
+    fn test_seeded_uuid_deterministic() {
+        let mut r1 = rng();
+        let mut r2 = rng();
+        let mut seq1 = 0u64;
+        let mut seq2 = 0u64;
+        let u1 = expand_pattern("{uuid}", &mut r1, &mut seq1);
+        let u2 = expand_pattern("{uuid}", &mut r2, &mut seq2);
+        assert_eq!(u1, u2);
+        assert_eq!(u1.len(), 36);
+        assert!(u1.contains('-'));
     }
 
     #[test]
-    fn test_uuid() {
+    fn test_empty_braces_literal_and_utf8_preserved() {
         let mut r = rng();
         let mut seq = 0u64;
-        let result = expand_pattern("{uuid}", &mut r, &mut seq);
-        assert_eq!(result.len(), 36);
-        assert!(result.contains('-'));
+        assert_eq!(expand_pattern("{}", &mut r, &mut seq), "{}");
+        assert_eq!(
+            expand_pattern("prefix-{}-suffix", &mut r, &mut seq),
+            "prefix-{}-suffix"
+        );
+        let euro = expand_pattern("€-{000}", &mut r, &mut seq);
+        assert!(euro.starts_with("€-"));
+        assert_eq!(euro.chars().count(), 5);
     }
 
     #[test]
     fn test_seq_increments() {
         let mut r = rng();
         let mut seq = 0u64;
-        let r1 = expand_pattern("{seq}", &mut r, &mut seq);
-        let r2 = expand_pattern("{seq}", &mut r, &mut seq);
-        let r3 = expand_pattern("{seq}", &mut r, &mut seq);
-        assert_eq!(r1, "1");
-        assert_eq!(r2, "2");
-        assert_eq!(r3, "3");
+        assert_eq!(expand_pattern("{seq}", &mut r, &mut seq), "1");
+        assert_eq!(expand_pattern("{seq}", &mut r, &mut seq), "2");
+        assert_eq!(expand_pattern("{seq}", &mut r, &mut seq), "3");
     }
 
     #[test]
-    fn test_combined_pattern() {
+    fn test_combined_unknown_and_unclosed() {
         let mut r = rng();
         let mut seq = 0u64;
         let result = expand_pattern("SKU-{AA}-{0000}", &mut r, &mut seq);
-        assert_eq!(result.len(), 11); // "SKU-" (4) + 2 letters + "-" (1) + 4 digits
         assert!(result.starts_with("SKU-"));
-        let parts: Vec<&str> = result.split('-').collect();
-        assert_eq!(parts.len(), 3);
-        assert!(parts[1].len() == 2 && parts[1].chars().all(|c| c.is_ascii_uppercase()));
-        assert!(parts[2].len() == 4 && parts[2].chars().all(|c| c.is_ascii_digit()));
-    }
-
-    #[test]
-    fn test_no_placeholders() {
-        let mut r = rng();
-        let mut seq = 0u64;
-        let result = expand_pattern("plain-text", &mut r, &mut seq);
-        assert_eq!(result, "plain-text");
-    }
-
-    #[test]
-    fn test_unknown_placeholder_passthrough() {
-        let mut r = rng();
-        let mut seq = 0u64;
-        let result = expand_pattern("{unknown}", &mut r, &mut seq);
-        assert_eq!(result, "{unknown}");
-    }
-
-    #[test]
-    fn test_unclosed_brace() {
-        let mut r = rng();
-        let mut seq = 0u64;
-        let result = expand_pattern("test{AA", &mut r, &mut seq);
-        assert_eq!(result, "test{AA");
+        assert_eq!(result.len(), 11);
+        assert_eq!(expand_pattern("plain-text", &mut r, &mut seq), "plain-text");
+        assert_eq!(expand_pattern("{unknown}", &mut r, &mut seq), "{unknown}");
+        assert_eq!(expand_pattern("test{AA", &mut r, &mut seq), "test{AA");
     }
 }

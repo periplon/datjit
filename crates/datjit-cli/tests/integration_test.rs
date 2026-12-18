@@ -1,11 +1,17 @@
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use datjit_core::ports::{DataGenerator, DdlParser, OutputWriter};
 use datjit_core::value::Value;
+use datjit_corpus::CorpusRegistry;
 use datjit_generator::GenerationEngine;
 use datjit_output::JsonWriter;
 use datjit_parser::YamlParser;
+
+fn test_engine(seed: u64) -> GenerationEngine {
+    GenerationEngine::new(Arc::new(CorpusRegistry::new("en-US"))).with_seed(seed)
+}
 
 /// Helper: parse a fixture, generate data, and return the dataset.
 /// Panics with a clear message on failure.
@@ -16,7 +22,7 @@ fn parse_and_generate(fixture: &str) -> datjit_core::ports::generator::Generated
     let doc = parser
         .parse(&yaml)
         .unwrap_or_else(|e| panic!("failed to parse {fixture}: {e}"));
-    let engine = GenerationEngine::new().with_seed(42);
+    let engine = test_engine(42);
     engine
         .generate(&doc)
         .unwrap_or_else(|e| panic!("failed to generate {fixture}: {e}"))
@@ -42,7 +48,7 @@ fn test_parse_minimal_yaml_and_generate_json() {
     assert_eq!(doc.entities.len(), 1);
     assert!(doc.entities.contains_key("User"));
 
-    let engine = GenerationEngine::new().with_seed(42);
+    let engine = test_engine(42);
     let dataset = engine.generate(&doc).expect("failed to generate data");
 
     assert!(dataset.entities.contains_key("User"));
@@ -95,7 +101,7 @@ fn test_parse_project_management_yaml_entity_counts() {
     assert!(doc.enums.contains_key("TaskStatus"));
     assert_eq!(doc.enums["TaskStatus"].variants.len(), 6);
 
-    let engine = GenerationEngine::new().with_seed(42);
+    let engine = test_engine(42);
     let dataset = engine
         .generate(&doc)
         .expect("failed to generate project_management data");
@@ -117,28 +123,8 @@ fn test_deterministic_output_same_seed() {
 
     let writer = JsonWriter::new(false);
 
-    // Helper: extract non-id fields from JSON output for comparison.
-    // Primary key UUIDs use uuid::Uuid::new_v4() (system entropy), so they
-    // are not deterministic. All seeded fields (name, email, age, active)
-    // must be identical across runs with the same seed.
-    let strip_ids = |json_str: &str| -> serde_json::Value {
-        let mut val: serde_json::Value = serde_json::from_str(json_str).unwrap();
-        if let Some(entities) = val.as_object_mut() {
-            for (_name, rows) in entities.iter_mut() {
-                if let Some(arr) = rows.as_array_mut() {
-                    for row in arr.iter_mut() {
-                        if let Some(obj) = row.as_object_mut() {
-                            obj.remove("id");
-                        }
-                    }
-                }
-            }
-        }
-        val
-    };
-
-    // Generate twice with the same seed
-    let engine1 = GenerationEngine::new().with_seed(12345);
+    // Generate twice with the same seed — MUST be byte-for-byte identical including UUIDs!
+    let engine1 = test_engine(12345);
     let dataset1 = engine1.generate(&doc).expect("first generation failed");
     let mut buf1 = Vec::new();
     writer
@@ -146,7 +132,7 @@ fn test_deterministic_output_same_seed() {
         .expect("first write failed");
     let output1 = String::from_utf8(buf1).unwrap();
 
-    let engine2 = GenerationEngine::new().with_seed(12345);
+    let engine2 = test_engine(12345);
     let dataset2 = engine2.generate(&doc).expect("second generation failed");
     let mut buf2 = Vec::new();
     writer
@@ -154,15 +140,13 @@ fn test_deterministic_output_same_seed() {
         .expect("second write failed");
     let output2 = String::from_utf8(buf2).unwrap();
 
-    let stripped1 = strip_ids(&output1);
-    let stripped2 = strip_ids(&output2);
     assert_eq!(
-        stripped1, stripped2,
-        "same seed must produce identical seeded fields"
+        output1, output2,
+        "same seed must produce byte-identical output including UUIDs"
     );
 
-    // Verify a different seed produces different seeded fields
-    let engine3 = GenerationEngine::new().with_seed(99999);
+    // Verify a different seed produces different output
+    let engine3 = test_engine(99999);
     let dataset3 = engine3.generate(&doc).expect("third generation failed");
     let mut buf3 = Vec::new();
     writer
@@ -170,9 +154,8 @@ fn test_deterministic_output_same_seed() {
         .expect("third write failed");
     let output3 = String::from_utf8(buf3).unwrap();
 
-    let stripped3 = strip_ids(&output3);
     assert_ne!(
-        stripped1, stripped3,
+        output1, output3,
         "different seeds should produce different output"
     );
 }
@@ -185,7 +168,7 @@ fn test_named_enums_generate_valid_variants() {
     let parser = YamlParser;
     let doc = parser.parse(&yaml).expect("failed to parse");
 
-    let engine = GenerationEngine::new().with_seed(42);
+    let engine = test_engine(42);
     let dataset = engine.generate(&doc).unwrap();
     let tasks = &dataset.entities["Task"];
 
@@ -229,7 +212,7 @@ fn test_from_decorator_derives_email_from_name() {
     let parser = YamlParser;
     let doc = parser.parse(&yaml).expect("failed to parse");
 
-    let engine = GenerationEngine::new().with_seed(42);
+    let engine = test_engine(42);
     let dataset = engine.generate(&doc).unwrap();
     let users = &dataset.entities["User"];
 
@@ -609,5 +592,117 @@ fn test_fixture_json_schema_constraints() {
                 "tracking_number should be non-null when method is non-null"
             );
         }
+    }
+}
+
+#[test]
+fn test_fixture_json_type() {
+    let ds = parse_and_generate("json_type.yaml");
+    let events = &ds.entities["Event"];
+    assert_eq!(events.row_count(), 12);
+
+    for row in &events.rows {
+        assert!(row.contains_key("payload"));
+        assert!(row.contains_key("metadata"));
+        match &row["samples"] {
+            Value::List(items) => assert!((2..=4).contains(&items.len())),
+            other => panic!("expected List for samples, got {other:?}"),
+        }
+        assert!(matches!(&row["attributes"], Value::Map(_)));
+        assert!(row.contains_key("extra"));
+    }
+}
+
+#[test]
+fn test_fixture_polymorphic() {
+    let ds = parse_and_generate("polymorphic.yaml");
+    assert_eq!(ds.entities["User"].row_count(), 5);
+    assert_eq!(ds.entities["Org"].row_count(), 5);
+    assert_eq!(ds.entities["Comment"].row_count(), 8);
+
+    let user_ids: std::collections::HashSet<String> = ds.entities["User"]
+        .rows
+        .iter()
+        .map(|r| r["id"].to_output_string())
+        .collect();
+    let org_ids: std::collections::HashSet<String> = ds.entities["Org"]
+        .rows
+        .iter()
+        .map(|r| r["id"].to_output_string())
+        .collect();
+
+    for row in &ds.entities["Comment"].rows {
+        let author_type = row["author_type"].to_output_string();
+        let author_id = row["author"].to_output_string();
+        match author_type.as_str() {
+            "User" => assert!(user_ids.contains(&author_id)),
+            "Org" => assert!(org_ids.contains(&author_id)),
+            other => panic!("unexpected author_type discriminator: {other}"),
+        }
+    }
+}
+
+#[test]
+fn test_fixture_scalar_arrays() {
+    let ds = parse_and_generate("scalar_arrays.yaml");
+    let samples = &ds.entities["Sample"];
+    assert_eq!(samples.row_count(), 12);
+
+    for row in &samples.rows {
+        match &row["scores"] {
+            Value::List(items) => {
+                assert!((2..=4).contains(&items.len()));
+                assert!(items.iter().all(|v| matches!(v, Value::Int(_))));
+            }
+            other => panic!("expected List of Int for scores, got {other:?}"),
+        }
+        match &row["labels"] {
+            Value::List(items) => {
+                assert!((2..=4).contains(&items.len()));
+                assert!(items.iter().all(|v| matches!(v, Value::String(_))));
+            }
+            other => panic!("expected List of String for labels, got {other:?}"),
+        }
+        assert!(matches!(&row["counts"], Value::Map(_)));
+    }
+}
+
+#[test]
+fn test_fixture_llm_schemas_offline_deterministic() {
+    for fixture in [
+        "llm_field_level.yaml",
+        "llm_entity_level.yaml",
+        "llm_content_generation.yaml",
+        "llm_openai_provider.yaml",
+        "llm_lmstudio_restaurant.yaml",
+    ] {
+        let ds1 = parse_and_generate(fixture);
+        let ds2 = parse_and_generate(fixture);
+        assert!(ds1.total_rows() > 0, "{fixture} generated 0 rows");
+        for (entity, data1) in &ds1.entities {
+            assert_eq!(
+                data1.rows, ds2.entities[entity].rows,
+                "{fixture}.{entity} offline LLM generation must be deterministic"
+            );
+        }
+    }
+}
+
+#[test]
+fn test_fixture_gl_string_rules() {
+    let ds = parse_and_generate("gl_string_rules.yaml");
+    assert_eq!(ds.entities["Region"].row_count(), 5);
+    assert_eq!(ds.entities["Policy"].row_count(), 50);
+    assert_eq!(ds.entities["Claim"].row_count(), 120);
+    assert_eq!(ds.entities["ClaimLine"].row_count(), 300);
+
+    // Region PK uses @pattern("REG-{000}") (NOT a UUID!)
+    for row in &ds.entities["Region"].rows {
+        assert!(row["id"].to_output_string().starts_with("REG-"));
+    }
+    // Policy deductible uses typed float @values(...)
+    for row in &ds.entities["Policy"].rows {
+        assert!(matches!(row["deductible"], Value::Float(_)));
+        assert!(row["id"].to_output_string().starts_with("POL-"));
     }
 }

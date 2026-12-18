@@ -7,13 +7,17 @@ license.workspace = true
 
 [dependencies]
 datjit-core.workspace = true
-datjit-corpus.workspace = true
 rand.workspace = true
 rand_distr.workspace = true
 rand_chacha.workspace = true
 chrono.workspace = true
 uuid.workspace = true
 indexmap.workspace = true
+rust_decimal.workspace = true
+
+[dev-dependencies]
+datjit-corpus.workspace = true
+datjit-parser.workspace = true
 
 [lints]
 workspace = true

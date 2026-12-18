@@ -16,7 +16,7 @@ pub struct CorpusEntry {
 }
 
 /// Port for providing corpus data for semantic type generation.
-pub trait CorpusProvider {
+pub trait CorpusProvider: Send + Sync {
     /// Sample a single value for a semantic type.
     fn sample(&self, semantic: &SemanticType, rng: &mut dyn RngCore) -> Result<Value, DatjitError>;
 
@@ -44,6 +44,28 @@ pub trait CorpusProvider {
     /// Sample a single value directly by corpus key name.
     fn sample_key(&self, _key: &str, _rng: &mut dyn RngCore) -> Result<Option<Value>, DatjitError> {
         Ok(None)
+    }
+
+    /// Sample a single value for a semantic type with an explicit locale hint.
+    /// Defaults to [`CorpusProvider::sample`] for adapters bound to a fixed locale.
+    fn sample_for_locale(
+        &self,
+        semantic: &SemanticType,
+        _locale: &str,
+        rng: &mut dyn RngCore,
+    ) -> Result<Value, DatjitError> {
+        self.sample(semantic, rng)
+    }
+
+    /// Sample a single value by corpus key name with an explicit locale hint.
+    /// Defaults to [`CorpusProvider::sample_key`] for adapters bound to a fixed locale.
+    fn sample_key_for_locale(
+        &self,
+        key: &str,
+        _locale: &str,
+        rng: &mut dyn RngCore,
+    ) -> Result<Option<Value>, DatjitError> {
+        self.sample_key(key, rng)
     }
 }
 

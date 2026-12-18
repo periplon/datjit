@@ -1,10 +1,16 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use datjit_core::ports::{DataGenerator, DdlParser, OutputWriter};
 use datjit_core::value::Value;
+use datjit_corpus::CorpusRegistry;
 use datjit_generator::GenerationEngine;
 use datjit_output::{CsvWriter, JsonWriter, NdJsonWriter, SqlDialect, SqlWriter, YamlWriter};
 use datjit_parser::YamlParser;
+
+fn test_engine(seed: u64) -> GenerationEngine {
+    GenerationEngine::new(Arc::new(CorpusRegistry::new("en-US"))).with_seed(seed)
+}
 
 fn fixtures_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -18,7 +24,7 @@ fn load_and_generate(fixture: &str, seed: u64) -> datjit_core::ports::GeneratedD
     let input = std::fs::read_to_string(fixture).unwrap();
     let parser = YamlParser;
     let doc = parser.parse(&input).unwrap();
-    let engine = GenerationEngine::new().with_seed(seed);
+    let engine = test_engine(seed);
     engine.generate(&doc).unwrap()
 }
 
@@ -139,7 +145,7 @@ entities:
 "#;
     let parser = YamlParser;
     let doc = parser.parse(input).unwrap();
-    let engine = GenerationEngine::new().with_seed(42);
+    let engine = test_engine(42);
     let dataset = engine.generate(&doc).unwrap();
 
     let first_names: std::collections::HashSet<String> = dataset.entities["Person"]
@@ -222,29 +228,14 @@ fn test_deterministic_with_corpus() {
     let ds1 = load_and_generate(fixture.to_str().unwrap(), 99);
     let ds2 = load_and_generate(fixture.to_str().unwrap(), 99);
 
-    // Compare non-UUID fields (UUIDs use Uuid::new_v4 which isn't seeded)
+    // Full determinism including UUID primary keys and references
     for entity_name in ds1.entities.keys() {
         let rows1 = &ds1.entities[entity_name].rows;
         let rows2 = &ds2.entities[entity_name].rows;
         assert_eq!(
-            rows1.len(),
-            rows2.len(),
-            "row count mismatch for {entity_name}"
+            rows1, rows2,
+            "full determinism failed for entity {entity_name}"
         );
-
-        for (i, (r1, r2)) in rows1.iter().zip(rows2.iter()).enumerate() {
-            for (field, v1) in r1 {
-                if field == "id" {
-                    continue;
-                } // Skip UUID primary keys
-                  // Skip reference fields (contain non-deterministic UUIDs)
-                if matches!(v1, Value::Ref(_, _)) {
-                    continue;
-                }
-                let v2 = &r2[field];
-                assert_eq!(v1, v2, "determinism failed: {entity_name}.{field} row {i}");
-            }
-        }
     }
 }
 
