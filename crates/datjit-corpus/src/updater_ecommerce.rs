@@ -229,7 +229,7 @@ fn download_and_process_instacart_products(
 
         // Sample every 10th row
         row_idx += 1;
-        if row_idx % 10 != 0 {
+        if !row_idx.is_multiple_of(10) {
             continue;
         }
 

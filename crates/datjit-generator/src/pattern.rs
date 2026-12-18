@@ -39,12 +39,11 @@ pub fn expand_pattern(template: &str, rng: &mut impl Rng, seq_counter: &mut u64)
 
 /// Find index of next `}` starting at `start`.
 fn memchr_brace(bytes: &[u8], start: usize) -> Option<usize> {
-    for i in start..bytes.len() {
-        if bytes[i] == b'}' {
-            return Some(i);
-        }
-    }
-    None
+    bytes
+        .get(start..)?
+        .iter()
+        .position(|&b| b == b'}')
+        .map(|offset| start + offset)
 }
 
 fn expand_placeholder(ph: &str, rng: &mut impl Rng, seq_counter: &mut u64, out: &mut String) {

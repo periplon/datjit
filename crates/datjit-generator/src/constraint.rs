@@ -176,10 +176,10 @@ fn compare_values(left: &Value, op: &CompOp, right: &Value) -> bool {
     match op {
         CompOp::Eq => left == right,
         CompOp::Neq => left != right,
-        CompOp::Gt => numeric_cmp(left, right).map_or(false, |o| o == std::cmp::Ordering::Greater),
-        CompOp::Lt => numeric_cmp(left, right).map_or(false, |o| o == std::cmp::Ordering::Less),
-        CompOp::Gte => numeric_cmp(left, right).map_or(false, |o| o != std::cmp::Ordering::Less),
-        CompOp::Lte => numeric_cmp(left, right).map_or(false, |o| o != std::cmp::Ordering::Greater),
+        CompOp::Gt => numeric_cmp(left, right) == Some(std::cmp::Ordering::Greater),
+        CompOp::Lt => numeric_cmp(left, right) == Some(std::cmp::Ordering::Less),
+        CompOp::Gte => numeric_cmp(left, right).is_some_and(|o| o != std::cmp::Ordering::Less),
+        CompOp::Lte => numeric_cmp(left, right).is_some_and(|o| o != std::cmp::Ordering::Greater),
         CompOp::In => {
             // "In" checks if left value is contained in right (if right is a list-like concept)
             left == right
@@ -296,7 +296,7 @@ pub fn enforce_cross_row_rules(
             }
 
             // For each group, check if we should introduce a violation
-            for (_group_key, indices) in &groups {
+            for indices in groups.values() {
                 if indices.len() < 2 {
                     continue;
                 }

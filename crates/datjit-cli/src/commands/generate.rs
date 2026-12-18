@@ -162,7 +162,10 @@ pub fn run(args: GenerateArgs) -> Result<()> {
         .with_context(|| "Failed to generate data")?;
 
     // Select writer based on format
-    let sql_dialect = SqlDialect::from_str(&args.sql_dialect).unwrap_or(SqlDialect::Postgres);
+    let sql_dialect = args
+        .sql_dialect
+        .parse::<SqlDialect>()
+        .unwrap_or(SqlDialect::Postgres);
 
     let writer: Box<dyn OutputWriter> = match args.format.to_lowercase().as_str() {
         "json" => Box::new(JsonWriter::new(args.pretty || args.output.is_none())),

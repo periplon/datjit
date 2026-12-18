@@ -2,13 +2,15 @@
 name = "datjit-output"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
 
 [dependencies]
 datjit-core.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
 csv.workspace = true
 indexmap.workspace = true
-chrono.workspace = true
-uuid.workspace = true
+
+[lints]
+workspace = true
