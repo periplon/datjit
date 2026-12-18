@@ -80,7 +80,7 @@ impl Value {
             Value::Null => String::new(),
             Value::Bool(b) => b.to_string(),
             Value::Int(n) => n.to_string(),
-            Value::Float(n) => format!("{n:.2}"),
+            Value::Float(n) => n.to_string(),
             Value::Decimal(d) => d.to_string(),
             Value::String(s) => s.clone(),
             Value::DateTime(s)

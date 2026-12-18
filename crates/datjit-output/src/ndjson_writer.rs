@@ -1,9 +1,11 @@
 use std::io::Write;
 
 use datjit_core::error::DatjitError;
-use datjit_core::ports::generator::GeneratedDataSet;
-use datjit_core::ports::OutputWriter;
-use datjit_core::value::Value;
+use datjit_core::model::DdlDocument;
+use datjit_core::ports::generator::{EntityData, GeneratedDataSet};
+use datjit_core::ports::{OutputWriter, WriteOptions};
+
+use crate::encode::{resolve_entity_order, resolve_field_order, OrderedJsonRow};
 
 pub struct NdJsonWriter;
 
@@ -20,40 +22,37 @@ impl Default for NdJsonWriter {
 }
 
 impl OutputWriter for NdJsonWriter {
-    fn write(&self, data: &GeneratedDataSet, dest: &mut dyn Write) -> Result<(), DatjitError> {
-        for (_entity_name, entity_data) in &data.entities {
-            write_entity_ndjson(entity_data, dest)?;
-        }
-        Ok(())
+    fn format(&self) -> &'static str {
+        "ndjson"
     }
 
-    fn write_entity(
+    fn write_with_options(
         &self,
-        entity_name: &str,
         data: &GeneratedDataSet,
+        doc: Option<&DdlDocument>,
         dest: &mut dyn Write,
+        opts: &WriteOptions,
     ) -> Result<(), DatjitError> {
-        let entity_data = data
-            .entities
-            .get(entity_name)
-            .ok_or_else(|| DatjitError::Output(format!("entity not found: {entity_name}")))?;
-        write_entity_ndjson(entity_data, dest)
+        let order = resolve_entity_order(data, doc, opts.entity_filter.as_deref())?;
+        for entity_name in order {
+            if let Some(entity_data) = data.entities.get(entity_name) {
+                let columns = resolve_field_order(entity_data, doc, entity_name);
+                write_entity_ndjson(entity_data, &columns, dest)?;
+            }
+        }
+        Ok(())
     }
 }
 
 fn write_entity_ndjson(
-    entity_data: &datjit_core::ports::generator::EntityData,
+    entity_data: &EntityData,
+    columns: &[&str],
     dest: &mut dyn Write,
 ) -> Result<(), DatjitError> {
     for row in &entity_data.rows {
-        let obj: serde_json::Map<String, serde_json::Value> = entity_data
-            .columns
-            .iter()
-            .filter_map(|col| row.get(col).map(|v| (col.clone(), value_to_json(v))))
-            .collect();
-
-        let line = serde_json::to_string(&serde_json::Value::Object(obj))
-            .map_err(|e| DatjitError::Output(e.to_string()))?;
+        let payload = OrderedJsonRow { columns, row };
+        let line =
+            serde_json::to_string(&payload).map_err(|e| DatjitError::Output(e.to_string()))?;
         dest.write_all(line.as_bytes())
             .map_err(|e| DatjitError::Output(e.to_string()))?;
         dest.write_all(b"\n")
@@ -62,44 +61,14 @@ fn write_entity_ndjson(
     Ok(())
 }
 
-fn value_to_json(value: &Value) -> serde_json::Value {
-    match value {
-        Value::Null => serde_json::Value::Null,
-        Value::Bool(b) => serde_json::Value::Bool(*b),
-        Value::Int(n) => serde_json::Value::Number((*n).into()),
-        Value::Float(n) => serde_json::Number::from_f64(*n)
-            .map(serde_json::Value::Number)
-            .unwrap_or(serde_json::Value::Null),
-        Value::Decimal(d) => serde_json::from_str(&d.to_string())
-            .unwrap_or_else(|_| serde_json::Value::String(d.to_string())),
-        Value::String(s) => serde_json::Value::String(s.clone()),
-        Value::DateTime(s)
-        | Value::Date(s)
-        | Value::Time(s)
-        | Value::Duration(s)
-        | Value::Uuid(s) => serde_json::Value::String(s.clone()),
-        Value::Bytes(b) => {
-            let hex: String = b.iter().map(|byte| format!("{byte:02x}")).collect();
-            serde_json::Value::String(hex)
-        }
-        Value::List(items) => serde_json::Value::Array(items.iter().map(value_to_json).collect()),
-        Value::Map(pairs) => {
-            let obj: serde_json::Map<String, serde_json::Value> = pairs
-                .iter()
-                .map(|(k, v)| (k.clone(), value_to_json(v)))
-                .collect();
-            serde_json::Value::Object(obj)
-        }
-        Value::Tuple(items) => serde_json::Value::Array(items.iter().map(value_to_json).collect()),
-        Value::Ref(_entity, pk) => value_to_json(pk),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use datjit_core::ports::generator::EntityData;
+    use datjit_core::value::Value;
     use indexmap::IndexMap;
+    use rust_decimal::Decimal;
+    use std::str::FromStr;
 
     fn sample_dataset() -> GeneratedDataSet {
         let mut dataset = GeneratedDataSet::new();
@@ -123,6 +92,7 @@ mod tests {
     fn test_ndjson_one_line_per_row() {
         let dataset = sample_dataset();
         let writer = NdJsonWriter::new();
+        assert_eq!(writer.format(), "ndjson");
         let mut buf = Vec::new();
         writer.write(&dataset, &mut buf).unwrap();
 
@@ -130,7 +100,6 @@ mod tests {
         let lines: Vec<&str> = output.trim().lines().collect();
         assert_eq!(lines.len(), 2);
 
-        // Each line is valid JSON
         let parsed: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
         assert_eq!(parsed["name"], "Alice");
     }
@@ -143,7 +112,6 @@ mod tests {
         writer.write(&dataset, &mut buf).unwrap();
 
         let output = String::from_utf8(buf).unwrap();
-        // Each line should be a single-line JSON (no indentation)
         for line in output.trim().lines() {
             assert!(!line.starts_with(' '));
             assert!(!line.contains('\n'));
@@ -163,12 +131,15 @@ mod tests {
     }
 
     #[test]
-    fn test_ndjson_preserves_field_order() {
+    fn test_ndjson_preserves_field_order_and_exact_decimal() {
         let mut dataset = GeneratedDataSet::new();
-        let mut entity = EntityData::new("Item", vec!["z_key".into(), "a_key".into()]);
+        let mut entity = EntityData::new("Item", vec!["z_key".into(), "price".into()]);
         let mut row = IndexMap::new();
         row.insert("z_key".into(), Value::Int(9));
-        row.insert("a_key".into(), Value::Int(1));
+        row.insert(
+            "price".into(),
+            Value::Decimal(Decimal::from_str("42.50").unwrap()),
+        );
         entity.rows.push(row);
         dataset.entities.insert("Item".into(), entity);
 
@@ -177,6 +148,6 @@ mod tests {
         writer.write(&dataset, &mut buf).unwrap();
 
         let output = String::from_utf8(buf).unwrap();
-        assert_eq!(output.trim(), r#"{"z_key":9,"a_key":1}"#);
+        assert_eq!(output.trim(), r#"{"z_key":9,"price":42.50}"#);
     }
 }

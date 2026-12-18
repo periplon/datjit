@@ -1,9 +1,13 @@
 use std::io::Write;
 
 use datjit_core::error::DatjitError;
+use datjit_core::model::DdlDocument;
 use datjit_core::ports::generator::GeneratedDataSet;
-use datjit_core::ports::OutputWriter;
-use datjit_core::value::Value;
+use datjit_core::ports::{OutputWriter, WriteOptions};
+
+use crate::encode::{
+    resolve_entity_order, resolve_field_order, OrderedJsonDataset, OrderedJsonRows,
+};
 
 pub struct JsonWriter {
     pub pretty: bool,
@@ -12,6 +16,13 @@ pub struct JsonWriter {
 impl JsonWriter {
     pub fn new(pretty: bool) -> Self {
         Self { pretty }
+    }
+
+    fn default_options(&self) -> WriteOptions {
+        WriteOptions {
+            pretty: self.pretty,
+            ..WriteOptions::default()
+        }
     }
 }
 
@@ -22,33 +33,50 @@ impl Default for JsonWriter {
 }
 
 impl OutputWriter for JsonWriter {
-    fn write(&self, data: &GeneratedDataSet, dest: &mut dyn Write) -> Result<(), DatjitError> {
-        let mut json_obj = serde_json::Map::new();
+    fn format(&self) -> &'static str {
+        "json"
+    }
 
-        for (entity_name, entity_data) in &data.entities {
-            let rows: Vec<serde_json::Value> = entity_data
-                .rows
-                .iter()
-                .map(|row| {
-                    let obj: serde_json::Map<String, serde_json::Value> = entity_data
-                        .columns
-                        .iter()
-                        .filter_map(|col| row.get(col).map(|v| (col.clone(), value_to_json(v))))
-                        .collect();
-                    serde_json::Value::Object(obj)
-                })
-                .collect();
+    fn write_with_options(
+        &self,
+        data: &GeneratedDataSet,
+        doc: Option<&DdlDocument>,
+        dest: &mut dyn Write,
+        opts: &WriteOptions,
+    ) -> Result<(), DatjitError> {
+        let order = resolve_entity_order(data, doc, opts.entity_filter.as_deref())?;
 
-            json_obj.insert(entity_name.clone(), serde_json::Value::Array(rows));
-        }
-
-        let json = serde_json::Value::Object(json_obj);
-        let output = if self.pretty {
-            serde_json::to_string_pretty(&json)
-        } else {
-            serde_json::to_string(&json)
-        }
-        .map_err(|e| DatjitError::Output(e.to_string()))?;
+        let output =
+            if opts.standalone_entity {
+                let entity_name = order.first().copied().ok_or_else(|| {
+                    DatjitError::Output("no entity selected for JSON output".into())
+                })?;
+                let entity_data = data.entities.get(entity_name).ok_or_else(|| {
+                    DatjitError::Output(format!("entity not found: {entity_name}"))
+                })?;
+                let columns = resolve_field_order(entity_data, doc, entity_name);
+                let payload = OrderedJsonRows {
+                    columns,
+                    rows: &entity_data.rows,
+                };
+                serialize_json(&payload, opts.pretty)?
+            } else {
+                let mut entities = Vec::with_capacity(order.len());
+                for entity_name in order {
+                    if let Some(entity_data) = data.entities.get(entity_name) {
+                        let columns = resolve_field_order(entity_data, doc, entity_name);
+                        entities.push((
+                            entity_name,
+                            OrderedJsonRows {
+                                columns,
+                                rows: &entity_data.rows,
+                            },
+                        ));
+                    }
+                }
+                let payload = OrderedJsonDataset { entities };
+                serialize_json(&payload, opts.pretty)?
+            };
 
         dest.write_all(output.as_bytes())
             .map_err(|e| DatjitError::Output(e.to_string()))?;
@@ -56,6 +84,10 @@ impl OutputWriter for JsonWriter {
             .map_err(|e| DatjitError::Output(e.to_string()))?;
 
         Ok(())
+    }
+
+    fn write(&self, data: &GeneratedDataSet, dest: &mut dyn Write) -> Result<(), DatjitError> {
+        self.write_with_options(data, None, dest, &self.default_options())
     }
 
     fn write_entity(
@@ -64,80 +96,33 @@ impl OutputWriter for JsonWriter {
         data: &GeneratedDataSet,
         dest: &mut dyn Write,
     ) -> Result<(), DatjitError> {
-        let entity_data = data
-            .entities
-            .get(entity_name)
-            .ok_or_else(|| DatjitError::Output(format!("entity not found: {entity_name}")))?;
-
-        let rows: Vec<serde_json::Value> = entity_data
-            .rows
-            .iter()
-            .map(|row| {
-                let obj: serde_json::Map<String, serde_json::Value> = entity_data
-                    .columns
-                    .iter()
-                    .filter_map(|col| row.get(col).map(|v| (col.clone(), value_to_json(v))))
-                    .collect();
-                serde_json::Value::Object(obj)
-            })
-            .collect();
-
-        let json = serde_json::Value::Array(rows);
-        let output = if self.pretty {
-            serde_json::to_string_pretty(&json)
-        } else {
-            serde_json::to_string(&json)
-        }
-        .map_err(|e| DatjitError::Output(e.to_string()))?;
-
-        dest.write_all(output.as_bytes())
-            .map_err(|e| DatjitError::Output(e.to_string()))?;
-        dest.write_all(b"\n")
-            .map_err(|e| DatjitError::Output(e.to_string()))?;
-
-        Ok(())
+        let opts = WriteOptions {
+            entity_filter: Some(entity_name.to_string()),
+            standalone_entity: true,
+            ..self.default_options()
+        };
+        self.write_with_options(data, None, dest, &opts)
     }
 }
 
-fn value_to_json(value: &Value) -> serde_json::Value {
-    match value {
-        Value::Null => serde_json::Value::Null,
-        Value::Bool(b) => serde_json::Value::Bool(*b),
-        Value::Int(n) => serde_json::Value::Number((*n).into()),
-        Value::Float(n) => serde_json::Number::from_f64(*n)
-            .map(serde_json::Value::Number)
-            .unwrap_or(serde_json::Value::Null),
-        Value::Decimal(d) => serde_json::from_str(&d.to_string())
-            .unwrap_or_else(|_| serde_json::Value::String(d.to_string())),
-        Value::String(s) => serde_json::Value::String(s.clone()),
-        Value::DateTime(s)
-        | Value::Date(s)
-        | Value::Time(s)
-        | Value::Duration(s)
-        | Value::Uuid(s) => serde_json::Value::String(s.clone()),
-        Value::Bytes(b) => {
-            // Simple hex encoding for bytes
-            let hex: String = b.iter().map(|byte| format!("{byte:02x}")).collect();
-            serde_json::Value::String(hex)
-        }
-        Value::List(items) => serde_json::Value::Array(items.iter().map(value_to_json).collect()),
-        Value::Map(pairs) => {
-            let obj: serde_json::Map<String, serde_json::Value> = pairs
-                .iter()
-                .map(|(k, v)| (k.clone(), value_to_json(v)))
-                .collect();
-            serde_json::Value::Object(obj)
-        }
-        Value::Tuple(items) => serde_json::Value::Array(items.iter().map(value_to_json).collect()),
-        Value::Ref(_entity, pk) => value_to_json(pk),
+fn serialize_json<T: serde::Serialize>(value: &T, pretty: bool) -> Result<String, DatjitError> {
+    if pretty {
+        serde_json::to_string_pretty(value)
+    } else {
+        serde_json::to_string(value)
     }
+    .map_err(|e| DatjitError::Output(e.to_string()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::encode::value_to_json;
     use datjit_core::ports::generator::EntityData;
+    use datjit_core::value::Value;
     use indexmap::IndexMap;
+    use rust_decimal::Decimal;
+    use std::str::FromStr;
 
     fn sample_dataset() -> GeneratedDataSet {
         let mut dataset = GeneratedDataSet::new();
@@ -163,6 +148,7 @@ mod tests {
     fn test_json_output() {
         let dataset = sample_dataset();
         let writer = JsonWriter::new(false);
+        assert_eq!(writer.format(), "json");
         let mut buf = Vec::new();
         writer.write(&dataset, &mut buf).unwrap();
 
@@ -184,7 +170,7 @@ mod tests {
 
         let output = String::from_utf8(buf).unwrap();
         assert!(output.contains('\n'));
-        assert!(output.contains("  ")); // indentation
+        assert!(output.contains("  "));
     }
 
     #[test]
@@ -239,6 +225,44 @@ mod tests {
         assert_eq!(
             output.trim(),
             r#"{"Zeta":[{"z_col":1,"a_col":2}],"Alpha":[{"m_col":"x","b_col":"y"}]}"#
+        );
+    }
+
+    #[test]
+    fn test_json_verbatim_decimal_and_entity_filter() {
+        let mut dataset = GeneratedDataSet::new();
+        let mut orders = EntityData::new("Order", vec!["id".into(), "total".into(), "raw".into()]);
+        let mut row = IndexMap::new();
+        row.insert("id".into(), Value::Int(1));
+        row.insert(
+            "total".into(),
+            Value::Decimal(Decimal::from_str("19.90").unwrap()),
+        );
+        row.insert("raw".into(), Value::Bytes(vec![0x0a, 0xff]));
+        orders.rows.push(row);
+        dataset.entities.insert("Order".into(), orders);
+
+        let mut other = EntityData::new("Other", vec!["x".into()]);
+        let mut orow = IndexMap::new();
+        orow.insert("x".into(), Value::Int(9));
+        other.rows.push(orow);
+        dataset.entities.insert("Other".into(), other);
+
+        let writer = JsonWriter::default();
+        let mut buf = Vec::new();
+        let opts = WriteOptions {
+            pretty: false,
+            entity_filter: Some("Order".into()),
+            standalone_entity: false,
+            ..WriteOptions::default()
+        };
+        writer
+            .write_with_options(&dataset, None, &mut buf, &opts)
+            .unwrap();
+        let output = String::from_utf8(buf).unwrap();
+        assert_eq!(
+            output.trim(),
+            r#"{"Order":[{"id":1,"total":19.90,"raw":"0aff"}]}"#
         );
     }
 }
