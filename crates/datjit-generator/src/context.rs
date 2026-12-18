@@ -6,7 +6,7 @@ use std::sync::Arc;
 use indexmap::IndexMap;
 
 use datjit_core::model::DdlDocument;
-use datjit_core::ports::{Clock, CorpusProvider, LlmProvider, WarningSink};
+use datjit_core::ports::{Clock, CorpusProvider, GenerationProfile, LlmProvider, WarningSink};
 use datjit_core::value::Value;
 
 use crate::expr_eval::EvalEnv;
@@ -37,8 +37,19 @@ pub struct GenerationContext<'a> {
     pub llm: Option<Arc<dyn LlmProvider>>,
     /// Deterministic clock port.
     pub clock: Arc<dyn Clock>,
-    /// Warning sink port for `@warn` rules.
+    /// Warning sink port for `@warn` rules and runtime notices (e.g. `@coverage`).
     pub warnings: Arc<dyn WarningSink>,
+    /// Active generation profile (`realistic`, `edge`, or `hostile`).
+    pub profile: GenerationProfile,
+    /// Entities whose full row set (including post-passes) is final.
+    ///
+    /// Lookup indexes are ONLY memoized for entities in `completed`; in-progress
+    /// entities (self-references) always perform a fresh linear scan so partial
+    /// snapshots never poison later rows or downstream entities.
+    pub completed: HashSet<String>,
+    /// Memoized lookup index keyed by `"{entity}\0{join_col}"` -> `(lookup_key -> row_index)`
+    /// into `self.generated[entity]`. Populated lazily only for `completed` entities.
+    pub lookup_index: HashMap<String, HashMap<String, usize>>,
 }
 
 impl<'a> GenerationContext<'a> {
@@ -63,7 +74,21 @@ impl<'a> GenerationContext<'a> {
             llm,
             clock,
             warnings,
+            profile: GenerationProfile::Realistic,
+            completed: HashSet::new(),
+            lookup_index: HashMap::new(),
         }
+    }
+
+    /// Configure the active [`GenerationProfile`] for this generation context.
+    pub fn with_profile(mut self, profile: GenerationProfile) -> Self {
+        self.profile = profile;
+        self
+    }
+
+    /// Mark `entity` as completed so cross-row lookup indexes may be memoized for it.
+    pub fn mark_completed(&mut self, entity: &str) {
+        self.completed.insert(entity.to_string());
     }
 
     /// Increment and return the next 1-based counter for `key` (typically `"{entity}.{field}"`).
