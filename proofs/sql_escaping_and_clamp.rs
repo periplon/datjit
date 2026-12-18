@@ -11,16 +11,16 @@
 //! 2. **Lossless round-trip bijection**:
 //!    `unquote_delimited(quote_delimited(s, d), d) == Some(s)` AND
 //!    `unquote_delimited(q, d) == Some(s) ==> quote_delimited(s, d) == q`.
-//! 3. **Identifier byte clamping**: `clamp_ident_bytes(name, limit, hash8)` guarantees
+//! 3. **Identifier byte & UTF-8 clamping**: `clamp_ident_bytes(name, limit, hash8)` guarantees
 //!    `out.len() <= limit`, exact identity when `name.len() <= limit`, and exact length
-//!    `limit` with `'_'` + 8-byte hash suffix when `name.len() > limit` for ASCII byte
-//!    slices. In production `sql_writer.rs::clamp_ident`, the prefix cut composes with
-//!    `json_bounded_and_utf8::clamp_utf8_boundary` so multi-byte UTF-8 inputs walk back
-//!    at most 3 bytes to a valid char boundary, still preserving `out.len() <= limit`.
+//!    `limit` with `'_'` + 8-byte hash suffix on ASCII overflow; `clamp_ident_utf8` directly
+//!    composes `crate::json_bounded_and_utf8::clamp_utf8_boundary(name, limit - 9)` to prove
+//!    `out.len() <= limit`, valid & maximal UTF-8 char-boundary cut, and exact `_<hash8>` suffix!
 //! 4. **Batch insert partitioning**: `batch_insert_partition(n, batch_size)` yields exact
 //!    batch count `ceil(n / batch_size)`, every batch in `1..=batch_size`, and exact row
 //!    conservation `sum(batches) == n`.
 
+use crate::json_bounded_and_utf8::{clamp_utf8_boundary, is_utf8_char_boundary};
 use vstd::prelude::*;
 
 verus! {
@@ -431,6 +431,93 @@ pub fn clamp_ident_bytes(name: &Vec<u8>, limit: usize, hash8: &Vec<u8>) -> (out:
     {
         out.push(hash8[j]);
         j = j + 1;
+    }
+
+    out
+}
+
+/// Verified UTF-8-aware identifier clamping directly composing
+/// `crate::json_bounded_and_utf8::clamp_utf8_boundary(name, limit - 9)`,
+/// matching `sql_writer.rs::clamp_ident` line-for-line.
+///
+/// Guarantees:
+/// - `out.len() <= limit`
+/// - When `name.len() <= limit`: exact identity `out@ == name@`
+/// - When `name.len() > limit`: cuts at the maximal valid UTF-8 boundary `cut <= limit - 9`,
+///   preserving `name[0..cut]`, followed by `b'_'` and the exact 8-byte hash suffix `hash8`.
+pub fn clamp_ident_utf8(name: &Vec<u8>, limit: usize, hash8: &Vec<u8>) -> (out: Vec<u8>)
+    requires
+        hash8@.len() == 8,
+        limit >= 9,
+    ensures
+        out@.len() <= limit,
+        (name@.len() <= limit) ==> (out@ =~= name@),
+        (name@.len() > limit) ==> exists|cut: int|
+            0 <= cut <= (limit - 9) as int
+            && is_utf8_char_boundary(name@, cut)
+            && (forall|k: int| cut < k <= (limit - 9) as int ==> !is_utf8_char_boundary(name@, k))
+            && out@.len() == cut + 9
+            && out@.subrange(0, cut) =~= name@.subrange(0, cut)
+            && out@[cut] == b'_'
+            && out@.subrange(cut + 1, cut + 9) =~= hash8@,
+{
+    let mut out: Vec<u8> = Vec::new();
+    if name.len() <= limit {
+        let mut i: usize = 0;
+        while i < name.len()
+            invariant
+                0 <= i <= name@.len(),
+                out@.len() == i,
+                forall|k: int| 0 <= k < i ==> out@[k] == name@[k],
+            decreases name@.len() - i,
+        {
+            out.push(name[i]);
+            i = i + 1;
+        }
+        return out;
+    }
+
+    let cut = clamp_utf8_boundary(name, limit - 9);
+    let mut i: usize = 0;
+    while i < cut
+        invariant
+            0 <= i <= cut,
+            cut <= limit - 9,
+            name@.len() > limit,
+            out@.len() == i,
+            forall|k: int| 0 <= k < i ==> out@[k] == name@[k],
+        decreases cut - i,
+    {
+        out.push(name[i]);
+        i = i + 1;
+    }
+
+    out.push(b'_');
+
+    let mut j: usize = 0;
+    while j < 8
+        invariant
+            0 <= j <= 8,
+            hash8@.len() == 8,
+            cut <= limit - 9,
+            out@.len() == cut + 1 + j,
+            forall|k: int| 0 <= k < cut ==> out@[k] == name@[k],
+            out@[cut as int] == b'_',
+            forall|k: int| 0 <= k < j ==> out@[cut + 1 + k] == hash8@[k],
+        decreases 8 - j,
+    {
+        out.push(hash8[j]);
+        j = j + 1;
+    }
+
+    proof {
+        let c = cut as int;
+        assert(0 <= c <= (limit - 9) as int);
+        assert(is_utf8_char_boundary(name@, c));
+        assert(out@.len() == c + 9);
+        assert(out@.subrange(0, c) =~= name@.subrange(0, c));
+        assert(out@[c] == b'_');
+        assert(out@.subrange(c + 1, c + 9) =~= hash8@);
     }
 
     out

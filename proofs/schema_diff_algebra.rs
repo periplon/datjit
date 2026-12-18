@@ -1,63 +1,79 @@
-//! Formal verification of structural schema diff algebra: reflexivity, breaking-change
-//! soundness, and additive monotonicity.
+//! Formal verification of full structural schema diff algebra: reflexivity, exact
+//! breaking-change biconditional, additive monotonicity, and exact multiset rule diffing.
 //!
-//! Models the core structural subset of `crates/datjit-core/src/introspect.rs::diff_schema_summaries`
-//! (entities, fields, field types, enums, and enum variants). Full `diff_schema_summaries`
-//! additionally tracks `domain-changed`, multiset `rule-removed`/`rule-added`,
-//! `field-decorators-changed`, and `volume-changed`.
+//! Models FULL `crates/datjit-core/src/introspect.rs::diff_schema_summaries` across all 13
+//! change kinds:
+//! - `domain-changed` (breaking)
+//! - `entity-removed` (breaking), `entity-added` (non-breaking)
+//! - `field-removed` (breaking), `field-added` (non-breaking), `field-type-changed` (breaking),
+//!   `field-decorators-changed` (non-breaking)
+//! - `enum-removed` (breaking), `enum-added` (non-breaking), `enum-variants-changed`
+//!   (single change per differing enum; breaking iff at least one old variant was removed)
+//! - `volume-changed` (non-breaking)
+//! - `rule-removed` (breaking), `rule-added` (non-breaking) with exact multiset difference
 //!
 //! Proven properties:
-//! 1. **Reflexivity**: `diff_schema_summaries(s, s)` produces ZERO changes and is non-breaking.
-//! 2. **Breaking-change soundness**:
-//!    - Removing an entity from `prev` ALWAYS sets `diff_is_breaking(changes) == true`.
-//!    - Removing a field from a surviving entity ALWAYS sets `diff_is_breaking(changes) == true`.
-//!    - Changing the type of an existing field ALWAYS sets `diff_is_breaking(changes) == true`.
-//!    - Removing an enum or removing a variant from a surviving enum ALWAYS sets `diff_is_breaking(changes) == true`.
-//! 3. **Additive monotonicity**: pure extensions (adding new entities, fields, enums, or
-//!    enum variants while preserving all existing entities, field types, enums, and variants)
-//!    NEVER break (`diff_is_breaking(changes) == false`).
+//! 1. **Reflexivity**: `schemas_equal(prev, next) ==> changes.len() == 0 && !diff_is_breaking(changes)`.
+//! 2. **Full breaking-change biconditional**:
+//!    `diff_is_breaking(changes) <==> !is_pure_extension_full(prev, next)`, where
+//!    `is_pure_extension_full` holds iff domain matches, all entities and field types are
+//!    preserved, all enums and enum variants are preserved, and every rule's multiplicity
+//!    is non-decreasing (`mult(prev.rules, r) <= mult(next.rules, r)`).
+//! 3. **Exact multiset rule diff laws** (for every rule `r: u64`):
+//!    - `count_removed(changes, r) == max(0, mult(prev.rules, r) - mult(next.rules, r))`
+//!    - `count_added(changes, r) == max(0, mult(next.rules, r) - mult(prev.rules, r))`
+//!    - **Conservation**: `count_added - count_removed == mult(next.rules, r) - mult(prev.rules, r)`
+//!    - **Mutual exclusion**: `!(count_removed(changes, r) > 0 && count_added(changes, r) > 0)`
 
 use vstd::prelude::*;
 
 verus! {
 
-/// Canonical field signature (unique field id + type id).
+/// Canonical field signature (unique field id + type id + canonical decorator digest).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct FieldSig {
     pub name_id: u64,
     pub type_id: u64,
+    pub decorators_hash: u64,
 }
 
-/// Canonical entity signature (unique entity id + fields with unique names).
+/// Canonical entity signature (unique entity id + fields with unique names + volume spec digest).
 pub struct EntitySig {
     pub name_id: u64,
     pub fields: Vec<FieldSig>,
+    pub volume_id: u64,
 }
 
-/// Canonical enum signature (unique enum id + variant ids).
+/// Canonical enum signature (unique enum id + ordered variant ids).
 pub struct EnumSig {
     pub name_id: u64,
     pub variants: Vec<u64>,
 }
 
-/// Canonical schema summary for structural diffing.
+/// Complete schema summary mirroring `introspect.rs::SchemaSummary`.
 pub struct SchemaModel {
+    pub domain: u64,
     pub entities: Vec<EntitySig>,
     pub enums: Vec<EnumSig>,
+    pub rules: Vec<u64>,
 }
 
-/// Classification of a single schema diff entry.
+/// Classification of all 13 schema diff entry kinds in `introspect.rs::diff_schema_summaries`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ChangeKind {
+    DomainChanged,
     EntityRemoved,
     EntityAdded,
     FieldRemoved,
     FieldAdded,
     FieldTypeChanged,
+    FieldDecoratorsChanged,
     EnumRemoved,
     EnumAdded,
-    EnumVariantRemoved,
-    EnumVariantAdded,
+    EnumVariantsChanged,
+    VolumeChanged,
+    RuleRemoved,
+    RuleAdded,
 }
 
 /// A structural schema change with its breaking flag.
@@ -109,6 +125,53 @@ pub open spec fn has_variant(en: &EnumSig, vid: u64) -> bool {
     exists|i: int| 0 <= i < en.variants@.len() && (#[trigger] en.variants@[i]) == vid
 }
 
+/// Multiset multiplicity of rule `r` in a rule sequence.
+pub open spec fn mult(rules: Seq<u64>, r: u64) -> nat
+    decreases rules.len(),
+{
+    if rules.len() == 0 {
+        0
+    } else {
+        mult(rules.drop_last(), r) + if rules.last() == r { 1nat } else { 0nat }
+    }
+}
+
+/// Number of `RuleRemoved` changes emitted for rule `r`.
+pub open spec fn count_removed(changes: Seq<Change>, r: u64) -> nat
+    decreases changes.len(),
+{
+    if changes.len() == 0 {
+        0
+    } else {
+        let last = changes.last();
+        count_removed(changes.drop_last(), r)
+            + if last.kind == ChangeKind::RuleRemoved && last.target_id == r { 1nat } else { 0nat }
+    }
+}
+
+/// Number of `RuleAdded` changes emitted for rule `r`.
+pub open spec fn count_added(changes: Seq<Change>, r: u64) -> nat
+    decreases changes.len(),
+{
+    if changes.len() == 0 {
+        0
+    } else {
+        let last = changes.last();
+        count_added(changes.drop_last(), r)
+            + if last.kind == ChangeKind::RuleAdded && last.target_id == r { 1nat } else { 0nat }
+    }
+}
+
+/// Truncated subtraction `max(0, a - b)` on `nat`.
+pub open spec fn nat_sub_pos(a: nat, b: nat) -> nat {
+    if a > b { (a - b) as nat } else { 0nat }
+}
+
+/// Minimum of two natural numbers.
+pub open spec fn nat_min(a: nat, b: nat) -> nat {
+    if a <= b { a } else { b }
+}
+
 /// Single entity `pe` is preserved in `next` (same name and every field preserved with same type).
 pub open spec fn entity_preserved_in(pe: &EntitySig, next: &SchemaModel) -> bool {
     exists|j: int| 0 <= j < next.entities@.len()
@@ -139,10 +202,21 @@ pub open spec fn all_enums_preserved(prev: &SchemaModel, next: &SchemaModel) -> 
         enum_preserved_in(#[trigger] &prev.enums@[i], next)
 }
 
-/// Purely additive extension relation `prev <= next`:
-/// every entity, field+type, enum, and enum variant in `prev` is preserved in `next`.
-pub open spec fn is_pure_extension(prev: &SchemaModel, next: &SchemaModel) -> bool {
-    all_entities_preserved(prev, next) && all_enums_preserved(prev, next)
+/// Multiset rule preservation: no rule has strictly fewer occurrences in `next` than in `prev`.
+pub open spec fn all_rules_preserved(prev: &SchemaModel, next: &SchemaModel) -> bool {
+    forall|r: u64| #[trigger] mult(prev.rules@, r) <= mult(next.rules@, r)
+}
+
+/// Full purely additive extension relation `prev <= next` across ALL 13 change kinds:
+/// domain unchanged, every entity + field type preserved, every enum + variant preserved,
+/// and every rule's multiplicity is non-decreasing.
+/// (Changes to field decorators, entity volumes, variant order, or new entities/fields/enums/
+/// variants/rules are non-breaking.)
+pub open spec fn is_pure_extension_full(prev: &SchemaModel, next: &SchemaModel) -> bool {
+    prev.domain == next.domain
+    && all_entities_preserved(prev, next)
+    && all_enums_preserved(prev, next)
+    && all_rules_preserved(prev, next)
 }
 
 /// Whether any change in `changes` is marked breaking.
@@ -150,16 +224,67 @@ pub open spec fn diff_is_breaking(changes: Seq<Change>) -> bool {
     exists|i: int| 0 <= i < changes.len() && (#[trigger] changes[i]).breaking
 }
 
-/// Structural equality of two schemas (same entities/fields/enums/variants in order).
+/// Full structural equality of two schemas (same domain, entities/fields/decorators/volumes,
+/// enums/variants, and rules in order).
 pub open spec fn schemas_equal(a: &SchemaModel, b: &SchemaModel) -> bool {
-    a.entities@.len() == b.entities@.len()
+    a.domain == b.domain
+    && a.entities@.len() == b.entities@.len()
     && (forall|i: int| 0 <= i < a.entities@.len() ==>
         a.entities@[i].name_id == b.entities@[i].name_id
+        && a.entities@[i].volume_id == b.entities@[i].volume_id
         && a.entities@[i].fields@ =~= b.entities@[i].fields@)
     && a.enums@.len() == b.enums@.len()
     && (forall|i: int| 0 <= i < a.enums@.len() ==>
         a.enums@[i].name_id == b.enums@[i].name_id
         && a.enums@[i].variants@ =~= b.enums@[i].variants@)
+    && a.rules@ =~= b.rules@
+}
+
+proof fn lemma_mult_prefix_le(s: Seq<u64>, i: int, r: u64)
+    requires
+        0 <= i <= s.len(),
+    ensures
+        mult(s.subrange(0, i), r) <= mult(s, r),
+    decreases s.len() - i,
+{
+    if i == s.len() {
+        assert(s.subrange(0, i) =~= s);
+    } else {
+        lemma_mult_prefix_le(s.drop_last(), i, r);
+        assert(s.drop_last().subrange(0, i) =~= s.subrange(0, i));
+    }
+}
+
+proof fn lemma_mult_prefix_lt_when_elem(s: Seq<u64>, i: int)
+    requires
+        0 <= i < s.len(),
+    ensures
+        mult(s.subrange(0, i), s[i]) + 1 <= mult(s, s[i]),
+{
+    let r = s[i];
+    let sub_next = s.subrange(0, i + 1);
+    assert(sub_next.drop_last() =~= s.subrange(0, i));
+    assert(sub_next.last() == r);
+    assert(mult(sub_next, r) == mult(s.subrange(0, i), r) + 1);
+    lemma_mult_prefix_le(s, i + 1, r);
+}
+
+proof fn lemma_mult_pos_implies_exists(s: Seq<u64>, r: u64)
+    requires
+        mult(s, r) > 0,
+    ensures
+        exists|i: int| 0 <= i < s.len() && s[i] == r,
+    decreases s.len(),
+{
+    if s.len() > 0 {
+        if s.last() == r {
+            assert(s[s.len() - 1] == r);
+        } else {
+            lemma_mult_pos_implies_exists(s.drop_last(), r);
+            let i = choose|i: int| 0 <= i < s.drop_last().len() && s.drop_last()[i] == r;
+            assert(s[i] == r);
+        }
+    }
 }
 
 proof fn lemma_push_preserves_breaking(cs: Seq<Change>, c: Change)
@@ -174,6 +299,39 @@ proof fn lemma_push_preserves_breaking(cs: Seq<Change>, c: Change)
     }
     if c.breaking {
         assert(cs.push(c)[cs.len() as int].breaking);
+    }
+}
+
+proof fn lemma_push_non_rule_preserves_rule_counts(cs: Seq<Change>, c: Change)
+    requires
+        c.kind != ChangeKind::RuleRemoved,
+        c.kind != ChangeKind::RuleAdded,
+    ensures
+        forall|r: u64| count_removed(cs.push(c), r) == count_removed(cs, r),
+        forall|r: u64| count_added(cs.push(c), r) == count_added(cs, r),
+{
+    assert(cs.push(c).drop_last() =~= cs);
+    assert(cs.push(c).last() == c);
+}
+
+proof fn lemma_count_removed_pos_implies_breaking(cs: Seq<Change>, r: u64)
+    requires
+        count_removed(cs, r) > 0,
+        forall|i: int| 0 <= i < cs.len() && (#[trigger] cs[i]).kind == ChangeKind::RuleRemoved ==> cs[i].breaking,
+    ensures
+        diff_is_breaking(cs),
+    decreases cs.len(),
+{
+    if cs.len() > 0 {
+        let last = cs.last();
+        if last.kind == ChangeKind::RuleRemoved && last.target_id == r {
+            assert(cs[cs.len() - 1].kind == ChangeKind::RuleRemoved);
+            assert(cs[cs.len() - 1].breaking);
+        } else {
+            lemma_count_removed_pos_implies_breaking(cs.drop_last(), r);
+            let i = choose|i: int| 0 <= i < cs.drop_last().len() && (#[trigger] cs.drop_last()[i]).breaking;
+            assert(cs[i].breaking);
+        }
     }
 }
 
@@ -268,41 +426,429 @@ fn contains_variant(en: &EnumSig, vid: u64) -> (found: bool)
     false
 }
 
-/// Helper pushing a change while explicitly proving `diff_is_breaking` monotonicity.
+fn vecs_equal_u64(a: &Vec<u64>, b: &Vec<u64>) -> (eq: bool)
+    ensures
+        eq <==> (a@ =~= b@),
+{
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < a.len()
+        invariant
+            0 <= i <= a@.len(),
+            a@.len() == b@.len(),
+            forall|k: int| 0 <= k < i ==> a@[k] == b@[k],
+        decreases a@.len() - i,
+    {
+        if a[i] != b[i] {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+
+/// Check whether `old_en` contains any variant missing from `new_en`.
+fn enum_removes_variant(old_en: &EnumSig, new_en: &EnumSig) -> (removes: bool)
+    ensures
+        removes <==> (exists|k: int| 0 <= k < old_en.variants@.len()
+            && !has_variant(new_en, #[trigger] old_en.variants@[k])),
+{
+    let mut i: usize = 0;
+    while i < old_en.variants.len()
+        invariant
+            0 <= i <= old_en.variants@.len(),
+            forall|k: int| 0 <= k < i ==> has_variant(new_en, #[trigger] old_en.variants@[k]),
+        decreases old_en.variants@.len() - i,
+    {
+        let vid = old_en.variants[i];
+        if !contains_variant(new_en, vid) {
+            proof {
+                assert(!has_variant(new_en, old_en.variants@[i as int]));
+            }
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn count_rule_exec(rules: &Vec<u64>, r: u64) -> (cnt: usize)
+    ensures
+        cnt as nat == mult(rules@, r),
+{
+    let mut cnt: usize = 0;
+    let mut i: usize = 0;
+    while i < rules.len()
+        invariant
+            0 <= i <= rules@.len(),
+            cnt <= i,
+            cnt as nat == mult(rules@.subrange(0, i as int), r),
+        decreases rules@.len() - i,
+    {
+        let ghost sub_next = rules@.subrange(0, (i + 1) as int);
+        proof {
+            assert(sub_next.drop_last() =~= rules@.subrange(0, i as int));
+            assert(sub_next.last() == rules@[i as int]);
+        }
+        if rules[i] == r {
+            cnt = cnt + 1;
+        }
+        i = i + 1;
+    }
+    proof {
+        assert(rules@.subrange(0, rules@.len() as int) =~= rules@);
+    }
+    cnt
+}
+
+fn count_removed_exec(changes: &Vec<Change>, r: u64) -> (cnt: usize)
+    ensures
+        cnt as nat == count_removed(changes@, r),
+{
+    let mut cnt: usize = 0;
+    let mut i: usize = 0;
+    while i < changes.len()
+        invariant
+            0 <= i <= changes@.len(),
+            cnt <= i,
+            cnt as nat == count_removed(changes@.subrange(0, i as int), r),
+        decreases changes@.len() - i,
+    {
+        let ghost sub_next = changes@.subrange(0, (i + 1) as int);
+        proof {
+            assert(sub_next.drop_last() =~= changes@.subrange(0, i as int));
+            assert(sub_next.last() == changes@[i as int]);
+        }
+        let is_match = match changes[i].kind {
+            ChangeKind::RuleRemoved => changes[i].target_id == r,
+            _ => false,
+        };
+        if is_match {
+            cnt = cnt + 1;
+        }
+        i = i + 1;
+    }
+    proof {
+        assert(changes@.subrange(0, changes@.len() as int) =~= changes@);
+    }
+    cnt
+}
+
+fn count_added_exec(changes: &Vec<Change>, r: u64) -> (cnt: usize)
+    ensures
+        cnt as nat == count_added(changes@, r),
+{
+    let mut cnt: usize = 0;
+    let mut i: usize = 0;
+    while i < changes.len()
+        invariant
+            0 <= i <= changes@.len(),
+            cnt <= i,
+            cnt as nat == count_added(changes@.subrange(0, i as int), r),
+        decreases changes@.len() - i,
+    {
+        let ghost sub_next = changes@.subrange(0, (i + 1) as int);
+        proof {
+            assert(sub_next.drop_last() =~= changes@.subrange(0, i as int));
+            assert(sub_next.last() == changes@[i as int]);
+        }
+        let is_match = match changes[i].kind {
+            ChangeKind::RuleAdded => changes[i].target_id == r,
+            _ => false,
+        };
+        if is_match {
+            cnt = cnt + 1;
+        }
+        i = i + 1;
+    }
+    proof {
+        assert(changes@.subrange(0, changes@.len() as int) =~= changes@);
+    }
+    cnt
+}
+
+/// Helper pushing a change while explicitly proving `diff_is_breaking` monotonicity
+/// and rule-count updates.
 fn push_change(changes: &mut Vec<Change>, c: Change)
     ensures
         final(changes)@ == old(changes)@.push(c),
         diff_is_breaking(old(changes)@) ==> diff_is_breaking(final(changes)@),
         c.breaking ==> diff_is_breaking(final(changes)@),
         (!diff_is_breaking(old(changes)@) && !c.breaking) ==> !diff_is_breaking(final(changes)@),
+        forall|r: u64| count_removed(final(changes)@, r) == count_removed(old(changes)@, r)
+            + if c.kind == ChangeKind::RuleRemoved && c.target_id == r { 1nat } else { 0nat },
+        forall|r: u64| count_added(final(changes)@, r) == count_added(old(changes)@, r)
+            + if c.kind == ChangeKind::RuleAdded && c.target_id == r { 1nat } else { 0nat },
 {
     let ghost prev_cs = changes@;
     changes.push(c);
     proof {
         lemma_push_preserves_breaking(prev_cs, c);
+        assert(changes@.drop_last() =~= prev_cs);
+        assert(changes@.last() == c);
     }
 }
 
-/// Verified structural schema diff mirroring the entity/field/enum subset of
+/// Verified multiset rule diff mirroring `introspect.rs::diff_rules` lines 579-624.
+///
+/// Proves ALL FOUR exact multiset laws for every rule `r: u64`:
+/// 1. `count_removed(final(changes), r) == max(0, mult(prev_rules, r) - mult(next_rules, r))`
+/// 2. `count_added(final(changes), r) == max(0, mult(next_rules, r) - mult(prev_rules, r))`
+/// 3. **Conservation**: `count_added - count_removed == mult(next_rules, r) - mult(prev_rules, r)`
+/// 4. **Mutual exclusion**: `!(count_removed > 0 && count_added > 0)`
+/// Plus breaking-change soundness (`diff_is_breaking` transitions to `true` iff some rule lost multiplicity).
+pub fn diff_rules(
+    prev_rules: &Vec<u64>,
+    next_rules: &Vec<u64>,
+    changes: &mut Vec<Change>,
+)
+    requires
+        forall|r: u64| count_removed(old(changes)@, r) == 0,
+        forall|r: u64| count_added(old(changes)@, r) == 0,
+        forall|i: int| 0 <= i < old(changes)@.len() && (#[trigger] old(changes)@[i]).kind == ChangeKind::RuleRemoved
+            ==> old(changes)@[i].breaking,
+    ensures
+        forall|r: u64|
+            #[trigger] count_removed(final(changes)@, r)
+                == nat_sub_pos(mult(prev_rules@, r), mult(next_rules@, r)),
+        forall|r: u64|
+            #[trigger] count_added(final(changes)@, r)
+                == nat_sub_pos(mult(next_rules@, r), mult(prev_rules@, r)),
+        forall|r: u64|
+            (#[trigger] count_added(final(changes)@, r) as int)
+                - (count_removed(final(changes)@, r) as int)
+                == (mult(next_rules@, r) as int) - (mult(prev_rules@, r) as int),
+        forall|r: u64|
+            !(#[trigger] count_removed(final(changes)@, r) > 0
+                && count_added(final(changes)@, r) > 0),
+        (prev_rules@ =~= next_rules@) ==> (final(changes)@ =~= old(changes)@),
+        diff_is_breaking(old(changes)@) ==> diff_is_breaking(final(changes)@),
+        (forall|r: u64| #[trigger] mult(prev_rules@, r) <= mult(next_rules@, r))
+            ==> (diff_is_breaking(final(changes)@) == diff_is_breaking(old(changes)@)),
+        !(forall|r: u64| #[trigger] mult(prev_rules@, r) <= mult(next_rules@, r))
+            ==> diff_is_breaking(final(changes)@),
+{
+    let ghost init_len = changes@.len();
+    let ghost init_changes = changes@;
+    let ghost rules_eq = prev_rules@ =~= next_rules@;
+    let ghost rules_preserved = forall|r: u64| #[trigger] mult(prev_rules@, r) <= mult(next_rules@, r);
+
+    // Pass A: emit `RuleRemoved` (breaking: true) for each excess occurrence in `prev_rules`.
+    let mut i: usize = 0;
+    while i < prev_rules.len()
+        invariant
+            0 <= i <= prev_rules@.len(),
+            rules_eq == (prev_rules@ =~= next_rules@),
+            rules_preserved == (forall|r: u64| #[trigger] mult(prev_rules@, r) <= mult(next_rules@, r)),
+            rules_eq ==> changes@ =~= init_changes,
+            diff_is_breaking(init_changes) ==> diff_is_breaking(changes@),
+            rules_preserved ==> (diff_is_breaking(changes@) == diff_is_breaking(init_changes)),
+            forall|k: int| 0 <= k < changes@.len() && (#[trigger] changes@[k]).kind == ChangeKind::RuleRemoved
+                ==> changes@[k].breaking,
+            forall|r: u64|
+                #[trigger] count_removed(changes@, r)
+                    == nat_min(
+                        mult(prev_rules@.subrange(0, i as int), r),
+                        nat_sub_pos(mult(prev_rules@, r), mult(next_rules@, r)),
+                    ),
+            forall|r: u64| #[trigger] count_added(changes@, r) == 0,
+        decreases prev_rules@.len() - i,
+    {
+        let r = prev_rules[i];
+        let oc = count_rule_exec(prev_rules, r);
+        let nc = count_rule_exec(next_rules, r);
+        let emitted = count_removed_exec(changes, r);
+
+        let ghost prev_sub = prev_rules@.subrange(0, i as int);
+        let ghost next_sub = prev_rules@.subrange(0, (i + 1) as int);
+
+        proof {
+            assert(next_sub.drop_last() =~= prev_sub);
+            assert(next_sub.last() == r);
+            assert(mult(next_sub, r) == mult(prev_sub, r) + 1);
+            assert forall|x: u64| x != r implies mult(next_sub, x) == mult(prev_sub, x) by {};
+        }
+
+        if oc > nc && emitted < oc - nc {
+            proof {
+                assert(mult(prev_rules@, r) > mult(next_rules@, r));
+                assert(!rules_eq);
+                assert(!rules_preserved);
+                let excess = nat_sub_pos(mult(prev_rules@, r), mult(next_rules@, r));
+                assert(emitted as nat == nat_min(mult(prev_sub, r), excess));
+                assert((emitted as nat) < excess);
+                assert(mult(prev_sub, r) < excess);
+                assert(emitted as nat == mult(prev_sub, r));
+            }
+            push_change(changes, Change {
+                kind: ChangeKind::RuleRemoved,
+                target_id: r,
+                sub_id: 0,
+                breaking: true,
+            });
+        } else {
+            proof {
+                let excess = nat_sub_pos(mult(prev_rules@, r), mult(next_rules@, r));
+                assert(emitted as nat == nat_min(mult(prev_sub, r), excess));
+                assert(emitted as nat >= excess);
+                assert(emitted as nat == excess);
+                assert(mult(prev_sub, r) >= excess);
+                assert(nat_min(mult(next_sub, r), excess) == excess);
+            }
+        }
+        i = i + 1;
+    }
+
+    proof {
+        assert(prev_rules@.subrange(0, prev_rules@.len() as int) =~= prev_rules@);
+        assert forall|r: u64|
+            #[trigger] count_removed(changes@, r)
+                == nat_sub_pos(mult(prev_rules@, r), mult(next_rules@, r))
+        by {
+            let excess = nat_sub_pos(mult(prev_rules@, r), mult(next_rules@, r));
+            assert(excess <= mult(prev_rules@, r));
+            assert(nat_min(mult(prev_rules@, r), excess) == excess);
+        };
+    }
+
+    let ghost after_removed = changes@;
+
+    // Pass B: emit `RuleAdded` (breaking: false) for each excess occurrence in `next_rules`.
+    let mut j: usize = 0;
+    while j < next_rules.len()
+        invariant
+            0 <= j <= next_rules@.len(),
+            rules_eq == (prev_rules@ =~= next_rules@),
+            rules_preserved == (forall|r: u64| #[trigger] mult(prev_rules@, r) <= mult(next_rules@, r)),
+            rules_eq ==> changes@ =~= init_changes,
+            diff_is_breaking(changes@) == diff_is_breaking(after_removed),
+            diff_is_breaking(init_changes) ==> diff_is_breaking(changes@),
+            rules_preserved ==> (diff_is_breaking(changes@) == diff_is_breaking(init_changes)),
+            forall|k: int| 0 <= k < changes@.len() && (#[trigger] changes@[k]).kind == ChangeKind::RuleRemoved
+                ==> changes@[k].breaking,
+            forall|r: u64|
+                #[trigger] count_removed(changes@, r)
+                    == nat_sub_pos(mult(prev_rules@, r), mult(next_rules@, r)),
+            forall|r: u64|
+                #[trigger] count_added(changes@, r)
+                    == nat_min(
+                        mult(next_rules@.subrange(0, j as int), r),
+                        nat_sub_pos(mult(next_rules@, r), mult(prev_rules@, r)),
+                    ),
+        decreases next_rules@.len() - j,
+    {
+        let r = next_rules[j];
+        let oc = count_rule_exec(prev_rules, r);
+        let nc = count_rule_exec(next_rules, r);
+        let emitted = count_added_exec(changes, r);
+
+        let ghost prev_sub = next_rules@.subrange(0, j as int);
+        let ghost next_sub = next_rules@.subrange(0, (j + 1) as int);
+
+        proof {
+            assert(next_sub.drop_last() =~= prev_sub);
+            assert(next_sub.last() == r);
+            assert(mult(next_sub, r) == mult(prev_sub, r) + 1);
+            assert forall|x: u64| x != r implies mult(next_sub, x) == mult(prev_sub, x) by {};
+        }
+
+        if nc > oc && emitted < nc - oc {
+            proof {
+                assert(mult(next_rules@, r) > mult(prev_rules@, r));
+                assert(!rules_eq);
+                let excess = nat_sub_pos(mult(next_rules@, r), mult(prev_rules@, r));
+                assert(emitted as nat == nat_min(mult(prev_sub, r), excess));
+                assert((emitted as nat) < excess);
+                assert(mult(prev_sub, r) < excess);
+                assert(emitted as nat == mult(prev_sub, r));
+            }
+            push_change(changes, Change {
+                kind: ChangeKind::RuleAdded,
+                target_id: r,
+                sub_id: 0,
+                breaking: false,
+            });
+        } else {
+            proof {
+                let excess = nat_sub_pos(mult(next_rules@, r), mult(prev_rules@, r));
+                assert(emitted as nat == nat_min(mult(prev_sub, r), excess));
+                assert(emitted as nat >= excess);
+                assert(emitted as nat == excess);
+                assert(mult(prev_sub, r) >= excess);
+                assert(nat_min(mult(next_sub, r), excess) == excess);
+            }
+        }
+        j = j + 1;
+    }
+
+    proof {
+        assert(next_rules@.subrange(0, next_rules@.len() as int) =~= next_rules@);
+        assert forall|r: u64|
+            #[trigger] count_added(changes@, r)
+                == nat_sub_pos(mult(next_rules@, r), mult(prev_rules@, r))
+        by {
+            let excess = nat_sub_pos(mult(next_rules@, r), mult(prev_rules@, r));
+            assert(excess <= mult(next_rules@, r));
+            assert(nat_min(mult(next_rules@, r), excess) == excess);
+        };
+        if !rules_preserved {
+            let r_bad = choose|r: u64| mult(prev_rules@, r) > mult(next_rules@, r);
+            assert(count_removed(changes@, r_bad) > 0);
+            lemma_count_removed_pos_implies_breaking(changes@, r_bad);
+        }
+    }
+}
+
+/// Verified full schema diff mirroring ALL 13 change kinds of
 /// `introspect.rs::diff_schema_summaries`.
 ///
-/// Proves ALL THREE algebraic laws:
-/// 1. **Reflexivity**: `schemas_equal(prev, next) ==> changes.len() == 0 && !diff_is_breaking(changes)`.
-/// 2. **Breaking-change soundness**: `!is_pure_extension(prev, next) ==> diff_is_breaking(changes)`.
-/// 3. **Additive monotonicity**: `is_pure_extension(prev, next) ==> !diff_is_breaking(changes)`.
+/// Proves:
+/// 1. **Reflexivity**: `schemas_equal(prev, next) ==> changes@.len() == 0`.
+/// 2. **Full breaking-change biconditional**:
+///    `diff_is_breaking(changes@) <==> !is_pure_extension_full(prev, next)`.
+/// 3. **Exact multiset rule diff laws** (removed count, added count, conservation, mutual exclusion).
 pub fn diff_schema_summaries(prev: &SchemaModel, next: &SchemaModel) -> (changes: Vec<Change>)
     requires
         schema_well_formed(prev),
         schema_well_formed(next),
     ensures
         schemas_equal(prev, next) ==> changes@.len() == 0,
-        diff_is_breaking(changes@) <==> !is_pure_extension(prev, next),
+        diff_is_breaking(changes@) <==> !is_pure_extension_full(prev, next),
+        forall|r: u64|
+            #[trigger] count_removed(changes@, r)
+                == nat_sub_pos(mult(prev.rules@, r), mult(next.rules@, r)),
+        forall|r: u64|
+            #[trigger] count_added(changes@, r)
+                == nat_sub_pos(mult(next.rules@, r), mult(prev.rules@, r)),
+        forall|r: u64|
+            (#[trigger] count_added(changes@, r) as int)
+                - (count_removed(changes@, r) as int)
+                == (mult(next.rules@, r) as int) - (mult(prev.rules@, r) as int),
+        forall|r: u64|
+            !(#[trigger] count_removed(changes@, r) > 0
+                && count_added(changes@, r) > 0),
 {
     let mut changes: Vec<Change> = Vec::new();
     let ghost eq = schemas_equal(prev, next);
-    let ghost ext = is_pure_extension(prev, next);
+    let ghost ext = is_pure_extension_full(prev, next);
 
-    // --- Pass 1: Entity removals, field removals, and field type changes ---
+    // --- Pass 0: Domain change (breaking: true) ---
+    if prev.domain != next.domain {
+        push_change(&mut changes, Change {
+            kind: ChangeKind::DomainChanged,
+            target_id: prev.domain,
+            sub_id: next.domain,
+            breaking: true,
+        });
+    }
+
+    proof {
+        assert(prev.domain == next.domain || diff_is_breaking(changes@));
+    }
+
+    // --- Pass 1: Entity removals, field removals, field type changes, & decorator changes ---
     let mut ei: usize = 0;
     while ei < prev.entities.len()
         invariant
@@ -310,11 +856,15 @@ pub fn diff_schema_summaries(prev: &SchemaModel, next: &SchemaModel) -> (changes
             schema_well_formed(prev),
             schema_well_formed(next),
             eq == schemas_equal(prev, next),
-            ext == is_pure_extension(prev, next),
+            ext == is_pure_extension_full(prev, next),
             eq ==> changes@.len() == 0,
             ext ==> !diff_is_breaking(changes@),
+            prev.domain == next.domain || diff_is_breaking(changes@),
             forall|a: int| 0 <= a < ei ==>
                 entity_preserved_in(#[trigger] &prev.entities@[a], next) || diff_is_breaking(changes@),
+            forall|r: u64| count_removed(changes@, r) == 0,
+            forall|r: u64| count_added(changes@, r) == 0,
+            forall|k: int| 0 <= k < changes@.len() ==> changes@[k].kind != ChangeKind::RuleRemoved,
         decreases prev.entities@.len() - ei,
     {
         let pe = &prev.entities[ei];
@@ -359,10 +909,11 @@ pub fn diff_schema_summaries(prev: &SchemaModel, next: &SchemaModel) -> (changes
                         schema_well_formed(prev),
                         schema_well_formed(next),
                         eq == schemas_equal(prev, next),
-                        ext == is_pure_extension(prev, next),
+                        ext == is_pure_extension_full(prev, next),
                         eq ==> (nj as int == ei as int && pe.fields@ =~= ne.fields@),
                         eq ==> changes@.len() == 0,
                         ext ==> !diff_is_breaking(changes@),
+                        prev.domain == next.domain || diff_is_breaking(changes@),
                         forall|a: int| 0 <= a < ei ==>
                             entity_preserved_in(#[trigger] &prev.entities@[a], next)
                             || diff_is_breaking(changes@),
@@ -372,6 +923,9 @@ pub fn diff_schema_summaries(prev: &SchemaModel, next: &SchemaModel) -> (changes
                                 (#[trigger] pe.fields@[k]).name_id,
                                 pe.fields@[k].type_id,
                             ) || diff_is_breaking(changes@),
+                        forall|r: u64| count_removed(changes@, r) == 0,
+                        forall|r: u64| count_added(changes@, r) == 0,
+                        forall|k: int| 0 <= k < changes@.len() ==> changes@[k].kind != ChangeKind::RuleRemoved,
                     decreases pe.fields@.len() - fi,
                 {
                     let pf = pe.fields[fi];
@@ -446,6 +1000,21 @@ pub fn diff_schema_summaries(prev: &SchemaModel, next: &SchemaModel) -> (changes
                                     assert(has_field_with_type(ne, pf.name_id, pf.type_id));
                                 }
                             }
+                            // Non-breaking field decorator change (`introspect.rs:492-503`).
+                            if nf.decorators_hash != pf.decorators_hash {
+                                proof {
+                                    if eq {
+                                        assert(ne.fields@[fi as int] == pf);
+                                        assert(nf_idx as int == fi as int);
+                                    }
+                                }
+                                push_change(&mut changes, Change {
+                                    kind: ChangeKind::FieldDecoratorsChanged,
+                                    target_id: pe.name_id,
+                                    sub_id: pf.name_id,
+                                    breaking: false,
+                                });
+                            }
                         },
                     }
                     fi = fi + 1;
@@ -465,7 +1034,7 @@ pub fn diff_schema_summaries(prev: &SchemaModel, next: &SchemaModel) -> (changes
         assert(all_entities_preserved(prev, next) || diff_is_breaking(changes@));
     }
 
-    // --- Pass 2: Entity additions and field additions (always non-breaking) ---
+    // --- Pass 2: Entity additions, field additions, & volume changes (all non-breaking) ---
     let mut nei: usize = 0;
     while nei < next.entities.len()
         invariant
@@ -473,10 +1042,14 @@ pub fn diff_schema_summaries(prev: &SchemaModel, next: &SchemaModel) -> (changes
             schema_well_formed(prev),
             schema_well_formed(next),
             eq == schemas_equal(prev, next),
-            ext == is_pure_extension(prev, next),
+            ext == is_pure_extension_full(prev, next),
             eq ==> changes@.len() == 0,
             ext ==> !diff_is_breaking(changes@),
+            prev.domain == next.domain || diff_is_breaking(changes@),
             all_entities_preserved(prev, next) || diff_is_breaking(changes@),
+            forall|r: u64| count_removed(changes@, r) == 0,
+            forall|r: u64| count_added(changes@, r) == 0,
+            forall|k: int| 0 <= k < changes@.len() ==> changes@[k].kind != ChangeKind::RuleRemoved,
         decreases next.entities@.len() - nei,
     {
         let ne = &next.entities[nei];
@@ -514,11 +1087,15 @@ pub fn diff_schema_summaries(prev: &SchemaModel, next: &SchemaModel) -> (changes
                         schema_well_formed(prev),
                         schema_well_formed(next),
                         eq == schemas_equal(prev, next),
-                        ext == is_pure_extension(prev, next),
-                        eq ==> (pj as int == nei as int && pe.fields@ =~= ne.fields@),
+                        ext == is_pure_extension_full(prev, next),
+                        eq ==> (pj as int == nei as int && pe.fields@ =~= ne.fields@ && pe.volume_id == ne.volume_id),
                         eq ==> changes@.len() == 0,
                         ext ==> !diff_is_breaking(changes@),
+                        prev.domain == next.domain || diff_is_breaking(changes@),
                         all_entities_preserved(prev, next) || diff_is_breaking(changes@),
+                        forall|r: u64| count_removed(changes@, r) == 0,
+                        forall|r: u64| count_added(changes@, r) == 0,
+                        forall|k: int| 0 <= k < changes@.len() ==> changes@[k].kind != ChangeKind::RuleRemoved,
                     decreases ne.fields@.len() - nfi,
                 {
                     let nf = ne.fields[nfi];
@@ -538,12 +1115,21 @@ pub fn diff_schema_summaries(prev: &SchemaModel, next: &SchemaModel) -> (changes
                     }
                     nfi = nfi + 1;
                 }
+                // Non-breaking volume change (`introspect.rs:557-577`).
+                if pe.volume_id != ne.volume_id {
+                    push_change(&mut changes, Change {
+                        kind: ChangeKind::VolumeChanged,
+                        target_id: ne.name_id,
+                        sub_id: 0,
+                        breaking: false,
+                    });
+                }
             },
         }
         nei = nei + 1;
     }
 
-    // --- Pass 3: Enum removals and variant removals ---
+    // --- Pass 3: Enum removals and production-faithful `enum-variants-changed` ---
     let mut eni: usize = 0;
     while eni < prev.enums.len()
         invariant
@@ -551,12 +1137,16 @@ pub fn diff_schema_summaries(prev: &SchemaModel, next: &SchemaModel) -> (changes
             schema_well_formed(prev),
             schema_well_formed(next),
             eq == schemas_equal(prev, next),
-            ext == is_pure_extension(prev, next),
+            ext == is_pure_extension_full(prev, next),
             eq ==> changes@.len() == 0,
             ext ==> !diff_is_breaking(changes@),
+            prev.domain == next.domain || diff_is_breaking(changes@),
             all_entities_preserved(prev, next) || diff_is_breaking(changes@),
             forall|a: int| 0 <= a < eni ==>
                 enum_preserved_in(#[trigger] &prev.enums@[a], next) || diff_is_breaking(changes@),
+            forall|r: u64| count_removed(changes@, r) == 0,
+            forall|r: u64| count_added(changes@, r) == 0,
+            forall|k: int| 0 <= k < changes@.len() ==> changes@[k].kind != ChangeKind::RuleRemoved,
         decreases prev.enums@.len() - eni,
     {
         let pen = &prev.enums[eni];
@@ -587,60 +1177,43 @@ pub fn diff_schema_summaries(prev: &SchemaModel, next: &SchemaModel) -> (changes
                     if eq {
                         assert(next.enums@[eni as int].name_id == pen.name_id);
                         assert(nj as int == eni as int);
+                        assert(pen.variants@ =~= nen.variants@);
                     }
                 }
-                let mut vi: usize = 0;
-                while vi < pen.variants.len()
-                    invariant
-                        0 <= vi <= pen.variants@.len(),
-                        0 <= eni < prev.enums@.len(),
-                        0 <= nj < next.enums@.len(),
-                        pen == &prev.enums@[eni as int],
-                        nen == &next.enums@[nj as int],
-                        nen.name_id == pen.name_id,
-                        schema_well_formed(prev),
-                        schema_well_formed(next),
-                        eq == schemas_equal(prev, next),
-                        ext == is_pure_extension(prev, next),
-                        eq ==> (nj as int == eni as int && pen.variants@ =~= nen.variants@),
-                        eq ==> changes@.len() == 0,
-                        ext ==> !diff_is_breaking(changes@),
-                        all_entities_preserved(prev, next) || diff_is_breaking(changes@),
-                        forall|a: int| 0 <= a < eni ==>
-                            enum_preserved_in(#[trigger] &prev.enums@[a], next)
-                            || diff_is_breaking(changes@),
-                        forall|k: int| 0 <= k < vi ==>
-                            has_variant(nen, #[trigger] pen.variants@[k]) || diff_is_breaking(changes@),
-                    decreases pen.variants@.len() - vi,
-                {
-                    let vid = pen.variants[vi];
-                    if !contains_variant(nen, vid) {
-                        proof {
-                            if eq {
-                                assert(nen.variants@[vi as int] == vid);
-                                assert(has_variant(nen, vid));
-                            }
-                            if ext {
-                                assert(enum_preserved_in(&prev.enums@[eni as int], next));
-                                let j2 = choose|j2: int| 0 <= j2 < next.enums@.len()
-                                    && (#[trigger] next.enums@[j2]).name_id == pen.name_id
-                                    && (forall|k: int| 0 <= k < pen.variants@.len() ==>
-                                        has_variant(&next.enums@[j2], #[trigger] pen.variants@[k]));
-                                assert(j2 == nj as int);
-                                assert(has_variant(nen, vid));
-                            }
+                if !vecs_equal_u64(&pen.variants, &nen.variants) {
+                    let removes = enum_removes_variant(pen, nen);
+                    proof {
+                        if ext {
+                            assert(enum_preserved_in(&prev.enums@[eni as int], next));
+                            let j2 = choose|j2: int| 0 <= j2 < next.enums@.len()
+                                && (#[trigger] next.enums@[j2]).name_id == pen.name_id
+                                && (forall|k: int| 0 <= k < pen.variants@.len() ==>
+                                    has_variant(&next.enums@[j2], #[trigger] pen.variants@[k]));
+                            assert(j2 == nj as int);
+                            assert(!removes);
                         }
-                        push_change(&mut changes, Change {
-                            kind: ChangeKind::EnumVariantRemoved,
-                            target_id: pen.name_id,
-                            sub_id: vid,
-                            breaking: true,
-                        });
                     }
-                    vi = vi + 1;
-                }
-                proof {
-                    if !diff_is_breaking(changes@) {
+                    push_change(&mut changes, Change {
+                        kind: ChangeKind::EnumVariantsChanged,
+                        target_id: pen.name_id,
+                        sub_id: 0,
+                        breaking: removes,
+                    });
+                    proof {
+                        if !diff_is_breaking(changes@) {
+                            assert(!removes);
+                            assert(next.enums@[nj as int].name_id == pen.name_id);
+                            assert(enum_preserved_in(&prev.enums@[eni as int], next));
+                        }
+                    }
+                } else {
+                    proof {
+                        assert(pen.variants@ =~= nen.variants@);
+                        assert forall|k: int| 0 <= k < pen.variants@.len() implies
+                            has_variant(nen, #[trigger] pen.variants@[k])
+                        by {
+                            assert(nen.variants@[k] == pen.variants@[k]);
+                        };
                         assert(next.enums@[nj as int].name_id == pen.name_id);
                         assert(enum_preserved_in(&prev.enums@[eni as int], next));
                     }
@@ -654,7 +1227,7 @@ pub fn diff_schema_summaries(prev: &SchemaModel, next: &SchemaModel) -> (changes
         assert(all_enums_preserved(prev, next) || diff_is_breaking(changes@));
     }
 
-    // --- Pass 4: Enum additions and variant additions (always non-breaking) ---
+    // --- Pass 4: Enum additions (always non-breaking) ---
     let mut neni: usize = 0;
     while neni < next.enums.len()
         invariant
@@ -662,77 +1235,37 @@ pub fn diff_schema_summaries(prev: &SchemaModel, next: &SchemaModel) -> (changes
             schema_well_formed(prev),
             schema_well_formed(next),
             eq == schemas_equal(prev, next),
-            ext == is_pure_extension(prev, next),
+            ext == is_pure_extension_full(prev, next),
             eq ==> changes@.len() == 0,
             ext ==> !diff_is_breaking(changes@),
+            prev.domain == next.domain || diff_is_breaking(changes@),
             all_entities_preserved(prev, next) || diff_is_breaking(changes@),
             all_enums_preserved(prev, next) || diff_is_breaking(changes@),
+            forall|r: u64| count_removed(changes@, r) == 0,
+            forall|r: u64| count_added(changes@, r) == 0,
+            forall|k: int| 0 <= k < changes@.len() ==> changes@[k].kind != ChangeKind::RuleRemoved,
         decreases next.enums@.len() - neni,
     {
         let nen = &next.enums[neni];
-        match find_enum(prev, nen.name_id) {
-            None => {
-                proof {
-                    if eq {
-                        assert(prev.enums@[neni as int].name_id == nen.name_id);
-                        assert(has_enum(prev, nen.name_id));
-                    }
+        if find_enum(prev, nen.name_id).is_none() {
+            proof {
+                if eq {
+                    assert(prev.enums@[neni as int].name_id == nen.name_id);
+                    assert(has_enum(prev, nen.name_id));
                 }
-                push_change(&mut changes, Change {
-                    kind: ChangeKind::EnumAdded,
-                    target_id: nen.name_id,
-                    sub_id: 0,
-                    breaking: false,
-                });
-            },
-            Some(pj) => {
-                let pen = &prev.enums[pj];
-                proof {
-                    if eq {
-                        assert(prev.enums@[neni as int].name_id == nen.name_id);
-                        assert(pj as int == neni as int);
-                    }
-                }
-                let mut nvi: usize = 0;
-                while nvi < nen.variants.len()
-                    invariant
-                        0 <= nvi <= nen.variants@.len(),
-                        0 <= neni < next.enums@.len(),
-                        0 <= pj < prev.enums@.len(),
-                        nen == &next.enums@[neni as int],
-                        pen == &prev.enums@[pj as int],
-                        schema_well_formed(prev),
-                        schema_well_formed(next),
-                        eq == schemas_equal(prev, next),
-                        ext == is_pure_extension(prev, next),
-                        eq ==> (pj as int == neni as int && pen.variants@ =~= nen.variants@),
-                        eq ==> changes@.len() == 0,
-                        ext ==> !diff_is_breaking(changes@),
-                        all_entities_preserved(prev, next) || diff_is_breaking(changes@),
-                        all_enums_preserved(prev, next) || diff_is_breaking(changes@),
-                    decreases nen.variants@.len() - nvi,
-                {
-                    let vid = nen.variants[nvi];
-                    if !contains_variant(pen, vid) {
-                        proof {
-                            if eq {
-                                assert(pen.variants@[nvi as int] == vid);
-                                assert(has_variant(pen, vid));
-                            }
-                        }
-                        push_change(&mut changes, Change {
-                            kind: ChangeKind::EnumVariantAdded,
-                            target_id: nen.name_id,
-                            sub_id: vid,
-                            breaking: false,
-                        });
-                    }
-                    nvi = nvi + 1;
-                }
-            },
+            }
+            push_change(&mut changes, Change {
+                kind: ChangeKind::EnumAdded,
+                target_id: nen.name_id,
+                sub_id: 0,
+                breaking: false,
+            });
         }
         neni = neni + 1;
     }
+
+    // --- Pass 5: Exact multiset rule diff (`rule-removed` / `rule-added`) ---
+    diff_rules(&prev.rules, &next.rules, &mut changes);
 
     changes
 }
