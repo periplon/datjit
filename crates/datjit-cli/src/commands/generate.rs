@@ -1,11 +1,14 @@
 use std::fs;
 use std::io;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use clap::Args;
 
-use datjit_core::ports::{DataGenerator, DdlParser, OutputWriter};
+use datjit_core::plan::collect_refs;
+use datjit_core::ports::{DataGenerator, DdlParser, GenerateOptions, OutputWriter};
+use datjit_corpus::CorpusRegistry;
 use datjit_generator::GenerationEngine;
 use datjit_output::{CsvWriter, JsonWriter, NdJsonWriter, SqlDialect, SqlWriter, YamlWriter};
 use datjit_parser::YamlParser;
@@ -39,7 +42,7 @@ pub struct GenerateArgs {
     #[arg(long)]
     pub volume: Option<String>,
 
-    /// Generate only this entity (and its dependencies)
+    /// Generate only this entity (full dependency graph generated for determinism)
     #[arg(long)]
     pub entity: Option<String>,
 
@@ -57,11 +60,18 @@ pub fn run(args: GenerateArgs) -> Result<()> {
         .with_context(|| format!("Failed to read schema: {}", args.schema.display()))?;
 
     let parser = YamlParser;
-    let mut doc = parser
+    let doc = parser
         .parse(&input)
         .with_context(|| "Failed to parse DDL schema")?;
 
-    // Apply --volume overrides
+    let mut opts = GenerateOptions {
+        seed: args.seed,
+        locale: args.locale.clone(),
+        entity_filter: args.entity.clone(),
+        ..Default::default()
+    };
+
+    // Parse --volume overrides into GenerateOptions (never mutating `doc`)
     if let Some(volume_str) = &args.volume {
         for pair in volume_str.split(',') {
             let pair = pair.trim();
@@ -71,31 +81,16 @@ pub fn run(args: GenerateArgs) -> Result<()> {
                     .trim()
                     .parse()
                     .with_context(|| format!("Invalid volume count for '{entity}': {count_str}"))?;
-                doc.volume.insert(
-                    entity.to_string(),
-                    datjit_core::model::VolumeSpec::Exact(count),
-                );
+                opts.volumes.insert(entity.to_string(), count);
             } else {
                 anyhow::bail!("Invalid --volume format: '{pair}'. Expected Entity=N");
             }
         }
     }
 
-    // Apply --entity filter: remove entities that are not the target or its dependencies
     if let Some(target_entity) = &args.entity {
         if !doc.entities.contains_key(target_entity.as_str()) {
             anyhow::bail!("Entity '{}' not found in schema", target_entity);
-        }
-        let deps = collect_entity_deps(&doc, target_entity);
-        let to_remove: Vec<String> = doc
-            .entities
-            .keys()
-            .filter(|k| !deps.contains(k.as_str()))
-            .cloned()
-            .collect();
-        for name in to_remove {
-            doc.entities.shift_remove(&name);
-            doc.volume.shift_remove(&name);
         }
     }
 
@@ -103,32 +98,37 @@ pub fn run(args: GenerateArgs) -> Result<()> {
     if args.dry_run {
         eprintln!("Dry run - generation plan:");
         eprintln!("  Domain: {}", doc.domain);
-        eprintln!("  Entities ({})", doc.entities.len());
 
-        // Build dependency info
-        for (name, entity) in &doc.entities {
-            let vol = doc
-                .volume
-                .get(name)
-                .map(|v| match v {
-                    datjit_core::model::VolumeSpec::Exact(n) => format!("{n}"),
-                    datjit_core::model::VolumeSpec::Range(lo, hi) => format!("{lo}..{hi}"),
-                    datjit_core::model::VolumeSpec::Inferred => "~inferred".into(),
-                })
-                .unwrap_or_else(|| "100 (default)".into());
+        let visible_entities: Vec<&String> = if let Some(target) = &args.entity {
+            let deps = collect_entity_deps(&doc, target);
+            doc.entities
+                .keys()
+                .filter(|k| deps.contains(k.as_str()))
+                .collect()
+        } else {
+            doc.entities.keys().collect()
+        };
 
-            let deps: Vec<String> = entity
-                .fields
-                .values()
-                .filter_map(|f| match &f.type_expr {
-                    datjit_core::types::TypeExpr::Reference(
-                        datjit_core::types::ReferenceType::BelongsTo { target, .. },
-                    ) => Some(target.clone()),
-                    datjit_core::types::TypeExpr::Reference(
-                        datjit_core::types::ReferenceType::ManyToMany { target, .. },
-                    ) => Some(target.clone()),
-                    _ => None,
-                })
+        eprintln!("  Entities ({})", visible_entities.len());
+
+        for name in visible_entities {
+            let entity = &doc.entities[name];
+            let vol = if let Some(v) = opts.volumes.get(name) {
+                format!("{v}")
+            } else {
+                doc.volume
+                    .get(name)
+                    .map(|v| match v {
+                        datjit_core::model::VolumeSpec::Exact(n) => format!("{n}"),
+                        datjit_core::model::VolumeSpec::Range(lo, hi) => format!("{lo}..{hi}"),
+                        datjit_core::model::VolumeSpec::Inferred => "~inferred".into(),
+                    })
+                    .unwrap_or_else(|| "100 (default)".into())
+            };
+
+            let deps: Vec<String> = collect_refs(&entity.fields)
+                .into_iter()
+                .filter(|t| t != "self" && t != name)
                 .collect();
 
             let dep_str = if deps.is_empty() {
@@ -149,16 +149,26 @@ pub fn run(args: GenerateArgs) -> Result<()> {
         return Ok(());
     }
 
-    let mut engine = GenerationEngine::new();
-    if let Some(seed) = args.seed {
-        engine = engine.with_seed(seed);
-    }
-    if let Some(locale) = &args.locale {
-        engine = engine.with_locale(locale.clone());
-    }
+    let effective_locale = args
+        .locale
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let gl = doc.generation.locale.as_str();
+            if !gl.is_empty() && gl != "en-US" {
+                Some(gl)
+            } else {
+                None
+            }
+        })
+        .or_else(|| (!doc.locale.is_empty()).then_some(doc.locale.as_str()))
+        .unwrap_or("en-US");
+
+    let corpus = Arc::new(CorpusRegistry::new(effective_locale));
+    let engine = GenerationEngine::new(corpus);
 
     let dataset = engine
-        .generate(&doc)
+        .generate_with_options(&doc, &opts)
         .with_context(|| "Failed to generate data")?;
 
     // Select writer based on format
@@ -205,7 +215,7 @@ pub fn run(args: GenerateArgs) -> Result<()> {
     Ok(())
 }
 
-/// Collect an entity and all its transitive dependencies.
+/// Collect an entity and all its transitive dependencies (including compound/polymorphic refs).
 fn collect_entity_deps(
     doc: &datjit_core::model::DdlDocument,
     entity_name: &str,
@@ -218,19 +228,9 @@ fn collect_entity_deps(
             continue;
         }
         if let Some(entity) = doc.entities.get(&name) {
-            for field in entity.fields.values() {
-                match &field.type_expr {
-                    datjit_core::types::TypeExpr::Reference(
-                        datjit_core::types::ReferenceType::BelongsTo { target, .. },
-                    ) => {
-                        queue.push(target.clone());
-                    }
-                    datjit_core::types::TypeExpr::Reference(
-                        datjit_core::types::ReferenceType::ManyToMany { target, .. },
-                    ) => {
-                        queue.push(target.clone());
-                    }
-                    _ => {}
+            for target in collect_refs(&entity.fields) {
+                if target != "self" && target != name {
+                    queue.push(target);
                 }
             }
         }

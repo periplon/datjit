@@ -93,6 +93,10 @@ pub struct GenerateOptions {
     pub dirty_rate: Option<f64>,
     #[serde(default)]
     pub dirty_kinds: Vec<String>,
+    /// Optional entity name filter: generate full dependency graph for determinism,
+    /// then return only this entity in the output dataset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity_filter: Option<String>,
 }
 
 /// Runtime options passed to output writers.
@@ -151,6 +155,17 @@ impl FixedClock {
         Utc.with_ymd_and_hms(year, month, day, 0, 0, 0)
             .single()
             .map(Self::new)
+    }
+}
+
+impl Default for FixedClock {
+    /// Canonical deterministic clock fixed at `2026-01-15T10:30:00Z`.
+    fn default() -> Self {
+        let dt = Utc
+            .with_ymd_and_hms(2026, 1, 15, 10, 30, 0)
+            .single()
+            .unwrap_or(DateTime::UNIX_EPOCH);
+        Self { now: dt }
     }
 }
 
@@ -234,6 +249,12 @@ mod tests {
 
     #[test]
     fn test_fixed_clock_and_warning_sink() {
+        let default_clock = FixedClock::default();
+        assert_eq!(
+            default_clock.now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+            "2026-01-15T10:30:00Z"
+        );
+
         let clock = FixedClock::from_ymd(2026, 1, 15).unwrap();
         assert_eq!(clock.now().format("%Y-%m-%d").to_string(), "2026-01-15");
 

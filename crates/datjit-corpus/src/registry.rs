@@ -2072,6 +2072,26 @@ impl CorpusProvider for CorpusRegistry {
         self.locale = locale.to_string();
         Ok(())
     }
+
+    fn sample_key(
+        &self,
+        key: &str,
+        rng: &mut dyn rand::RngCore,
+    ) -> Result<Option<Value>, DatjitError> {
+        let normalized = match key {
+            "text.sentences" => "text.sentence",
+            other => other,
+        };
+        let semantic = if let Some((cat, sub)) = normalized.split_once('.') {
+            SemanticType::new(cat, sub)
+        } else {
+            SemanticType::new(normalized, "")
+        };
+        match self.sample(&semantic, rng) {
+            Ok(v) => Ok(Some(v)),
+            Err(_) => Ok(None),
+        }
+    }
 }
 
 fn sample_first_name(rng: &mut dyn rand::RngCore) -> &'static str {

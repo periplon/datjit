@@ -1,9 +1,14 @@
-use chrono::{DateTime, NaiveDate, NaiveTime};
-use rand::Rng;
-use uuid::Uuid;
+//! Deterministic primitive value generators (including exact `Decimal` and bounded `json`/`object`).
 
+use chrono::{DateTime, Duration, Utc};
+use rand::Rng;
+use rust_decimal::{Decimal, RoundingStrategy};
+
+use datjit_core::ports::{Clock, FixedClock};
 use datjit_core::types::PrimitiveType;
 use datjit_core::value::Value;
+
+use crate::rng::random_uuid_v4;
 
 const WORDS: &[&str] = &[
     "account",
@@ -207,10 +212,11 @@ const WORDS: &[&str] = &[
 
 /// Generate a readable string of words up to `max_len` characters.
 fn generate_readable_string(max_len: usize, rng: &mut impl Rng) -> String {
+    if max_len == 0 {
+        return String::new();
+    }
     let mut result = String::new();
-    // Pick a first word that fits
     let first = pick_word_fitting(max_len, rng);
-    // Capitalize first word
     let mut capitalized = String::with_capacity(first.len());
     for (i, c) in first.chars().enumerate() {
         if i == 0 {
@@ -232,18 +238,100 @@ fn generate_readable_string(max_len: usize, rng: &mut impl Rng) -> String {
     result
 }
 
-/// Pick a word that fits within max_len, truncating if necessary.
+/// Pick a word that fits within `max_len`, truncating safely if necessary.
 fn pick_word_fitting(max_len: usize, rng: &mut impl Rng) -> String {
     let word = WORDS[rng.gen_range(0..WORDS.len())];
-    if word.len() <= max_len {
+    if word.chars().count() <= max_len {
         word.to_string()
     } else {
-        word[..max_len].to_string()
+        word.chars().take(max_len).collect()
     }
 }
 
-/// Generate a default value for a primitive type.
+/// Round/rescale `d` to exact scale `scale` (clamped to `Decimal`'s max 28).
+pub fn to_exact_scale(d: Decimal, scale: u32) -> Decimal {
+    let target = scale.min(28);
+    pad_exact_scale(d.round_dp(target), target)
+}
+
+/// Round/rescale a decimal range bound to exact scale `scale`, rounding inward:
+/// - `round_up == true` (lower bound): ceiling (`ToPositiveInfinity`) so scaled `lo >= original lo`
+/// - `round_up == false` (upper bound): floor (`ToNegativeInfinity`) so scaled `hi <= original hi`
+pub fn scale_decimal_bound(d: Decimal, scale: u32, round_up: bool) -> Decimal {
+    let target = scale.min(28);
+    let strategy = if round_up {
+        RoundingStrategy::ToPositiveInfinity
+    } else {
+        RoundingStrategy::ToNegativeInfinity
+    };
+    pad_exact_scale(d.round_dp_with_strategy(target, strategy), target)
+}
+
+fn pad_exact_scale(mut rounded: Decimal, target: u32) -> Decimal {
+    if rounded.scale() < target {
+        let diff = target - rounded.scale();
+        if let Some(factor) = 10i128.checked_pow(diff) {
+            if let Some(scaled_mantissa) = rounded.mantissa().checked_mul(factor) {
+                if let Ok(exact) = Decimal::try_from_i128_with_scale(scaled_mantissa, target) {
+                    rounded = exact;
+                }
+            }
+        }
+    }
+    rounded
+}
+
+/// Generate a bounded, seeded random JSON value for `json`/`object` primitives.
+///
+/// `depth` caps nesting (top-level call passes `depth = 2`); at `depth == 0`
+/// only scalar leaves are emitted. Object keys are emitted in deterministic
+/// order `k0..k{n-1}` with `1..=4` keys or array elements.
+pub fn generate_random_json(rng: &mut impl Rng, depth: usize) -> Value {
+    if depth == 0 {
+        return random_json_leaf(rng);
+    }
+    match rng.gen_range(0..4) {
+        0 => {
+            let n = rng.gen_range(1..=4);
+            let mut pairs = Vec::with_capacity(n);
+            for i in 0..n {
+                pairs.push((format!("k{i}"), generate_random_json(rng, depth - 1)));
+            }
+            Value::Map(pairs)
+        }
+        1 => {
+            let n = rng.gen_range(1..=4);
+            let mut items = Vec::with_capacity(n);
+            for _ in 0..n {
+                items.push(generate_random_json(rng, depth - 1));
+            }
+            Value::List(items)
+        }
+        _ => random_json_leaf(rng),
+    }
+}
+
+fn random_json_leaf(rng: &mut impl Rng) -> Value {
+    match rng.gen_range(0..5) {
+        0 => Value::Int(rng.gen_range(0..1000)),
+        1 => Value::String(format!("v{}", rng.gen_range(0..1000))),
+        2 => Value::Bool(rng.gen_bool(0.5)),
+        3 => Value::Float(rng.gen::<f64>()),
+        _ => Value::Null,
+    }
+}
+
+/// Generate a default value for a primitive type using the canonical fixed clock.
 pub fn generate_primitive(prim: &PrimitiveType, rng: &mut impl Rng) -> Value {
+    generate_primitive_at(prim, FixedClock::default().now(), rng)
+}
+
+/// Generate a default value for a primitive type anchored at reference time `now`.
+pub fn generate_primitive_at(
+    prim: &PrimitiveType,
+    now: DateTime<Utc>,
+    rng: &mut impl Rng,
+) -> Value {
     match prim {
         PrimitiveType::String(max_len) => {
             let max = max_len.unwrap_or(30).min(200);
@@ -269,44 +357,38 @@ pub fn generate_primitive(prim: &PrimitiveType, rng: &mut impl Rng) -> Value {
         }
 
         PrimitiveType::Decimal(precision, scale) => {
-            let max = 10f64.powi(*precision as i32 - *scale as i32);
-            let val = rng.gen_range(0.0..max);
-            let factor = 10f64.powi(*scale as i32);
-            Value::Float((val * factor).round() / factor)
+            let prec = u32::from((*precision).max(1)).min(28);
+            let sc = u32::from(*scale).min(prec);
+            let max_scaled = 10i128.checked_pow(prec).unwrap_or(10_000_000_000);
+            let mantissa = rng.gen_range(0..max_scaled);
+            let dec = Decimal::try_from_i128_with_scale(mantissa, sc)
+                .unwrap_or_else(|_| to_exact_scale(Decimal::ZERO, sc));
+            Value::Decimal(dec)
         }
 
         PrimitiveType::Bool => Value::Bool(rng.gen_bool(0.5)),
 
         PrimitiveType::DateTime => {
-            let start = NaiveDate::from_ymd_opt(2020, 1, 1)
-                .unwrap()
-                .and_hms_opt(0, 0, 0)
-                .unwrap();
-            let end = NaiveDate::from_ymd_opt(2025, 12, 31)
-                .unwrap()
-                .and_hms_opt(23, 59, 59)
-                .unwrap();
-            let range = end.and_utc().timestamp() - start.and_utc().timestamp();
-            let offset = rng.gen_range(0..range);
-            let dt = DateTime::from_timestamp(start.and_utc().timestamp() + offset, 0)
-                .unwrap()
-                .naive_utc();
+            let start = now - Duration::days(3650);
+            let end = now + Duration::days(365);
+            let span_secs = (end - start).num_seconds().max(1);
+            let offset = rng.gen_range(0..span_secs);
+            let dt = start + Duration::seconds(offset);
             Value::DateTime(dt.format("%Y-%m-%dT%H:%M:%S").to_string())
         }
 
         PrimitiveType::Date => {
-            let start = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
-            let days = rng.gen_range(0..2190); // ~6 years
-            let date = start + chrono::Duration::days(days);
+            let start = now.date_naive() - Duration::days(3650);
+            let days = rng.gen_range(0..4015);
+            let date = start + Duration::days(days);
             Value::Date(date.format("%Y-%m-%d").to_string())
         }
 
         PrimitiveType::Time => {
-            let h = rng.gen_range(0..24);
-            let m = rng.gen_range(0..60);
-            let s = rng.gen_range(0..60);
-            let time = NaiveTime::from_hms_opt(h, m, s).unwrap();
-            Value::Time(time.format("%H:%M:%S").to_string())
+            let h = rng.gen_range(0u32..24);
+            let m = rng.gen_range(0u32..60);
+            let s = rng.gen_range(0u32..60);
+            Value::Time(format!("{h:02}:{m:02}:{s:02}"))
         }
 
         PrimitiveType::Duration => {
@@ -315,7 +397,7 @@ pub fn generate_primitive(prim: &PrimitiveType, rng: &mut impl Rng) -> Value {
             Value::Duration(format!("PT{hours}H{minutes}M"))
         }
 
-        PrimitiveType::Uuid => Value::Uuid(Uuid::new_v4().to_string()),
+        PrimitiveType::Uuid => Value::Uuid(random_uuid_v4(rng).to_string()),
 
         PrimitiveType::Bytes(max_len) => {
             let len = max_len.unwrap_or(16).min(256);
@@ -325,33 +407,23 @@ pub fn generate_primitive(prim: &PrimitiveType, rng: &mut impl Rng) -> Value {
 
         PrimitiveType::Null => Value::Null,
 
-        PrimitiveType::Any => {
-            // Generate a random simple value
-            match rng.gen_range(0..3) {
-                0 => Value::Int(rng.gen_range(0..1000)),
-                1 => Value::String(format!("val_{}", rng.gen_range(0..1000))),
-                _ => Value::Bool(rng.gen_bool(0.5)),
-            }
-        }
+        PrimitiveType::Any => match rng.gen_range(0..3) {
+            0 => Value::Int(rng.gen_range(0..1000)),
+            1 => Value::String(format!("val_{}", rng.gen_range(0..1000))),
+            _ => Value::Bool(rng.gen_bool(0.5)),
+        },
 
-        PrimitiveType::Json => Value::Map(vec![
-            (
-                "key".to_string(),
-                Value::String(format!("val_{}", rng.gen_range(0..1000))),
-            ),
-            ("value".to_string(), Value::Int(rng.gen_range(0..100))),
-        ]),
+        PrimitiveType::Json => generate_random_json(rng, 2),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rand::SeedableRng;
-    use rand_chacha::ChaCha8Rng;
+    use crate::rng::SeededRng;
 
-    fn rng() -> ChaCha8Rng {
-        ChaCha8Rng::seed_from_u64(42)
+    fn rng() -> SeededRng {
+        SeededRng::new(42)
     }
 
     #[test]
@@ -364,74 +436,89 @@ mod tests {
     }
 
     #[test]
-    fn test_int_gen() {
-        let val = generate_primitive(&PrimitiveType::Int(None), &mut rng());
-        assert!(matches!(val, Value::Int(_)));
+    fn test_int_float_bool_null_gen() {
+        assert!(matches!(
+            generate_primitive(&PrimitiveType::Int(None), &mut rng()),
+            Value::Int(_)
+        ));
+        assert!(matches!(
+            generate_primitive(&PrimitiveType::Float(None), &mut rng()),
+            Value::Float(_)
+        ));
+        assert!(matches!(
+            generate_primitive(&PrimitiveType::Bool, &mut rng()),
+            Value::Bool(_)
+        ));
+        assert!(generate_primitive(&PrimitiveType::Null, &mut rng()).is_null());
     }
 
     #[test]
-    fn test_float_gen() {
-        let val = generate_primitive(&PrimitiveType::Float(None), &mut rng());
-        assert!(matches!(val, Value::Float(_)));
-    }
-
-    #[test]
-    fn test_bool_gen() {
-        let val = generate_primitive(&PrimitiveType::Bool, &mut rng());
-        assert!(matches!(val, Value::Bool(_)));
-    }
-
-    #[test]
-    fn test_uuid_gen() {
-        let val = generate_primitive(&PrimitiveType::Uuid, &mut rng());
-        match val {
-            Value::Uuid(s) => assert_eq!(s.len(), 36), // UUID string length
+    fn test_uuid_seeded_deterministic() {
+        let v1 = generate_primitive(&PrimitiveType::Uuid, &mut rng());
+        let v2 = generate_primitive(&PrimitiveType::Uuid, &mut rng());
+        assert_eq!(v1, v2);
+        match v1 {
+            Value::Uuid(s) => assert_eq!(s.len(), 36),
             _ => panic!("expected Uuid"),
         }
     }
 
     #[test]
-    fn test_date_gen() {
-        let val = generate_primitive(&PrimitiveType::Date, &mut rng());
-        match val {
-            Value::Date(s) => assert!(s.contains('-')),
-            _ => panic!("expected Date"),
-        }
+    fn test_date_datetime_time_gen() {
+        let d = generate_primitive(&PrimitiveType::Date, &mut rng());
+        assert!(matches!(d, Value::Date(s) if s.contains('-')));
+        let dt = generate_primitive(&PrimitiveType::DateTime, &mut rng());
+        assert!(matches!(dt, Value::DateTime(s) if s.contains('T')));
+        let t = generate_primitive(&PrimitiveType::Time, &mut rng());
+        assert!(matches!(t, Value::Time(s) if s.len() == 8));
     }
 
     #[test]
-    fn test_datetime_gen() {
-        let val = generate_primitive(&PrimitiveType::DateTime, &mut rng());
-        match val {
-            Value::DateTime(s) => assert!(s.contains('T')),
-            _ => panic!("expected DateTime"),
-        }
-    }
-
-    #[test]
-    fn test_null_gen() {
-        let val = generate_primitive(&PrimitiveType::Null, &mut rng());
-        assert!(val.is_null());
-    }
-
-    #[test]
-    fn test_decimal_gen() {
-        let val = generate_primitive(&PrimitiveType::Decimal(10, 2), &mut rng());
-        match val {
-            Value::Float(n) => {
-                // Check it has at most 2 decimal places
-                let s = format!("{:.2}", n);
-                assert!(s.parse::<f64>().is_ok());
+    fn test_decimal_exact_scale() {
+        let mut r = rng();
+        for _ in 0..20 {
+            let val = generate_primitive(&PrimitiveType::Decimal(10, 2), &mut r);
+            match val {
+                Value::Decimal(d) => {
+                    assert_eq!(d.scale(), 2, "decimal should have exact scale 2: {d}");
+                    assert!(d >= Decimal::ZERO);
+                }
+                other => panic!("expected Value::Decimal, got {other:?}"),
             }
-            _ => panic!("expected Float for Decimal"),
         }
     }
 
     #[test]
-    fn test_deterministic() {
-        let val1 = generate_primitive(&PrimitiveType::Int(None), &mut rng());
-        let val2 = generate_primitive(&PrimitiveType::Int(None), &mut rng());
-        assert_eq!(val1, val2); // Same seed -> same value
+    fn test_random_json_bounded_and_deterministic() {
+        fn max_depth(v: &Value) -> usize {
+            match v {
+                Value::Map(pairs) => {
+                    assert!((1..=4).contains(&pairs.len()));
+                    for (i, (k, _)) in pairs.iter().enumerate() {
+                        assert_eq!(k, &format!("k{i}"));
+                    }
+                    1 + pairs
+                        .iter()
+                        .map(|(_, val)| max_depth(val))
+                        .max()
+                        .unwrap_or(0)
+                }
+                Value::List(items) => {
+                    assert!((1..=4).contains(&items.len()));
+                    1 + items.iter().map(max_depth).max().unwrap_or(0)
+                }
+                _ => 0,
+            }
+        }
+
+        let mut r1 = rng();
+        let mut r2 = rng();
+        for _ in 0..50 {
+            let v1 = generate_primitive(&PrimitiveType::Json, &mut r1);
+            let v2 = generate_primitive(&PrimitiveType::Json, &mut r2);
+            assert_eq!(v1, v2);
+            assert!(max_depth(&v1) <= 2);
+        }
     }
 
     #[test]
@@ -439,18 +526,8 @@ mod tests {
         let val = generate_primitive(&PrimitiveType::String(Some(60)), &mut rng());
         match val {
             Value::String(s) => {
-                // Should contain only letters and spaces (readable words)
-                assert!(
-                    s.chars().all(|c| c.is_alphabetic() || c == ' '),
-                    "string should be readable words, got: '{}'",
-                    s
-                );
-                // Should have at least one space (multiple words)
-                assert!(
-                    s.contains(' '),
-                    "string with max_len=60 should have multiple words, got: '{}'",
-                    s
-                );
+                assert!(s.chars().all(|c| c.is_alphabetic() || c == ' '));
+                assert!(s.contains(' '));
             }
             _ => panic!("expected String"),
         }

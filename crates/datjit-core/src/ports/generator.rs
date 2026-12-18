@@ -1,5 +1,6 @@
 use crate::error::DatjitError;
 use crate::model::DdlDocument;
+use crate::ports::options::GenerateOptions;
 use crate::value::Value;
 use indexmap::IndexMap;
 
@@ -55,5 +56,15 @@ impl Default for GeneratedDataSet {
 
 /// Port for generating data from a parsed DDL document.
 pub trait DataGenerator {
-    fn generate(&self, doc: &DdlDocument) -> Result<GeneratedDataSet, DatjitError>;
+    /// Generate data using explicit runtime options.
+    fn generate_with_options(
+        &self,
+        doc: &DdlDocument,
+        opts: &GenerateOptions,
+    ) -> Result<GeneratedDataSet, DatjitError>;
+
+    /// Generate data using default runtime options.
+    fn generate(&self, doc: &DdlDocument) -> Result<GeneratedDataSet, DatjitError> {
+        self.generate_with_options(doc, &GenerateOptions::default())
+    }
 }
