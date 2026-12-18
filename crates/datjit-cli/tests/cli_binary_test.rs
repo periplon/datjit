@@ -242,7 +242,7 @@ fn cli_schema_export_diff_strict_and_deps() {
     let dir = tempfile::tempdir().expect("tempdir");
     let v1_path = dir.path().join("v1.yaml");
     let v2_path = dir.path().join("v2.yaml");
-    let v1_json = dir.path().join("v1.json");
+    let v1_json = dir.path().join("nested").join("summaries").join("v1.json");
 
     fs::write(
         &v1_path,

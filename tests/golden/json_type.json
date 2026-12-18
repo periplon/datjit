@@ -1,0 +1,595 @@
+{
+  "Event": [
+    {
+      "id": "4a5caf02-faf0-424f-894d-d6cffb8a3948",
+      "payload": 0.39814707827061535,
+      "metadata": 724,
+      "samples": [
+        644,
+        false,
+        false
+      ],
+      "attributes": {
+        "Render process preview user": false,
+        "Process online batch public": null,
+        "Storage trace field submit": {
+          "k0": [
+            0.15376900651258218
+          ],
+          "k1": {
+            "k0": false,
+            "k1": false
+          },
+          "k2": {
+            "k0": "v743"
+          },
+          "k3": [
+            null,
+            415,
+            "v410",
+            0.38317561635774444
+          ]
+        }
+      },
+      "extra": [
+        [
+          false,
+          false
+        ],
+        {
+          "k0": true,
+          "k1": true,
+          "k2": 0.5286620058522715
+        },
+        null,
+        {
+          "k0": 0.6952496836322906,
+          "k1": 0.40079812186434594,
+          "k2": 980
+        }
+      ]
+    },
+    {
+      "id": "47253760-014a-4b0b-87ae-0ac23c618b5c",
+      "payload": 154,
+      "metadata": 756,
+      "samples": [
+        0.18044529427962386,
+        {
+          "k0": null,
+          "k1": [
+            null,
+            null
+          ]
+        }
+      ],
+      "attributes": {
+        "Flow payment level region": [
+          [
+            false,
+            false,
+            null
+          ]
+        ]
+      },
+      "extra": [
+        0.4549361111591236
+      ]
+    },
+    {
+      "id": "94bd4ace-95c5-450d-84df-a5fbb5a25bcb",
+      "payload": [
+        0.5906634080691986,
+        {
+          "k0": 0.09864518522144539,
+          "k1": null,
+          "k2": "v694",
+          "k3": null
+        },
+        0.6979638247406954
+      ],
+      "metadata": [
+        {
+          "k0": "v757",
+          "k1": null
+        },
+        [
+          false,
+          0.77619503148759
+        ]
+      ],
+      "samples": [
+        "v564",
+        {
+          "k0": {
+            "k0": "v799",
+            "k1": 0.20947172819351723,
+            "k2": null,
+            "k3": 0.48654524557842826
+          },
+          "k1": "v817",
+          "k2": null
+        }
+      ],
+      "attributes": {
+        "First parser edge install": [
+          0.9152548054904346
+        ],
+        "Channel path module project": "v261",
+        "Reset data storage stream": true
+      },
+      "extra": [
+        [
+          95,
+          "v46"
+        ],
+        {
+          "k0": null
+        },
+        [
+          807,
+          null
+        ]
+      ]
+    },
+    {
+      "id": "60755ea5-bd06-4e5a-b234-0fc2b4f86483",
+      "payload": [
+        null
+      ],
+      "metadata": 857,
+      "samples": [
+        933,
+        null,
+        [
+          {
+            "k0": "v225"
+          },
+          "v80"
+        ]
+      ],
+      "attributes": {
+        "Project release template edge": [
+          {
+            "k0": "v297",
+            "k1": null
+          },
+          [
+            null,
+            38,
+            true,
+            false
+          ]
+        ],
+        "Setup custom model beta domain": {
+          "k0": [
+            "v814"
+          ],
+          "k1": {
+            "k0": 0.3833237888018656,
+            "k1": true
+          },
+          "k2": 176
+        },
+        "Process scope content deploy": "v555"
+      },
+      "extra": true
+    },
+    {
+      "id": "36c07162-25d4-4b8a-880d-1cd324654e4a",
+      "payload": true,
+      "metadata": 518,
+      "samples": [
+        20,
+        null,
+        [
+          0.7249728228624849,
+          true,
+          {
+            "k0": 631,
+            "k1": null,
+            "k2": "v10"
+          }
+        ]
+      ],
+      "attributes": {
+        "Setup stream level snapshot": [
+          {
+            "k0": null
+          },
+          836,
+          {
+            "k0": true
+          }
+        ],
+        "Stage verify worker alpha": {
+          "k0": 0.8640327371480385,
+          "k1": null,
+          "k2": {
+            "k0": 905,
+            "k1": 964,
+            "k2": null
+          }
+        },
+        "Test schema sample search": [
+          374,
+          526,
+          [
+            true,
+            0.500907245105842,
+            932,
+            0.22603714338138525
+          ],
+          true
+        ],
+        "Launch release track request": [
+          {
+            "k0": true,
+            "k1": 0.7572892928700223,
+            "k2": 837
+          },
+          [
+            false,
+            true,
+            "v183"
+          ],
+          {
+            "k0": "v928",
+            "k1": "v841",
+            "k2": true,
+            "k3": "v813"
+          },
+          0.5946848186861575
+        ]
+      },
+      "extra": 0.7096989714679286
+    },
+    {
+      "id": "f17635d7-7939-42b6-bdc6-f71926c3bdd7",
+      "payload": [
+        null,
+        947
+      ],
+      "metadata": true,
+      "samples": [
+        [
+          {
+            "k0": 0.6112554587322748
+          }
+        ],
+        false,
+        null
+      ],
+      "attributes": {
+        "Preview master patch media": true,
+        "Volume test package public": [
+          "v936",
+          [
+            0.9881913301694307,
+            0.765745214851003
+          ],
+          [
+            null,
+            null
+          ]
+        ],
+        "Primary preview panel track": {
+          "k0": 0.3639502704662304,
+          "k1": null,
+          "k2": {
+            "k0": null,
+            "k1": "v559"
+          },
+          "k3": null
+        }
+      },
+      "extra": {
+        "k0": "v195",
+        "k1": "v97",
+        "k2": {
+          "k0": "v852"
+        }
+      }
+    },
+    {
+      "id": "b5166a1d-9043-4b93-b0fe-1cf3e72f9e76",
+      "payload": 0.1361179898380892,
+      "metadata": [
+        [
+          true,
+          560,
+          0.4187979968884299
+        ]
+      ],
+      "samples": [
+        {
+          "k0": [
+            770,
+            null
+          ]
+        },
+        "v160",
+        {
+          "k0": 848,
+          "k1": 0.7451044170187516,
+          "k2": "v945",
+          "k3": "v142"
+        }
+      ],
+      "attributes": {
+        "Input table process file": {
+          "k0": "v359",
+          "k1": {
+            "k0": 0.662996147817927
+          }
+        }
+      },
+      "extra": {
+        "k0": 29,
+        "k1": [
+          "v377"
+        ],
+        "k2": null,
+        "k3": 576
+      }
+    },
+    {
+      "id": "3b9115af-32e4-4be8-8a6e-e8268e164e15",
+      "payload": [
+        true,
+        [
+          null,
+          0.554026916289913,
+          "v224"
+        ]
+      ],
+      "metadata": "v735",
+      "samples": [
+        false,
+        null,
+        null,
+        [
+          {
+            "k0": 0.7821769096745281,
+            "k1": null
+          },
+          [
+            true
+          ],
+          "v234"
+        ]
+      ],
+      "attributes": {
+        "Metric test default email": [
+          "v247",
+          {
+            "k0": null,
+            "k1": null,
+            "k2": 0.4549139567249051,
+            "k3": "v28"
+          },
+          {
+            "k0": 738,
+            "k1": true
+          }
+        ],
+        "Custom sync platform setup": {
+          "k0": [
+            0.0903253933918986,
+            true
+          ]
+        },
+        "Entry script event mobile": {
+          "k0": 812,
+          "k1": null,
+          "k2": {
+            "k0": 0.7999334302317651,
+            "k1": "v223",
+            "k2": 0.9074767868308561
+          }
+        }
+      },
+      "extra": null
+    },
+    {
+      "id": "293b196c-7758-4275-a3b5-062867aacd82",
+      "payload": {
+        "k0": 0.05804875844229129,
+        "k1": "v392"
+      },
+      "metadata": [
+        {
+          "k0": false
+        },
+        "v235"
+      ],
+      "samples": [
+        null,
+        true,
+        {
+          "k0": {
+            "k0": 0.24387026707786053
+          },
+          "k1": [
+            true,
+            379
+          ],
+          "k2": null,
+          "k3": {
+            "k0": 0.9100787567496803
+          }
+        }
+      ],
+      "attributes": {
+        "Alert preview email file email": null,
+        "Script system internal session": {
+          "k0": null
+        },
+        "Auto tool master reset share": 0.22162502832837694,
+        "Note rule entry support": {
+          "k0": 545
+        }
+      },
+      "extra": null
+    },
+    {
+      "id": "12a38ca9-a78a-4fa0-9514-e433a46fd7ff",
+      "payload": 498,
+      "metadata": {
+        "k0": {
+          "k0": "v363",
+          "k1": true,
+          "k2": null,
+          "k3": "v444"
+        },
+        "k1": true,
+        "k2": [
+          null,
+          "v670",
+          null
+        ]
+      },
+      "samples": [
+        [
+          {
+            "k0": true,
+            "k1": false
+          },
+          [
+            null
+          ]
+        ],
+        {
+          "k0": true,
+          "k1": 0.2675007220500569
+        },
+        [
+          true,
+          153
+        ]
+      ],
+      "attributes": {
+        "Network notify gateway load": 0.8724842206101028,
+        "Device test batch parser value": {
+          "k0": 0.6546124637500951,
+          "k1": [
+            false
+          ]
+        }
+      },
+      "extra": [
+        {
+          "k0": 240,
+          "k1": 0.26771136390509553
+        },
+        {
+          "k0": false,
+          "k1": null
+        },
+        0.06419130786062832,
+        [
+          false,
+          0.48047587148873816,
+          0.4269258205574663,
+          0.45983222014926295
+        ]
+      ]
+    },
+    {
+      "id": "dd2eed80-8bbd-4b65-bdd8-2f381a09cb14",
+      "payload": 0.3178960261531686,
+      "metadata": false,
+      "samples": [
+        "v920",
+        {
+          "k0": [
+            false
+          ],
+          "k1": {
+            "k0": 212,
+            "k1": "v664",
+            "k2": 0.8975154974135174
+          },
+          "k2": false
+        },
+        [
+          null,
+          [
+            129,
+            true,
+            null,
+            false
+          ]
+        ],
+        0.7436496139767232
+      ],
+      "attributes": {
+        "Support event record queue": 600,
+        "Policy object link request": false
+      },
+      "extra": null
+    },
+    {
+      "id": "dbe36f1e-796d-47a1-bdfb-589b83653b0e",
+      "payload": [
+        [
+          "v807",
+          "v704",
+          0.4302547384467512,
+          529
+        ]
+      ],
+      "metadata": [
+        {
+          "k0": true,
+          "k1": 549,
+          "k2": 0.6510821928916578
+        }
+      ],
+      "samples": [
+        [
+          [
+            false
+          ],
+          [
+            0.07460706283286878,
+            666
+          ],
+          "v590",
+          {
+            "k0": null,
+            "k1": "v487",
+            "k2": 125
+          }
+        ],
+        "v992",
+        false,
+        {
+          "k0": [
+            "v836",
+            false
+          ]
+        }
+      ],
+      "attributes": {
+        "First feature label standard": "v71",
+        "Theme search payment runtime": {
+          "k0": null,
+          "k1": false
+        },
+        "Region policy resource key": 0.4393012855237154,
+        "Manual product transfer record": null
+      },
+      "extra": {
+        "k0": null,
+        "k1": 0.2518702949460173,
+        "k2": null,
+        "k3": {
+          "k0": true,
+          "k1": 0.030695346660378875,
+          "k2": true
+        }
+      }
+    }
+  ]
+}

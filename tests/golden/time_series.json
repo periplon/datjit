@@ -47,6 +47,150 @@
       "value": 102.95,
       "count": 24,
       "status": "delivered"
+    },
+    {
+      "id": "78689f22-a41b-46fd-b22e-e290a03f4a21",
+      "ts": "2026-01-01T00:06:04.420925301Z",
+      "day": "2026-01-07",
+      "value": 101.17,
+      "count": 31,
+      "status": "delivered"
+    },
+    {
+      "id": "ef6d1b1e-dc26-4ac7-bfda-6a39c030b1b3",
+      "ts": "2026-01-01T00:07:02.440834554Z",
+      "day": "2026-01-08",
+      "value": 99.86,
+      "count": 35,
+      "status": "delivered"
+    },
+    {
+      "id": "aeb40fb9-c29b-437e-8b74-4206dca85678",
+      "ts": "2026-01-01T00:08:05.088885493Z",
+      "day": "2026-01-09",
+      "value": 105.58,
+      "count": 39,
+      "status": "delivered"
+    },
+    {
+      "id": "fc9b04cc-3ac2-4783-a98d-44ee0c05db28",
+      "ts": "2026-01-01T00:08:52.637989881Z",
+      "day": "2026-01-10",
+      "value": 105.66,
+      "count": 42,
+      "status": "delivered"
+    },
+    {
+      "id": "3754b21d-d28c-4fec-a4e1-e01eb59fda18",
+      "ts": "2026-01-01T00:10:06.221968026Z",
+      "day": "2026-01-11",
+      "value": 107.36,
+      "count": 47,
+      "status": "delivered"
+    },
+    {
+      "id": "09f91922-efd2-4358-918e-c3e3830a13f5",
+      "ts": "2026-01-01T00:11:08.113015355Z",
+      "day": "2026-01-12",
+      "value": 109.33,
+      "count": 48,
+      "status": "delivered"
+    },
+    {
+      "id": "f549c677-ffcc-4364-b2f1-d48f239fbe34",
+      "ts": "2026-01-01T00:12:04.337981122Z",
+      "day": "2026-01-13",
+      "value": 108.64,
+      "count": 56,
+      "status": "delivered"
+    },
+    {
+      "id": "4e6279e5-c6e0-4ddf-93e5-ad50f466d1fa",
+      "ts": "2026-01-01T00:12:50.120081827Z",
+      "day": "2026-01-14",
+      "value": 109.56,
+      "count": 58,
+      "status": "delivered"
+    },
+    {
+      "id": "13c74ca0-0cd1-4ee0-b614-d94eac9fe5bd",
+      "ts": "2026-01-01T00:14:01.289306742Z",
+      "day": "2026-01-15",
+      "value": 110.08,
+      "count": 57,
+      "status": "delivered"
+    },
+    {
+      "id": "b0919763-de42-4a5a-ac5f-d8125fcdf8a8",
+      "ts": "2026-01-01T00:15:05.669479490Z",
+      "day": "2026-01-16",
+      "value": 109.42,
+      "count": 63,
+      "status": "delivered"
+    },
+    {
+      "id": "fe78f047-ee2a-456d-a256-d216e0caac74",
+      "ts": "2026-01-01T00:16:07.833680910Z",
+      "day": "2026-01-17",
+      "value": 109.39,
+      "count": 64,
+      "status": "delivered"
+    },
+    {
+      "id": "85935829-fa64-4e62-896b-ebbfffad20c2",
+      "ts": "2026-01-01T00:17:06.223098624Z",
+      "day": "2026-01-18",
+      "value": 106.5,
+      "count": 66,
+      "status": "delivered"
+    },
+    {
+      "id": "dc6c8f3c-1970-424e-ae39-055294762abc",
+      "ts": "2026-01-01T00:17:51.679537672Z",
+      "day": "2026-01-19",
+      "value": 110.28,
+      "count": 70,
+      "status": "delivered"
+    },
+    {
+      "id": "9b30afdb-75d4-4a01-b3c2-5adc8ad60cf9",
+      "ts": "2026-01-01T00:18:57.823904768Z",
+      "day": "2026-01-20",
+      "value": 112.26,
+      "count": 67,
+      "status": "delivered"
+    },
+    {
+      "id": "83c93ef9-f414-45dc-97a8-bd09ea4215a9",
+      "ts": "2026-01-01T00:20:07.423141926Z",
+      "day": "2026-01-21",
+      "value": 112.78,
+      "count": 69,
+      "status": "delivered"
+    },
+    {
+      "id": "83c85596-f9bb-4a57-8b64-4692f0fd2d44",
+      "ts": "2026-01-01T00:20:50.640094293Z",
+      "day": "2026-01-22",
+      "value": 109.3,
+      "count": 79,
+      "status": "delivered"
+    },
+    {
+      "id": "f1f64703-a4be-40dd-84b1-f0f51c9fbf03",
+      "ts": "2026-01-01T00:22:03.713631343Z",
+      "day": "2026-01-23",
+      "value": 113.37,
+      "count": 84,
+      "status": "delivered"
+    },
+    {
+      "id": "a51719f2-e169-40f6-aec4-3940a70133b2",
+      "ts": "2026-01-01T00:23:03.728154787Z",
+      "day": "2026-01-24",
+      "value": 112.6,
+      "count": 84,
+      "status": "delivered"
     }
   ],
   "Control": [
@@ -64,6 +208,16 @@
       "id": "e02f5c75-8439-4d69-89cd-e6dc168fdaaf",
       "name": "Rule alpha render signal",
       "score": 76
+    },
+    {
+      "id": "8a9de7bc-9c77-42a1-bffb-7f871c9babce",
+      "name": "Widget online launch config",
+      "score": 35
+    },
+    {
+      "id": "ed972955-3011-4cdb-a15d-8957556392c6",
+      "name": "Standard update alert path",
+      "score": 56
     }
   ]
 }

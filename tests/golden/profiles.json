@@ -112,6 +112,75 @@
       "referral_code": "RF-YR-9111",
       "api_key": "Storage flow trigger secure",
       "motto": "Content parser zone proxy"
+    },
+    {
+      "id": "d601273a-569d-4ae9-8350-93d67df3de85",
+      "owner": "Christine Garcia",
+      "contact_email": "christine.garcia@acme.io",
+      "display_name": "Steven White",
+      "note": "Service job first quota simple",
+      "nickname": "Trace project open monitor",
+      "tags": [],
+      "age": 53,
+      "karma": 925642,
+      "score": 68674.7,
+      "balance": 2048.74,
+      "joined": "2021-12-08",
+      "last_seen": "2021-12-27T05:12:55",
+      "active": false,
+      "status": "active",
+      "referral_code": "RF-ZB-9349",
+      "api_key": "Report local request patch",
+      "motto": "Match launch event master key"
+    },
+    {
+      "id": "e1ebb0e0-0b37-42f7-8771-bf43e0f0c064",
+      "owner": "Frank Nelson",
+      "contact_email": "frank.nelson@mail.example.org",
+      "display_name": "Amanda Hill",
+      "note": "Display asset public value",
+      "nickname": null,
+      "tags": [
+        "Cluster stream trace group",
+        "Engine data session profile",
+        "Worker secure sync beta fix"
+      ],
+      "age": 47,
+      "karma": 867462,
+      "score": 843381.55,
+      "balance": 2976.98,
+      "joined": "2021-03-12",
+      "last_seen": "2016-09-01T14:26:41",
+      "active": false,
+      "status": "pending",
+      "referral_code": "RF-KB-1614",
+      "api_key": "Legacy core core widget",
+      "motto": "Zone deploy system scope data"
+    },
+    {
+      "id": "84c47379-2ac4-4a2d-bce7-7b8f824114df",
+      "owner": "Ryan Smith",
+      "contact_email": "ryan.smith@demo.co",
+      "display_name": "Gary Perez",
+      "note": "Target stream secure product",
+      "nickname": null,
+      "tags": [
+        "First search panel list alpha",
+        "Patch single query queue",
+        "Secure deploy trigger host",
+        "Session patch service market"
+      ],
+      "age": 79,
+      "karma": -315362,
+      "score": 699924.84,
+      "balance": 5145.40,
+      "joined": "2024-10-04",
+      "last_seen": "2025-03-01T03:02:38",
+      "active": false,
+      "status": "banned",
+      "referral_code": "RF-JH-2287",
+      "api_key": "Team edge volume link asset",
+      "motto": "Team static remote action"
     }
   ],
   "Device": [
@@ -119,19 +188,31 @@
       "id": "4f2d77bd-100f-4c9f-9743-d7a7ec510347",
       "hardware_uuid": "e187ee7c-9156-49e4-b58a-62ae624c07d0",
       "label": "Panel market group policy",
-      "account": "8bd70080-fbae-47d0-9843-dfc4c3af3fd9"
+      "account": "84c47379-2ac4-4a2d-bce7-7b8f824114df"
     },
     {
       "id": "e16d0f16-a837-489c-bcdb-6c82e93d901e",
       "hardware_uuid": "c340af38-3403-47d7-97f6-a9ce11760a6d",
       "label": "Billing data client asset",
-      "account": "de772cfe-9407-4b86-90fa-af513c4d7618"
+      "account": "8bd70080-fbae-47d0-9843-dfc4c3af3fd9"
     },
     {
       "id": "1350e966-22d4-4a79-aee6-d1c1edf679e7",
       "hardware_uuid": "47bd17a6-2bc1-4b3e-8a91-95321f695a1b",
       "label": "Trigger error schema object",
-      "account": "db1b92c0-5b50-4502-ac70-c9180c2f9cba"
+      "account": "e1ebb0e0-0b37-42f7-8771-bf43e0f0c064"
+    },
+    {
+      "id": "ceddb6ca-5e78-4f5a-8be4-340908b61874",
+      "hardware_uuid": "e2f28848-99de-4a69-b095-7fa90802327a",
+      "label": "Level style first process",
+      "account": "8bd70080-fbae-47d0-9843-dfc4c3af3fd9"
+    },
+    {
+      "id": "a05a2728-31cf-4408-8753-8130f0275996",
+      "hardware_uuid": "474e1fa3-7941-41c0-8868-45288bd23a35",
+      "label": "Platform query flow core",
+      "account": "84c47379-2ac4-4a2d-bce7-7b8f824114df"
     }
   ]
 }

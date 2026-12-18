@@ -13,7 +13,7 @@ release:
 
 # Run all tests
 test:
-    cargo test
+    cargo test --workspace --all-features
 
 # Run golden JSON snapshot tests
 test-golden:
@@ -25,7 +25,7 @@ update-golden:
 
 # Run tests with output
 test-verbose:
-    cargo test -- --nocapture
+    cargo test --workspace --all-features -- --nocapture
 
 # Run tests for a specific crate
 test-crate crate:
@@ -33,11 +33,23 @@ test-crate crate:
 
 # Check compilation without building
 check:
-    cargo check --all-targets
+    cargo check --workspace --all-targets --all-features
 
 # Run clippy lints
 lint:
-    cargo clippy --all-targets -- -D warnings
+    cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+# Install the datjit CLI binary into ~/.cargo/bin
+install:
+    cargo install --path crates/datjit-cli
+
+# Run workspace line coverage via cargo-llvm-cov (if installed)
+cover:
+    @if ! cargo llvm-cov --version >/dev/null 2>&1; then \
+        echo "cargo-llvm-cov is not installed. Install it with: cargo install cargo-llvm-cov" >&2; \
+        exit 1; \
+    fi
+    cargo llvm-cov --workspace --all-features --summary-only
 
 # Format code
 fmt:
@@ -115,5 +127,8 @@ verify:
 clean:
     cargo clean
 
-# Full CI check: fmt, lint, test
+# Standard CI check: fmt, lint, test
 ci: fmt-check lint test
+
+# Full CI check including Verus formal verification
+ci-full: fmt-check lint test verify

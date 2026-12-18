@@ -1,0 +1,214 @@
+{
+  "Sample": [
+    {
+      "id": "50e3ad29-fa46-45ca-afea-2f9929f3b3d2",
+      "scores": [
+        -314865,
+        -541634
+      ],
+      "labels": [
+        "Flow launch notify vendor",
+        "Standard tenant queue secure"
+      ],
+      "counts": {
+        "Snapshot trigger domain": -244485,
+        "Daily default monitor log": 578332,
+        "Profile metric object quota": 443065
+      }
+    },
+    {
+      "id": "156a6d61-a4b3-41a8-a790-f49796b2b84f",
+      "scores": [
+        -429665,
+        184982,
+        816722
+      ],
+      "labels": [
+        "Review update global record",
+        "Module session engine app",
+        "Media note report support path"
+      ],
+      "counts": {
+        "Build tool import archive": 531503
+      }
+    },
+    {
+      "id": "39263792-be20-4f3c-8415-584ca8f4faf4",
+      "scores": [
+        -340109,
+        -343597,
+        -34180
+      ],
+      "labels": [
+        "Value track task log patch",
+        "Status host share primary"
+      ],
+      "counts": {
+        "Support dashboard merge single": -108072,
+        "Auto build preview snapshot": 924739,
+        "Daily output manage design": -641514,
+        "Sample archive cloud load zone": -479392
+      }
+    },
+    {
+      "id": "27191ce3-9ed8-4c29-bd8f-71339f314e7f",
+      "scores": [
+        356759,
+        506776,
+        156957,
+        -947453
+      ],
+      "labels": [
+        "Trace service start resource",
+        "Master parser widget resource"
+      ],
+      "counts": {
+        "Runtime plan search engine": -18585,
+        "Role cache primary global": -269672,
+        "Health test migrate account": 322776
+      }
+    },
+    {
+      "id": "30a19c41-1efa-406c-b21e-067d17a73ec1",
+      "scores": [
+        662275,
+        -970701
+      ],
+      "labels": [
+        "Track index table beta index",
+        "Monitor team file vendor"
+      ],
+      "counts": {
+        "Legacy final state alpha beta": -436790,
+        "Email level render audit": -903374,
+        "Email flow standard gateway": -866777
+      }
+    },
+    {
+      "id": "601b33f4-73ef-4435-829e-0a55e7f499c5",
+      "scores": [
+        -447552,
+        -848124,
+        -871106,
+        989116
+      ],
+      "labels": [
+        "User model version stream",
+        "Job gateway feature primary",
+        "Review error cloud stream unit",
+        "Remote billing media local key"
+      ],
+      "counts": {
+        "Client path product reset fix": 184390,
+        "Deploy path stream default": -928056,
+        "Update item support option": -322713
+      }
+    },
+    {
+      "id": "750cae20-b38f-4f8c-84f8-8a6ccabdc0a3",
+      "scores": [
+        -344591,
+        -345136,
+        355926
+      ],
+      "labels": [
+        "Option user level dashboard",
+        "State design master scope",
+        "Client custom alpha auto cache"
+      ],
+      "counts": {
+        "Simple release model preview": -772493,
+        "Cloud project event order": 458319,
+        "Entry system engine custom": 458020
+      }
+    },
+    {
+      "id": "62750ecf-e9ea-4da9-af4b-aba9b1b104cc",
+      "scores": [
+        356689,
+        -10574,
+        -722515,
+        -240259
+      ],
+      "labels": [
+        "Test field parser support",
+        "Session tool user preview",
+        "Parser open asset launch host",
+        "Backup input draft legacy"
+      ],
+      "counts": {
+        "Target remote template audit": 991950,
+        "Device unit daily region cache": 43781,
+        "Rule status report widget": 696019,
+        "Import match tool network path": -754592
+      }
+    },
+    {
+      "id": "c5007ea3-9cf2-4ec2-9855-0885130047bc",
+      "scores": [
+        942110,
+        -192768
+      ],
+      "labels": [
+        "First stage alpha fix device",
+        "Index record list version",
+        "Record main alpha team job",
+        "Admin audit auto user default"
+      ],
+      "counts": {
+        "Archive plugin reset layer": -630079,
+        "Group monitor main volume": -109100,
+        "Static single file online": -500624
+      }
+    },
+    {
+      "id": "8d39cfda-a4e8-4168-9ad8-b85601067118",
+      "scores": [
+        -621574,
+        277659,
+        841214,
+        885361
+      ],
+      "labels": [
+        "Metric archive migrate check",
+        "Theme schema trigger release",
+        "Match panel model object error",
+        "Request design auto track"
+      ],
+      "counts": {
+        "Alert project process load": -446575
+      }
+    },
+    {
+      "id": "4fdd29e1-9796-4df8-bf6c-aad59ed9decf",
+      "scores": [
+        838663,
+        33755
+      ],
+      "labels": [
+        "Cache filter runtime request",
+        "Record layer token engine"
+      ],
+      "counts": {
+        "Load path secure mobile tool": -171087,
+        "Package launch edge team panel": 318900
+      }
+    },
+    {
+      "id": "23340076-6cea-4e5f-be8c-993d7c8f336c",
+      "scores": [
+        -435028,
+        -433813,
+        -183725,
+        54881
+      ],
+      "labels": [
+        "Queue layer package label auto",
+        "Market request storage field"
+      ],
+      "counts": {
+        "Final widget health link": 857356
+      }
+    }
+  ]
+}

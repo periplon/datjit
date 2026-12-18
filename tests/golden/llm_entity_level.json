@@ -1,0 +1,114 @@
+{
+  "Character": [
+    {
+      "id": "764a6a59-379e-4c5f-ae1b-acf20398f37f",
+      "name": "The quick brown fox jumps over the lazy dog.",
+      "race": "human",
+      "class": "rogue",
+      "level": 1,
+      "backstory": "After careful review, the committee approved the revised proposal.",
+      "personality_trait": "Users surprise you if you actually listen to them.",
+      "catchphrase": "Software is a conversation with the future."
+    },
+    {
+      "id": "58f67776-e7ca-4b7e-901f-684b8a61a183",
+      "name": "Trust is the currency of great engineering teams.",
+      "race": "orc",
+      "class": "cleric",
+      "level": 17,
+      "backstory": "Software is a conversation with the future.",
+      "personality_trait": "People remember how you made them feel, not what you said.",
+      "catchphrase": "The team celebrated a long-awaited milestone with quiet pride."
+    },
+    {
+      "id": "6a0ecc04-31af-466b-8325-2ea23d364831",
+      "name": "The quick brown fox jumps over the lazy dog.",
+      "race": "halfling",
+      "class": "rogue",
+      "level": 15,
+      "backstory": "Experimentation is the fastest path to understanding.",
+      "personality_trait": "Reliability begins with simplicity and ends with empathy.",
+      "catchphrase": "Open-source communities drive much of modern software innovation."
+    },
+    {
+      "id": "dd7674cb-9150-4bec-97c4-f5ca1d227043",
+      "name": "The details are what separate a good product from a great one.",
+      "race": "dwarf",
+      "class": "rogue",
+      "level": 9,
+      "backstory": "Trust is the currency of great engineering teams.",
+      "personality_trait": "Collaboration across teams produced a surprisingly elegant result.",
+      "catchphrase": "The team celebrated a long-awaited milestone with quiet pride."
+    },
+    {
+      "id": "3504c38e-f80e-4145-8ed8-fb3bbe415a36",
+      "name": "Every solved problem reveals a new one to tackle.",
+      "race": "elf",
+      "class": "cleric",
+      "level": 1,
+      "backstory": "Process is important, but outcomes matter more.",
+      "personality_trait": "Iteration is the secret behind every polished product.",
+      "catchphrase": "All the data pointed to the same conclusion."
+    }
+  ],
+  "Location": [
+    {
+      "id": "5f3e2e0f-ebfc-4d06-981f-f4f9de2e19b5",
+      "name": "Careful planning saved the project from an expensive detour.",
+      "terrain": "forest",
+      "description": "Process is important, but outcomes matter more.",
+      "danger_level": 7,
+      "notable_feature": "Success usually follows a long, quiet period of effort."
+    },
+    {
+      "id": "31fa6412-002e-49b3-8a3f-0823b802a97c",
+      "name": "Focus on the fundamentals and the rest tends to follow.",
+      "terrain": "underground",
+      "description": "Every solved problem reveals a new one to tackle.",
+      "danger_level": 7,
+      "notable_feature": "Simple solutions are often the hardest to design."
+    },
+    {
+      "id": "95279e4f-edbd-4838-99d0-3aea6cda9070",
+      "name": "The details are what separate a good product from a great one.",
+      "terrain": "coast",
+      "description": "Good design disappears into the user experience.",
+      "danger_level": 1,
+      "notable_feature": "Real progress happens just outside the comfort zone."
+    }
+  ],
+  "Quest": [
+    {
+      "id": "9a25efd8-ec75-4b29-aa32-cb59d2507088",
+      "location": "31fa6412-002e-49b3-8a3f-0823b802a97c",
+      "title": "The details are what separate a good product from a great one.",
+      "objective": "Experimentation is the fastest path to understanding.",
+      "reward_gold": 2999,
+      "difficulty": "hard"
+    },
+    {
+      "id": "6d00b4f8-5e95-4786-b74f-56194b59c6c9",
+      "location": "95279e4f-edbd-4838-99d0-3aea6cda9070",
+      "title": "Trust is the currency of great engineering teams.",
+      "objective": "Iteration is the secret behind every polished product.",
+      "reward_gold": 1682,
+      "difficulty": "medium"
+    },
+    {
+      "id": "cbae0352-0fff-4513-8629-9718a86fdeac",
+      "location": "95279e4f-edbd-4838-99d0-3aea6cda9070",
+      "title": "Simple solutions are often the hardest to design.",
+      "objective": "Iteration is the secret behind every polished product.",
+      "reward_gold": 3801,
+      "difficulty": "medium"
+    },
+    {
+      "id": "fadb239f-b917-486e-a0ec-75408a45aafe",
+      "location": "5f3e2e0f-ebfc-4d06-981f-f4f9de2e19b5",
+      "title": "People remember how you made them feel, not what you said.",
+      "objective": "The quick brown fox jumps over the lazy dog.",
+      "reward_gold": 3524,
+      "difficulty": "medium"
+    }
+  ]
+}

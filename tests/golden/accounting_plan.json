@@ -1,0 +1,260 @@
+{
+  "AccountGroup": [
+    {
+      "country": "FR",
+      "group_code": "3",
+      "group_name": "Gastos imputados al patrimonio neto",
+      "group_name_en": "Cash and Cash Equivalents"
+    },
+    {
+      "country": "DE",
+      "group_code": "9",
+      "group_name": "Crediti verso soci per versamenti ancora dovuti",
+      "group_name_en": "Inventories and Work in Progress"
+    },
+    {
+      "country": "ES",
+      "group_code": "3",
+      "group_name": "Proventi e oneri finanziari",
+      "group_name_en": "Inventories"
+    },
+    {
+      "country": "IT",
+      "group_code": "1",
+      "group_name": "Resultados",
+      "group_name_en": "Fixed Assets and Capital"
+    },
+    {
+      "country": "FR",
+      "group_code": "2",
+      "group_name": "Acreedores y deudores por operaciones comerciales",
+      "group_name_en": "Revenue"
+    },
+    {
+      "country": "FR",
+      "group_code": "2",
+      "group_name": "Fondi per rischi e oneri",
+      "group_name_en": "Current Assets"
+    },
+    {
+      "country": "DE",
+      "group_code": "3",
+      "group_name": "Rendimentos",
+      "group_name_en": "Results"
+    },
+    {
+      "country": "DE",
+      "group_code": "1",
+      "group_name": "Abgrenzungskonten",
+      "group_name_en": "Short-term Receivables and Payables"
+    },
+    {
+      "country": "FR",
+      "group_code": "8",
+      "group_name": "Compras y gastos",
+      "group_name_en": "Finished Goods Inventory"
+    },
+    {
+      "country": "IT",
+      "group_code": "CE.D",
+      "group_name": "Charges",
+      "group_name_en": "Inventories and Orders in Progress"
+    }
+  ],
+  "SpanishAccount": [
+    {
+      "group_code": "6",
+      "group_name": "Activo no corriente",
+      "subgroup_code": "33",
+      "subgroup_name": "Ajustes por periodificación",
+      "account_code": "320",
+      "account_name": "Gastos en investigación y desarrollo del ejercicio",
+      "account_name_en": "Income from other grants, donations and bequests"
+    },
+    {
+      "group_code": "7",
+      "group_name": "Activo no corriente",
+      "subgroup_code": "20",
+      "subgroup_name": "Variación de existencias",
+      "account_code": "300",
+      "account_name": "Pérdidas por coberturas de flujos de efectivo",
+      "account_name_en": "Users quota"
+    },
+    {
+      "group_code": "8",
+      "group_name": "Gastos imputados al patrimonio neto",
+      "subgroup_code": "33",
+      "subgroup_name": "Administraciones públicas",
+      "account_code": "118",
+      "account_name": "Servicios bancarios y similares",
+      "account_name_en": "Subcontracted work"
+    },
+    {
+      "group_code": "7",
+      "group_name": "Gastos imputados al patrimonio neto",
+      "subgroup_code": "51",
+      "subgroup_name": "Reservas y otros instrumentos de patrimonio",
+      "account_code": "326",
+      "account_name": "Deudas representadas en otros valores negociables",
+      "account_name_en": "Taxation authorities, taxes payable"
+    },
+    {
+      "group_code": "1",
+      "group_name": "Ingresos imputados al patrimonio neto",
+      "subgroup_code": "23",
+      "subgroup_name": "Comerciales",
+      "account_code": "661",
+      "account_name": "Ajustes positivos en la imposición sobre beneficios",
+      "account_name_en": "Legal reserve"
+    },
+    {
+      "group_code": "9",
+      "group_name": "Acreedores y deudores por operaciones comerciales",
+      "subgroup_code": "99",
+      "subgroup_name": "Otros aprovisionamientos",
+      "account_code": "629",
+      "account_name": "Titular de la explotación",
+      "account_name_en": "Sponsors, affiliates and other receivables"
+    },
+    {
+      "group_code": "5",
+      "group_name": "Cuentas financieras",
+      "subgroup_code": "15",
+      "subgroup_name": "Gastos por pérdidas actuariales",
+      "account_code": "720",
+      "account_name": "Pérdidas por deterioro de créditos a corto plazo",
+      "account_name_en": "Transfer of negative translation differences"
+    },
+    {
+      "group_code": "1",
+      "group_name": "Ventas e ingresos",
+      "subgroup_code": "22",
+      "subgroup_name": "Ventas de mercaderías y servicios",
+      "account_code": "341",
+      "account_name": "Pérdidas procedentes del inmovilizado intangible",
+      "account_name_en": "Containers and packaging returnable by customers"
+    },
+    {
+      "group_code": "6",
+      "group_name": "Compras y gastos",
+      "subgroup_code": "60",
+      "subgroup_name": "Dotaciones para amortizaciones",
+      "account_code": "162",
+      "account_name": "Variación de existencias de materias primas",
+      "account_name_en": "Current debt with financial institutions"
+    },
+    {
+      "group_code": "3",
+      "group_name": "Compras y gastos",
+      "subgroup_code": "60",
+      "subgroup_name": "Compras",
+      "account_code": "655",
+      "account_name": "Deudas a corto plazo con entidades de crédito vinculadas",
+      "account_name_en": "Capital"
+    }
+  ],
+  "GermanAccount": [
+    {
+      "account_code": "426",
+      "account_name": "Verlustausgleichskonto",
+      "account_name_en": "Profit-participation loans"
+    },
+    {
+      "account_code": "049",
+      "account_name": "Urlaubsrückstellungen",
+      "account_name_en": "Prior - period income"
+    },
+    {
+      "account_code": "483",
+      "account_name": "Wohnbauten",
+      "account_name_en": "Loss adjustment account, lp"
+    },
+    {
+      "account_code": "040",
+      "account_name": "Diskontaufwendungen",
+      "account_name_en": "VAT, previous year"
+    },
+    {
+      "account_code": "086",
+      "account_name": "Erlösschmälerungen",
+      "account_name_en": "Operating leases movable assets for technical equipment and machinery"
+    },
+    {
+      "account_code": "092",
+      "account_name": "Erlöse aus Verkäufen immaterieller Vermögensgegenstände (bei Buchgewinn)",
+      "account_name_en": "Raw materials, consumables and supplies"
+    },
+    {
+      "account_code": "202",
+      "account_name": "Fertige Erzeugnisse und Waren (Bestand)",
+      "account_name_en": "Voluntary social benefits not subject to wage tax"
+    },
+    {
+      "account_code": "161",
+      "account_name": "Bank (Postbank 1)",
+      "account_name_en": "Land tax"
+    },
+    {
+      "account_code": "079",
+      "account_name": "Zinsen und ähnliche Aufwendungen",
+      "account_name_en": "Cash investments, short-term cash management (not contained in cash funds)"
+    },
+    {
+      "account_code": "465",
+      "account_name": "Kfz-Kosten für betrieblich genutzte zum Privatvermögen gehörende Kraftfahrzeuge",
+      "account_name_en": "Discount expenses"
+    }
+  ],
+  "FullDetail": [
+    {
+      "country": "DE",
+      "full_code": "3220",
+      "full_name": "Spese dei clienti in anticipo"
+    },
+    {
+      "country": "PT",
+      "full_code": "1707",
+      "full_name": "Ingresos de créditos a corto plazo, empresas asociadas"
+    },
+    {
+      "country": "FR",
+      "full_code": "2420",
+      "full_name": "Marchandises - Réductions de valeur actées (-)"
+    },
+    {
+      "country": "IT",
+      "full_code": "4350",
+      "full_name": "Ingresos de créditos a corto plazo, empresas asociadas"
+    },
+    {
+      "country": "ES",
+      "full_code": "220",
+      "full_name": "Erträge aus der Auflösung von Steuerrückstellungen für Steuerstundung (BStBK)"
+    },
+    {
+      "country": "DE",
+      "full_code": "1212",
+      "full_name": "Dotations aux provisions réglementées (immobilisations)"
+    },
+    {
+      "country": "ES",
+      "full_code": "76275",
+      "full_name": "Abschreibungen auf ein Agio oder Disagio/Damnum zur Finanzierung des Anlagevermögens"
+    },
+    {
+      "country": "PT",
+      "full_code": "760",
+      "full_name": "Ammortamento fabbricati"
+    },
+    {
+      "country": "DE",
+      "full_code": "741",
+      "full_name": "Fournitures - Réductions de valeur actées (-)"
+    },
+    {
+      "country": "DE",
+      "full_code": "6351",
+      "full_name": "Anlagenabgänge immaterielle Vermögensgegenstände (Restbuchwert bei Buchgewinn)"
+    }
+  ]
+}

@@ -1,0 +1,79 @@
+{
+  "Investor": [
+    {
+      "id": "7183248e-4897-49cb-a359-e056a0f2a4fd",
+      "name": "Steven Kim",
+      "firm": "Catalyst Data Inc.",
+      "focus": "seed"
+    },
+    {
+      "id": "ea965ae6-762f-4254-98cb-2a68949a2d5b",
+      "name": "Helen Miller",
+      "firm": "Nova Innovations Corp.",
+      "focus": "growth"
+    },
+    {
+      "id": "65b24855-e3a7-4ebb-a146-30b6298c37b7",
+      "name": "Amanda Nelson",
+      "firm": "Atlas Cloud LLC",
+      "focus": "seed"
+    }
+  ],
+  "Startup": [
+    {
+      "id": "97687e01-621a-447e-9264-87ad5c705486",
+      "name": "Open-source communities drive much of modern software innovation.",
+      "pitch": "Open-source communities drive much of modern software innovation.",
+      "sector": "fintech",
+      "stage": "mvp",
+      "funding_usd": 942395,
+      "lead_investor": "ea965ae6-762f-4254-98cb-2a68949a2d5b",
+      "tagline": "Shipping small, meaningful improvements beats waiting for perfection.",
+      "founded_year": 2025
+    },
+    {
+      "id": "8c23fb50-2196-44fe-acef-18be180b1076",
+      "name": "Success usually follows a long, quiet period of effort.",
+      "pitch": "The best feedback is specific, kind, and on time.",
+      "sector": "fintech",
+      "stage": "scale",
+      "funding_usd": 101526,
+      "lead_investor": "7183248e-4897-49cb-a359-e056a0f2a4fd",
+      "tagline": "Well-tested foundations make bold architectural changes feel routine.",
+      "founded_year": 2019
+    },
+    {
+      "id": "6394d4b1-c5bb-477c-ade1-c577cdaef028",
+      "name": "Collaboration across teams produced a surprisingly elegant result.",
+      "pitch": "People remember how you made them feel, not what you said.",
+      "sector": "marketplace",
+      "stage": "mvp",
+      "funding_usd": 92740,
+      "lead_investor": "ea965ae6-762f-4254-98cb-2a68949a2d5b",
+      "tagline": "Open-source communities drive much of modern software innovation.",
+      "founded_year": 2019
+    },
+    {
+      "id": "791fb36a-4725-4612-a468-4ed93f7c3da6",
+      "name": "Time spent on clarity is always repaid later.",
+      "pitch": "Simple solutions are often the hardest to design.",
+      "sector": "marketplace",
+      "stage": "scale",
+      "funding_usd": 148628,
+      "lead_investor": "65b24855-e3a7-4ebb-a146-30b6298c37b7",
+      "tagline": "Writing clearly is thinking clearly, one word at a time.",
+      "founded_year": 2021
+    },
+    {
+      "id": "67fe3a4c-7b15-479d-b564-99c911368ddc",
+      "name": "Reliability begins with simplicity and ends with empathy.",
+      "pitch": "A fresh perspective can unlock new possibilities in familiar work.",
+      "sector": "fintech",
+      "stage": "growth",
+      "funding_usd": 3289181,
+      "lead_investor": "65b24855-e3a7-4ebb-a146-30b6298c37b7",
+      "tagline": "Team culture shapes every decision in subtle ways.",
+      "founded_year": 2021
+    }
+  ]
+}
