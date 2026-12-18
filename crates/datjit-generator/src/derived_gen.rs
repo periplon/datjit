@@ -106,7 +106,7 @@ fn evaluate_binary_op(left: &Value, op: &BinaryOp, right: &Value) -> Result<Valu
                 (Some(0), _) => {
                     return Err(DatjitError::Generation("division by zero".into()));
                 }
-                (_, Some(f)) if f == 0.0 => {
+                (_, Some(0.0)) => {
                     return Err(DatjitError::Generation("division by zero".into()));
                 }
                 _ => {}
@@ -114,11 +114,8 @@ fn evaluate_binary_op(left: &Value, op: &BinaryOp, right: &Value) -> Result<Valu
             numeric_op(left, right, |a, b| a / b, |a, b| a / b)
         }
         BinaryOp::Mod => {
-            match (right.as_i64(), right.as_f64()) {
-                (Some(0), _) => {
-                    return Err(DatjitError::Generation("modulo by zero".into()));
-                }
-                _ => {}
+            if let (Some(0), _) = (right.as_i64(), right.as_f64()) {
+                return Err(DatjitError::Generation("modulo by zero".into()));
             }
             numeric_op(left, right, |a, b| a % b, |a, b| a % b)
         }

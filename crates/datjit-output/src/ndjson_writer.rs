@@ -159,4 +159,22 @@ mod tests {
         let lines: Vec<&str> = output.trim().lines().collect();
         assert_eq!(lines.len(), 2);
     }
+
+    #[test]
+    fn test_ndjson_preserves_field_order() {
+        let mut dataset = GeneratedDataSet::new();
+        let mut entity = EntityData::new("Item", vec!["z_key".into(), "a_key".into()]);
+        let mut row = IndexMap::new();
+        row.insert("z_key".into(), Value::Int(9));
+        row.insert("a_key".into(), Value::Int(1));
+        entity.rows.push(row);
+        dataset.entities.insert("Item".into(), entity);
+
+        let writer = NdJsonWriter::new();
+        let mut buf = Vec::new();
+        writer.write(&dataset, &mut buf).unwrap();
+
+        let output = String::from_utf8(buf).unwrap();
+        assert_eq!(output.trim(), r#"{"z_key":9,"a_key":1}"#);
+    }
 }

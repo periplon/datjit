@@ -246,9 +246,10 @@ fn download_and_process_musicbrainz_artists(
         }
     };
 
-    for entry_result in archive.entries().map_err(|e| {
-        DatjitError::Corpus(format!("read MusicBrainz tar entries: {e}"))
-    })? {
+    for entry_result in archive
+        .entries()
+        .map_err(|e| DatjitError::Corpus(format!("read MusicBrainz tar entries: {e}")))?
+    {
         let entry = match entry_result {
             Ok(e) => e,
             Err(_) => continue,
@@ -582,9 +583,11 @@ fn download_and_process_openlibrary(
             .and_then(|arr| arr.first())
             .and_then(|p| {
                 // Can be a string or {"name": "..."} object
-                p.as_str()
-                    .map(|s| s.to_string())
-                    .or_else(|| p.get("name").and_then(|n| n.as_str()).map(|s| s.to_string()))
+                p.as_str().map(|s| s.to_string()).or_else(|| {
+                    p.get("name")
+                        .and_then(|n| n.as_str())
+                        .map(|s| s.to_string())
+                })
             })
             .unwrap_or_default();
 
@@ -652,8 +655,8 @@ fn download_and_process_imdb_titles(
     let runtime_idx = headers.iter().position(|h| h == "runtimeMinutes");
     let genres_idx = headers.iter().position(|h| h == "genres");
 
-    let title_idx = title_idx
-        .ok_or_else(|| DatjitError::Corpus("IMDb: missing primaryTitle column".into()))?;
+    let title_idx =
+        title_idx.ok_or_else(|| DatjitError::Corpus("IMDb: missing primaryTitle column".into()))?;
 
     let mut entries: Vec<ImdbTitleEntry> = Vec::new();
     let max_entries = 30_000;
@@ -668,9 +671,7 @@ fn download_and_process_imdb_titles(
         };
 
         // Skip adult content
-        let is_adult = adult_idx
-            .and_then(|i| record.get(i))
-            .unwrap_or("0");
+        let is_adult = adult_idx.and_then(|i| record.get(i)).unwrap_or("0");
         if is_adult == "1" {
             continue;
         }

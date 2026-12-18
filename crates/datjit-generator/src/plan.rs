@@ -33,15 +33,11 @@ fn build_dependency_graph(doc: &DdlDocument) -> HashMap<String, HashSet<String>>
         let entry = deps.entry(name.clone()).or_default();
         for field in entity.fields.values() {
             match &field.type_expr {
-                TypeExpr::Reference(ReferenceType::BelongsTo { target, .. }) => {
-                    if doc.entities.contains_key(target) {
-                        entry.insert(target.clone());
-                    }
-                }
-                TypeExpr::Reference(ReferenceType::ManyToMany { target }) => {
-                    if doc.entities.contains_key(target) {
-                        entry.insert(target.clone());
-                    }
+                TypeExpr::Reference(ReferenceType::BelongsTo { target, .. })
+                | TypeExpr::Reference(ReferenceType::ManyToMany { target })
+                    if doc.entities.contains_key(target) =>
+                {
+                    entry.insert(target.clone());
                 }
                 _ => {}
             }

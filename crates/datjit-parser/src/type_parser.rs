@@ -60,15 +60,15 @@ pub fn parse_type(input: &str) -> Result<TypeExpr, DatjitError> {
     }
 
     // 4. References
-    if input.starts_with("<->") {
-        let target = &input[3..].trim();
+    if let Some(stripped) = input.strip_prefix("<->") {
+        let target = stripped.trim();
         return Ok(TypeExpr::Reference(ReferenceType::ManyToMany {
             target: target.to_string(),
         }));
     }
 
-    if input.starts_with("->") {
-        return parse_reference(&input[2..]);
+    if let Some(stripped) = input.strip_prefix("->") {
+        return parse_reference(stripped);
     }
 
     // Has-many shorthand: [Entity] when not a generic list type
@@ -185,8 +185,7 @@ fn parse_reference(input: &str) -> Result<TypeExpr, DatjitError> {
     }
 
     // ->Entity? (optional)
-    if input.ends_with('?') {
-        let target = &input[..input.len() - 1];
+    if let Some(target) = input.strip_suffix('?') {
         return Ok(TypeExpr::Reference(ReferenceType::BelongsTo {
             target: target.to_string(),
             optional: true,

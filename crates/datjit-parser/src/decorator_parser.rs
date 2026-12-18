@@ -398,18 +398,6 @@ fn parse_distribution(args: &str) -> Result<Decorator, DatjitError> {
         })
         .collect();
 
-    fn _get_param(params: &[(&str, &str)], key: &str) -> Option<f64> {
-        params
-            .iter()
-            .find(|(k, _)| {
-                *k == key
-                    || *k == format!("\u{03bc}").as_str()
-                    || *k == format!("\u{03c3}").as_str()
-                    || *k == format!("\u{03bb}").as_str()
-            })
-            .and_then(|(_, v)| v.parse().ok())
-    }
-
     fn find_param(params: &[(&str, &str)], keys: &[&str]) -> Option<f64> {
         for key in keys {
             if let Some((_, v)) = params.iter().find(|(k, _)| k == key) {

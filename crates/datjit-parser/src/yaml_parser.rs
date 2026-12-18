@@ -35,12 +35,12 @@ impl DdlParser for YamlParser {
         doc.locale = get_string(mapping, "locale").unwrap_or_else(|| "en-US".into());
 
         // Parse volume
-        if let Some(vol) = mapping.get(&yaml_key("volume")) {
+        if let Some(vol) = mapping.get(yaml_key("volume")) {
             doc.volume = parse_volume(vol)?;
         }
 
         // Parse generation config
-        if let Some(gen) = mapping.get(&yaml_key("generation")) {
+        if let Some(gen) = mapping.get(yaml_key("generation")) {
             doc.generation = parse_generation_config(gen)?;
         }
 
@@ -50,32 +50,32 @@ impl DdlParser for YamlParser {
         }
 
         // Parse enums
-        if let Some(enums) = mapping.get(&yaml_key("enums")) {
+        if let Some(enums) = mapping.get(yaml_key("enums")) {
             doc.enums = parse_enums(enums)?;
         }
 
         // Parse types
-        if let Some(types) = mapping.get(&yaml_key("types")) {
+        if let Some(types) = mapping.get(yaml_key("types")) {
             doc.types = parse_types(types)?;
         }
 
         // Parse entities
-        if let Some(entities) = mapping.get(&yaml_key("entities")) {
+        if let Some(entities) = mapping.get(yaml_key("entities")) {
             doc.entities = parse_entities(entities)?;
         }
 
         // Parse rules
-        if let Some(rules) = mapping.get(&yaml_key("rules")) {
+        if let Some(rules) = mapping.get(yaml_key("rules")) {
             doc.rules = parse_rules(rules)?;
         }
 
         // Parse tools
-        if let Some(tools) = mapping.get(&yaml_key("tools")) {
+        if let Some(tools) = mapping.get(yaml_key("tools")) {
             doc.tools = parse_tools(tools)?;
         }
 
         // Parse mcp_tools
-        if let Some(mcp) = mapping.get(&yaml_key("mcp_tools")) {
+        if let Some(mcp) = mapping.get(yaml_key("mcp_tools")) {
             doc.mcp_tools = parse_mcp_tools(mcp)?;
         }
 
@@ -89,13 +89,13 @@ fn yaml_key(key: &str) -> YamlValue {
 
 fn get_string(mapping: &serde_yaml::Mapping, key: &str) -> Option<String> {
     mapping
-        .get(&yaml_key(key))
+        .get(yaml_key(key))
         .and_then(|v| v.as_str())
         .map(String::from)
 }
 
 fn get_u64(mapping: &serde_yaml::Mapping, key: &str) -> Option<u64> {
-    mapping.get(&yaml_key(key)).and_then(|v| v.as_u64())
+    mapping.get(yaml_key(key)).and_then(|v| v.as_u64())
 }
 
 fn parse_volume(value: &YamlValue) -> Result<HashMap<String, VolumeSpec>, DatjitError> {
@@ -240,7 +240,7 @@ fn parse_enum_variants(seq: &[YamlValue]) -> Result<Vec<EnumVariant>, DatjitErro
             let value = get_string(mapping, "value")
                 .ok_or_else(|| DatjitError::parse("enum", "weighted variant missing 'value'"))?;
             let label = get_string(mapping, "label");
-            let weight = mapping.get(&yaml_key("weight")).and_then(|v| v.as_f64());
+            let weight = mapping.get(yaml_key("weight")).and_then(|v| v.as_f64());
             let description = get_string(mapping, "description");
             variants.push(EnumVariant {
                 value,
@@ -301,7 +301,7 @@ fn parse_entities(value: &YamlValue) -> Result<IndexMap<String, Entity>, DatjitE
         let mut entity = Entity::new(name);
 
         // Parse _meta (entity-level decorators)
-        if let Some(meta_val) = entity_mapping.get(&yaml_key("_meta")) {
+        if let Some(meta_val) = entity_mapping.get(yaml_key("_meta")) {
             if let Some(meta_str) = meta_val.as_str() {
                 let (_, dec_strs) = split_type_and_decorators(&format!("_ {meta_str}"));
                 entity.meta = parse_decorators(&dec_strs)?;
@@ -309,7 +309,7 @@ fn parse_entities(value: &YamlValue) -> Result<IndexMap<String, Entity>, DatjitE
         }
 
         // Parse _coherence
-        if let Some(coh_val) = entity_mapping.get(&yaml_key("_coherence")) {
+        if let Some(coh_val) = entity_mapping.get(yaml_key("_coherence")) {
             if let Some(coh_mapping) = coh_val.as_mapping() {
                 for (gk, gv) in coh_mapping {
                     let group_name = gk.as_str().unwrap_or("").to_string();
@@ -327,7 +327,7 @@ fn parse_entities(value: &YamlValue) -> Result<IndexMap<String, Entity>, DatjitE
         }
 
         // Parse _triggers
-        if let Some(trig_val) = entity_mapping.get(&yaml_key("_triggers")) {
+        if let Some(trig_val) = entity_mapping.get(yaml_key("_triggers")) {
             entity.triggers = parse_triggers(trig_val)?;
         }
 
@@ -444,11 +444,11 @@ fn parse_rules(value: &YamlValue) -> Result<Vec<Rule>, DatjitError> {
             rules.push(rule);
         } else if let Some(mapping) = item.as_mapping() {
             // Mapping format: { when, assert, error, severity } or { cross_row }
-            if mapping.contains_key(&yaml_key("cross_row")) {
+            if mapping.contains_key(yaml_key("cross_row")) {
                 let rule = parse_cross_row_rule(mapping)?;
                 rules.push(rule);
-            } else if mapping.contains_key(&yaml_key("when"))
-                || mapping.contains_key(&yaml_key("assert"))
+            } else if mapping.contains_key(yaml_key("when"))
+                || mapping.contains_key(yaml_key("assert"))
             {
                 let rule = parse_mapping_rule(mapping)?;
                 rules.push(rule);
@@ -480,9 +480,8 @@ fn parse_rule_string(input: &str) -> Result<Rule, DatjitError> {
     };
 
     // Parse the expression
-    let expression = if expr_str.starts_with("if ") {
+    let expression = if let Some(rest) = expr_str.strip_prefix("if ") {
         // Conditional: if X then Y
-        let rest = &expr_str[3..];
         if let Some(then_idx) = rest.find(" then ") {
             let condition_str = &rest[..then_idx];
             let then_str = &rest[then_idx + 6..];
@@ -563,8 +562,8 @@ fn parse_op_and_operand(input: &str) -> Result<(CompOp, RuleOperand), DatjitErro
     let input = input.trim();
     let ops = [">=", "<=", "==", "!=", ">", "<", "in"];
     for op_str in ops {
-        if input.starts_with(op_str) {
-            let rest = input[op_str.len()..].trim();
+        if let Some(stripped) = input.strip_prefix(op_str) {
+            let rest = stripped.trim();
             let op = match op_str {
                 "==" => CompOp::Eq,
                 "!=" => CompOp::Neq,
@@ -642,7 +641,7 @@ fn parse_tools(value: &YamlValue) -> Result<HashMap<String, ToolOverrides>, Datj
 }
 
 fn parse_list_override(mapping: &serde_yaml::Mapping) -> Result<Option<ListOverride>, DatjitError> {
-    let list_val = match mapping.get(&yaml_key("list")) {
+    let list_val = match mapping.get(yaml_key("list")) {
         Some(v) => v,
         None => return Ok(None),
     };
@@ -653,7 +652,7 @@ fn parse_list_override(mapping: &serde_yaml::Mapping) -> Result<Option<ListOverr
 
     Ok(Some(ListOverride {
         filters: list_mapping
-            .get(&yaml_key("filters"))
+            .get(yaml_key("filters"))
             .and_then(|v| v.as_sequence())
             .map(|seq| {
                 seq.iter()
@@ -661,7 +660,7 @@ fn parse_list_override(mapping: &serde_yaml::Mapping) -> Result<Option<ListOverr
                     .collect()
             }),
         sorts: list_mapping
-            .get(&yaml_key("sorts"))
+            .get(yaml_key("sorts"))
             .and_then(|v| v.as_sequence())
             .map(|seq| {
                 seq.iter()
@@ -669,11 +668,11 @@ fn parse_list_override(mapping: &serde_yaml::Mapping) -> Result<Option<ListOverr
                     .collect()
             }),
         page_size: list_mapping
-            .get(&yaml_key("page_size"))
+            .get(yaml_key("page_size"))
             .and_then(|v| v.as_u64())
             .map(|n| n as usize),
         max_page_size: list_mapping
-            .get(&yaml_key("max_page_size"))
+            .get(yaml_key("max_page_size"))
             .and_then(|v| v.as_u64())
             .map(|n| n as usize),
     }))
@@ -683,7 +682,7 @@ fn parse_mutation_override(
     mapping: &serde_yaml::Mapping,
     key: &str,
 ) -> Result<Option<MutationOverride>, DatjitError> {
-    let val = match mapping.get(&yaml_key(key)) {
+    let val = match mapping.get(yaml_key(key)) {
         Some(v) => v,
         None => return Ok(None),
     };
@@ -705,7 +704,7 @@ fn parse_mutation_override(
         .ok_or_else(|| DatjitError::parse("tools", format!("expected mapping for {key}")))?;
 
     fn get_string_vec(m: &serde_yaml::Mapping, key: &str) -> Option<Vec<String>> {
-        m.get(&YamlValue::String(key.into()))
+        m.get(YamlValue::String(key.into()))
             .and_then(|v| v.as_sequence())
             .map(|seq| {
                 seq.iter()
@@ -721,7 +720,7 @@ fn parse_mutation_override(
         mutable: get_string_vec(m, "mutable"),
         immutable: get_string_vec(m, "immutable"),
         defaults: m
-            .get(&yaml_key("defaults"))
+            .get(yaml_key("defaults"))
             .and_then(|v| v.as_mapping())
             .map(|dm| {
                 dm.iter()
@@ -734,7 +733,7 @@ fn parse_mutation_override(
 fn parse_delete_override(
     mapping: &serde_yaml::Mapping,
 ) -> Result<Option<DeleteOverride>, DatjitError> {
-    let val = match mapping.get(&yaml_key("delete")) {
+    let val = match mapping.get(yaml_key("delete")) {
         Some(v) => v,
         None => return Ok(None),
     };
@@ -775,7 +774,7 @@ fn parse_triggers(value: &YamlValue) -> Result<Vec<Trigger>, DatjitError> {
             .as_mapping()
             .ok_or_else(|| DatjitError::parse("_triggers", "expected mapping for trigger"))?;
 
-        let on = if let Some(on_val) = mapping.get(&yaml_key("on")) {
+        let on = if let Some(on_val) = mapping.get(yaml_key("on")) {
             if let Some(s) = on_val.as_str() {
                 vec![s.to_string()]
             } else if let Some(seq) = on_val.as_sequence() {
@@ -793,7 +792,7 @@ fn parse_triggers(value: &YamlValue) -> Result<Vec<Trigger>, DatjitError> {
         };
 
         let recompute = mapping
-            .get(&yaml_key("recompute"))
+            .get(yaml_key("recompute"))
             .and_then(|v| v.as_sequence())
             .map(|seq| {
                 seq.iter()
@@ -803,7 +802,7 @@ fn parse_triggers(value: &YamlValue) -> Result<Vec<Trigger>, DatjitError> {
             .unwrap_or_default();
 
         let validate = mapping
-            .get(&yaml_key("validate"))
+            .get(yaml_key("validate"))
             .and_then(|v| v.as_sequence())
             .map(|seq| {
                 seq.iter()
@@ -839,7 +838,7 @@ fn parse_mcp_tools(value: &YamlValue) -> Result<IndexMap<String, McpToolDef>, Da
         let description = get_string(tool_mapping, "description").unwrap_or_default();
 
         let input = tool_mapping
-            .get(&yaml_key("input"))
+            .get(yaml_key("input"))
             .and_then(|v| v.as_mapping())
             .map(|m| {
                 m.iter()
@@ -849,7 +848,7 @@ fn parse_mcp_tools(value: &YamlValue) -> Result<IndexMap<String, McpToolDef>, Da
             .unwrap_or_default();
 
         let output = tool_mapping
-            .get(&yaml_key("output"))
+            .get(yaml_key("output"))
             .and_then(|v| v.as_mapping())
             .map(|m| {
                 m.iter()
@@ -883,7 +882,7 @@ fn parse_mcp_tools(value: &YamlValue) -> Result<IndexMap<String, McpToolDef>, Da
 fn parse_default_chain_from_mapping(
     mapping: &serde_yaml::Mapping,
 ) -> Result<Option<Decorator>, DatjitError> {
-    let chain_val = match mapping.get(&yaml_key("default_chain")) {
+    let chain_val = match mapping.get(yaml_key("default_chain")) {
         Some(v) => v,
         None => return Ok(None),
     };
@@ -918,7 +917,7 @@ fn parse_default_chain_from_mapping(
 fn parse_compute_from_mapping(
     mapping: &serde_yaml::Mapping,
 ) -> Result<Option<Decorator>, DatjitError> {
-    let compute_val = match mapping.get(&yaml_key("compute")) {
+    let compute_val = match mapping.get(yaml_key("compute")) {
         Some(v) => v,
         None => return Ok(None),
     };
@@ -1008,7 +1007,7 @@ fn parse_mapping_rule(mapping: &serde_yaml::Mapping) -> Result<Rule, DatjitError
 
 fn parse_cross_row_rule(mapping: &serde_yaml::Mapping) -> Result<Rule, DatjitError> {
     let cross_row_val = mapping
-        .get(&yaml_key("cross_row"))
+        .get(yaml_key("cross_row"))
         .ok_or_else(|| DatjitError::parse("rule", "missing cross_row key"))?;
 
     let cr_mapping = cross_row_val
@@ -1025,17 +1024,17 @@ fn parse_cross_row_rule(mapping: &serde_yaml::Mapping) -> Result<Rule, DatjitErr
     let check = parse_expression_string(&check_str);
 
     let probability = cr_mapping
-        .get(&yaml_key("probability"))
+        .get(yaml_key("probability"))
         .and_then(|v| v.as_f64());
 
-    let on_violation = if let Some(ov_val) = cr_mapping.get(&yaml_key("on_violation")) {
+    let on_violation = if let Some(ov_val) = cr_mapping.get(yaml_key("on_violation")) {
         let ov_mapping = ov_val
             .as_mapping()
             .ok_or_else(|| DatjitError::parse("cross_row", "on_violation must be a mapping"))?;
 
         let error = get_string(ov_mapping, "error");
 
-        let set_fields = if let Some(set_val) = ov_mapping.get(&yaml_key("set")) {
+        let set_fields = if let Some(set_val) = ov_mapping.get(yaml_key("set")) {
             if let Some(set_mapping) = set_val.as_mapping() {
                 set_mapping
                     .iter()

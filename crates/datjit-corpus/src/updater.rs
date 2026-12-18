@@ -926,7 +926,7 @@ fn download_and_process_geonames(
     }
 
     // Sort by population descending
-    cities.sort_by(|a, b| b.population.cmp(&a.population));
+    cities.sort_by_key(|a| std::cmp::Reverse(a.population));
 
     let json = serde_json::to_string_pretty(&cities)
         .map_err(|e| DatjitError::Corpus(format!("serialize GeoNames: {e}")))?;
@@ -1205,7 +1205,7 @@ fn download_and_process_countries(
         });
     }
 
-    countries.sort_by(|a, b| b.population.cmp(&a.population));
+    countries.sort_by_key(|a| std::cmp::Reverse(a.population));
 
     let json = serde_json::to_string_pretty(&countries)
         .map_err(|e| DatjitError::Corpus(format!("serialize countries: {e}")))?;

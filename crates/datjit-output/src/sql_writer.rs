@@ -13,13 +13,17 @@ pub enum SqlDialect {
     Sqlite,
 }
 
-impl SqlDialect {
-    pub fn from_str(s: &str) -> Option<Self> {
+impl std::str::FromStr for SqlDialect {
+    type Err = DatjitError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.to_lowercase().as_str() {
-            "postgres" | "pg" | "postgresql" => Some(Self::Postgres),
-            "mysql" => Some(Self::Mysql),
-            "sqlite" => Some(Self::Sqlite),
-            _ => None,
+            "postgres" | "pg" | "postgresql" => Ok(Self::Postgres),
+            "mysql" => Ok(Self::Mysql),
+            "sqlite" => Ok(Self::Sqlite),
+            other => Err(DatjitError::Output(format!(
+                "unsupported SQL dialect: {other}"
+            ))),
         }
     }
 }
@@ -159,7 +163,7 @@ fn write_insert_batch(
             .iter()
             .map(|col| {
                 row.get(col)
-                    .map(|v| value_to_sql(v))
+                    .map(value_to_sql)
                     .unwrap_or_else(|| "NULL".to_string())
             })
             .collect();
@@ -221,10 +225,10 @@ fn quote_identifier(name: &str, dialect: SqlDialect) -> String {
 
 fn infer_sql_type(col: &str, entity_data: &EntityData, dialect: SqlDialect) -> String {
     // Look at the first non-null value for this column to infer its type
-    let first_value = entity_data.rows.iter().find_map(|row| {
-        row.get(col)
-            .and_then(|v| if v.is_null() { None } else { Some(v) })
-    });
+    let first_value = entity_data
+        .rows
+        .iter()
+        .find_map(|row| row.get(col).filter(|&v| !v.is_null()));
 
     match first_value {
         Some(value) => value_to_sql_type(value, dialect),
@@ -372,5 +376,46 @@ mod tests {
         // With batch_size=2 and 5 rows, we should get 3 INSERT statements
         let insert_count = output.matches("INSERT INTO").count();
         assert_eq!(insert_count, 3);
+    }
+
+    #[test]
+    fn test_sql_dialect_from_str_variants_and_aliases() {
+        assert_eq!(
+            "postgres".parse::<SqlDialect>().unwrap(),
+            SqlDialect::Postgres
+        );
+        assert_eq!("pg".parse::<SqlDialect>().unwrap(), SqlDialect::Postgres);
+        assert_eq!(
+            "postgresql".parse::<SqlDialect>().unwrap(),
+            SqlDialect::Postgres
+        );
+        assert_eq!("mysql".parse::<SqlDialect>().unwrap(), SqlDialect::Mysql);
+        assert_eq!("sqlite".parse::<SqlDialect>().unwrap(), SqlDialect::Sqlite);
+    }
+
+    #[test]
+    fn test_sql_dialect_from_str_case_insensitive() {
+        assert_eq!(
+            "POSTGRES".parse::<SqlDialect>().unwrap(),
+            SqlDialect::Postgres
+        );
+        assert_eq!("PG".parse::<SqlDialect>().unwrap(), SqlDialect::Postgres);
+        assert_eq!(
+            "PostgreSQL".parse::<SqlDialect>().unwrap(),
+            SqlDialect::Postgres
+        );
+        assert_eq!("MySQL".parse::<SqlDialect>().unwrap(), SqlDialect::Mysql);
+        assert_eq!("SQLite".parse::<SqlDialect>().unwrap(), SqlDialect::Sqlite);
+    }
+
+    #[test]
+    fn test_sql_dialect_from_str_invalid() {
+        for invalid in ["", "oracle", "mssql", "postgres "] {
+            let err = invalid.parse::<SqlDialect>().unwrap_err();
+            assert!(
+                matches!(err, DatjitError::Output(ref msg) if msg.contains("unsupported SQL dialect")),
+                "unexpected error for {invalid:?}: {err:?}"
+            );
+        }
     }
 }

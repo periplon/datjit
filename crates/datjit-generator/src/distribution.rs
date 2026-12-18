@@ -209,7 +209,7 @@ mod tests {
         let mut r = rng();
         let probs = vec![50.0, 30.0, 20.0];
         let n = 10_000;
-        let mut counts = vec![0usize; 3];
+        let mut counts = [0usize; 3];
         for _ in 0..n {
             let idx = sample_distribution(&Distribution::Categorical(probs.clone()), None, &mut r)
                 as usize;
@@ -228,7 +228,7 @@ mod tests {
         let mut r = rng();
         let entries = vec![("high".to_string(), 70.0), ("low".to_string(), 30.0)];
         let n = 10_000;
-        let mut counts = vec![0usize; 2];
+        let mut counts = [0usize; 2];
         for _ in 0..n {
             let idx = sample_distribution(&Distribution::Weighted(entries.clone()), None, &mut r)
                 as usize;

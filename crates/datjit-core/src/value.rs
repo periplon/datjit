@@ -164,8 +164,8 @@ mod tests {
         assert_eq!(v.as_i64(), Some(42));
         assert_eq!(v.as_f64(), Some(42.0));
 
-        let v = Value::Float(3.14);
-        assert_eq!(v.as_f64(), Some(3.14));
+        let v = Value::Float(12.5);
+        assert_eq!(v.as_f64(), Some(12.5));
         assert!(v.as_i64().is_none());
     }
 

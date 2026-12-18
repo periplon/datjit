@@ -95,20 +95,15 @@ pub enum AggFunc {
 }
 
 /// Rule enforcement modifier.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub enum RuleModifier {
     /// Must always hold (default)
+    #[default]
     Strict,
     /// Holds with probability p
     Probability(f64),
     /// Log warning if violated
     Warn,
-}
-
-impl Default for RuleModifier {
-    fn default() -> Self {
-        Self::Strict
-    }
 }
 
 #[cfg(test)]

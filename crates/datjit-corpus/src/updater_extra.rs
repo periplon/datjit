@@ -460,18 +460,16 @@ fn download_and_process_foods(
                 .has_headers(true)
                 .flexible(true)
                 .from_reader(file);
-            for result in rdr.records() {
-                if let Ok(record) = result {
-                    // Expect columns: id, code, description (or similar)
-                    if record.len() >= 2 {
-                        let id = record[0].trim().to_string();
-                        let desc = record
-                            .get(record.len() - 1)
-                            .unwrap_or("")
-                            .trim()
-                            .to_string();
-                        category_map.insert(id, desc);
-                    }
+            for record in rdr.records().flatten() {
+                // Expect columns: id, code, description (or similar)
+                if record.len() >= 2 {
+                    let id = record[0].trim().to_string();
+                    let desc = record
+                        .get(record.len() - 1)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    category_map.insert(id, desc);
                 }
             }
             break;
@@ -501,34 +499,32 @@ fn download_and_process_foods(
             let data_type_idx = headers.iter().position(|h| h == "data_type");
             let cat_idx = headers.iter().position(|h| h == "food_category_id");
 
-            for result in rdr.records() {
-                if let Ok(record) = result {
-                    // Filter: only Foundation rows if data_type column exists
-                    if let Some(dt_idx) = data_type_idx {
-                        if let Some(dt) = record.get(dt_idx) {
-                            if dt != "foundation_food" {
-                                continue;
-                            }
+            for record in rdr.records().flatten() {
+                // Filter: only Foundation rows if data_type column exists
+                if let Some(dt_idx) = data_type_idx {
+                    if let Some(dt) = record.get(dt_idx) {
+                        if dt != "foundation_food" {
+                            continue;
                         }
                     }
-
-                    let name = desc_idx
-                        .and_then(|idx| record.get(idx))
-                        .unwrap_or("")
-                        .trim()
-                        .to_string();
-                    if name.is_empty() {
-                        continue;
-                    }
-
-                    let category = cat_idx
-                        .and_then(|idx| record.get(idx))
-                        .and_then(|cid| category_map.get(cid.trim()))
-                        .cloned()
-                        .unwrap_or_default();
-
-                    entries.push(FoodEntry { name, category });
                 }
+
+                let name = desc_idx
+                    .and_then(|idx| record.get(idx))
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if name.is_empty() {
+                    continue;
+                }
+
+                let category = cat_idx
+                    .and_then(|idx| record.get(idx))
+                    .and_then(|cid| category_map.get(cid.trim()))
+                    .cloned()
+                    .unwrap_or_default();
+
+                entries.push(FoodEntry { name, category });
             }
             break;
         }
@@ -612,43 +608,41 @@ fn download_and_process_institutions(
             .iter()
             .position(|h| h.eq_ignore_ascii_case("ICLEVEL"));
 
-        for result in rdr.records() {
-            if let Ok(record) = result {
-                let name = name_idx
-                    .and_then(|idx| record.get(idx))
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
-                if name.is_empty() {
-                    continue;
-                }
-                let city = city_idx
-                    .and_then(|idx| record.get(idx))
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
-                let state = state_idx
-                    .and_then(|idx| record.get(idx))
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
-                let control = control_idx
-                    .and_then(|idx| record.get(idx))
-                    .map(|v| map_control(v))
-                    .unwrap_or_default();
-                let level = level_idx
-                    .and_then(|idx| record.get(idx))
-                    .map(|v| map_iclevel(v))
-                    .unwrap_or_default();
-
-                entries.push(InstitutionEntry {
-                    name,
-                    city,
-                    state,
-                    control,
-                    level,
-                });
+        for record in rdr.records().flatten() {
+            let name = name_idx
+                .and_then(|idx| record.get(idx))
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if name.is_empty() {
+                continue;
             }
+            let city = city_idx
+                .and_then(|idx| record.get(idx))
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let state = state_idx
+                .and_then(|idx| record.get(idx))
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let control = control_idx
+                .and_then(|idx| record.get(idx))
+                .map(map_control)
+                .unwrap_or_default();
+            let level = level_idx
+                .and_then(|idx| record.get(idx))
+                .map(map_iclevel)
+                .unwrap_or_default();
+
+            entries.push(InstitutionEntry {
+                name,
+                city,
+                state,
+                control,
+                level,
+            });
         }
         break;
     }
@@ -682,25 +676,23 @@ fn download_and_process_mac_vendors(
         .flexible(true)
         .from_reader(text.as_bytes());
 
-    for result in rdr.records() {
-        if let Ok(record) = result {
-            // Columns: mac_prefix, vendor_name, private, block_type, last_update
-            if record.len() < 3 {
-                continue;
-            }
-            let private_flag = record[2].trim();
-            if private_flag == "1" || private_flag.eq_ignore_ascii_case("true") {
-                continue;
-            }
-            let prefix = record[0].trim().to_string();
-            let vendor = record[1].trim().to_string();
-            if vendor.is_empty() {
-                continue;
-            }
-            entries.push(MacVendorEntry { prefix, vendor });
-            if entries.len() >= 5000 {
-                break;
-            }
+    for record in rdr.records().flatten() {
+        // Columns: mac_prefix, vendor_name, private, block_type, last_update
+        if record.len() < 3 {
+            continue;
+        }
+        let private_flag = record[2].trim();
+        if private_flag == "1" || private_flag.eq_ignore_ascii_case("true") {
+            continue;
+        }
+        let prefix = record[0].trim().to_string();
+        let vendor = record[1].trim().to_string();
+        if vendor.is_empty() {
+            continue;
+        }
+        entries.push(MacVendorEntry { prefix, vendor });
+        if entries.len() >= 5000 {
+            break;
         }
     }
 
@@ -1016,25 +1008,23 @@ fn download_icd10_fallback(
 
     // Columns: Category Code, Diagnosis Code, Full Code, Abbreviated Description,
     //          Full Description, Category Title
-    for result in rdr.records() {
-        if let Ok(record) = result {
-            // Use "Full Code" (index 2) and "Full Description" (index 4)
-            let code = record.get(2).unwrap_or("").trim().to_string();
-            let description = record.get(4).unwrap_or("").trim().to_string();
-            if code.is_empty() || description.is_empty() {
-                continue;
-            }
-            let category = if code.len() >= 3 {
-                code[..3].to_string()
-            } else {
-                code.clone()
-            };
-            entries.push(Icd10Entry {
-                code,
-                description,
-                category,
-            });
+    for record in rdr.records().flatten() {
+        // Use "Full Code" (index 2) and "Full Description" (index 4)
+        let code = record.get(2).unwrap_or("").trim().to_string();
+        let description = record.get(4).unwrap_or("").trim().to_string();
+        if code.is_empty() || description.is_empty() {
+            continue;
         }
+        let category = if code.len() >= 3 {
+            code[..3].to_string()
+        } else {
+            code.clone()
+        };
+        entries.push(Icd10Entry {
+            code,
+            description,
+            category,
+        });
     }
 
     if entries.is_empty() {
@@ -1587,7 +1577,7 @@ fn download_and_process_accounting_plans(
                     }
 
                     // Extract 1-digit class and 2-digit subgroup
-                    if code.len() >= 1 {
+                    if !code.is_empty() {
                         let cls = code[..1].to_string();
                         seen_groups
                             .entry(cls)

@@ -209,4 +209,34 @@ mod tests {
     fn test_value_to_json_null() {
         assert_eq!(value_to_json(&Value::Null), serde_json::Value::Null);
     }
+
+    #[test]
+    fn test_json_preserves_entity_and_field_order() {
+        let mut dataset = GeneratedDataSet::new();
+
+        let mut z_entity = EntityData::new("Zeta", vec!["z_col".into(), "a_col".into()]);
+        let mut z_row = IndexMap::new();
+        z_row.insert("z_col".into(), Value::Int(1));
+        z_row.insert("a_col".into(), Value::Int(2));
+        z_entity.rows.push(z_row);
+
+        let mut a_entity = EntityData::new("Alpha", vec!["m_col".into(), "b_col".into()]);
+        let mut a_row = IndexMap::new();
+        a_row.insert("m_col".into(), Value::String("x".into()));
+        a_row.insert("b_col".into(), Value::String("y".into()));
+        a_entity.rows.push(a_row);
+
+        dataset.entities.insert("Zeta".into(), z_entity);
+        dataset.entities.insert("Alpha".into(), a_entity);
+
+        let writer = JsonWriter::new(false);
+        let mut buf = Vec::new();
+        writer.write(&dataset, &mut buf).unwrap();
+
+        let output = String::from_utf8(buf).unwrap();
+        assert_eq!(
+            output.trim(),
+            r#"{"Zeta":[{"z_col":1,"a_col":2}],"Alpha":[{"m_col":"x","b_col":"y"}]}"#
+        );
+    }
 }
