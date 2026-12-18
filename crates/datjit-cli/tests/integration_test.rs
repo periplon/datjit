@@ -2,8 +2,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use datjit_core::ports::{DataGenerator, DdlParser, OutputWriter};
-use datjit_core::value::Value;
+use datjit::{DataGenerator, DdlParser, GeneratedDataSet, OutputWriter, Value};
 use datjit_corpus::CorpusRegistry;
 use datjit_generator::GenerationEngine;
 use datjit_output::JsonWriter;
@@ -15,7 +14,7 @@ fn test_engine(seed: u64) -> GenerationEngine {
 
 /// Helper: parse a fixture, generate data, and return the dataset.
 /// Panics with a clear message on failure.
-fn parse_and_generate(fixture: &str) -> datjit_core::ports::generator::GeneratedDataSet {
+fn parse_and_generate(fixture: &str) -> GeneratedDataSet {
     let yaml = fs::read_to_string(fixtures_dir().join(fixture))
         .unwrap_or_else(|_| panic!("failed to read {fixture}"));
     let parser = YamlParser;

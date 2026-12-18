@@ -6,12 +6,34 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use indexmap::{IndexMap, IndexSet};
 
 use crate::error::DatjitError;
-use crate::model::{DdlDocument, Field};
+use crate::model::{DdlDocument, Field, VolumeSpec};
 use crate::types::{CompoundType, ReferenceType, TypeExpr};
 
 /// Canonical default per-entity row count when neither runtime overrides nor
 /// the DDL document specify a volume for an entity.
 pub const DEFAULT_ENTITY_VOLUME: usize = 100;
+
+/// Resolve the effective row count for a single entity using canonical precedence:
+/// `overrides > doc.volume > DEFAULT_ENTITY_VOLUME`.
+///
+/// For [`VolumeSpec::Range`], uses exact overflow-free [`usize::midpoint`].
+pub fn resolve_entity_volume(
+    doc: &DdlDocument,
+    entity_name: &str,
+    overrides: &IndexMap<String, usize>,
+) -> usize {
+    if let Some(&n) = overrides.get(entity_name) {
+        return n;
+    }
+    doc.volume
+        .get(entity_name)
+        .map(|spec| match spec {
+            VolumeSpec::Exact(n) => *n,
+            VolumeSpec::Range(lo, hi) => lo.midpoint(*hi),
+            VolumeSpec::Inferred => DEFAULT_ENTITY_VOLUME,
+        })
+        .unwrap_or(DEFAULT_ENTITY_VOLUME)
+}
 
 /// Collect every entity reference target reachable from `fields`, descending all
 /// composite types (`List`, `Map`, `Tuple`, `Nullable`, `Union`).
@@ -67,6 +89,33 @@ pub fn walk_type_refs(ty: &TypeExpr, seen: &mut IndexSet<String>) {
 /// targets are ignored. Ties are broken deterministically by document order.
 /// Returns `DatjitError::CircularDependency` with an exemplar cycle path when a
 /// cycle exists.
+///
+/// # Example
+///
+/// ```
+/// use datjit_core::model::{DdlDocument, Entity, Field};
+/// use datjit_core::plan::topological_sort;
+/// use datjit_core::types::{ReferenceType, TypeExpr};
+///
+/// let mut doc = DdlDocument::new("shop");
+/// let mut order = Entity::new("Order");
+/// order.fields.insert(
+///     "user".into(),
+///     Field::new(
+///         "user",
+///         TypeExpr::Reference(ReferenceType::BelongsTo {
+///             target: "User".into(),
+///             target_field: None,
+///             optional: false,
+///         }),
+///     ),
+/// );
+/// doc.entities.insert("Order".into(), order);
+/// doc.entities.insert("User".into(), Entity::new("User"));
+///
+/// let sorted = topological_sort(&doc).unwrap();
+/// assert_eq!(sorted, vec!["User", "Order"]);
+/// ```
 pub fn topological_sort(doc: &DdlDocument) -> Result<Vec<String>, DatjitError> {
     let order: Vec<String> = doc.entities.keys().cloned().collect();
     let rank: HashMap<&str, usize> = order
@@ -176,61 +225,67 @@ pub fn find_cycles(doc: &DdlDocument) -> Vec<Vec<String>> {
         adj.insert(name.as_str(), targets);
     }
 
-    let mut color: HashMap<&str, Color> =
-        order.iter().map(|n| (n.as_str(), Color::White)).collect();
-    let mut stack: Vec<&str> = Vec::new();
-    let mut cycles: Vec<Vec<String>> = Vec::new();
-    let mut reported: HashSet<&str> = HashSet::new();
+    struct CycleFinder<'a> {
+        adj: &'a HashMap<&'a str, Vec<&'a str>>,
+        color: HashMap<&'a str, Color>,
+        stack: Vec<&'a str>,
+        cycles: Vec<Vec<String>>,
+        reported: HashSet<&'a str>,
+    }
 
-    #[allow(clippy::too_many_arguments)]
-    fn dfs<'a>(
-        node: &'a str,
-        adj: &HashMap<&'a str, Vec<&'a str>>,
-        color: &mut HashMap<&'a str, Color>,
-        stack: &mut Vec<&'a str>,
-        cycles: &mut Vec<Vec<String>>,
-        reported: &mut HashSet<&'a str>,
-    ) {
-        color.insert(node, Color::Gray);
-        stack.push(node);
+    impl<'a> CycleFinder<'a> {
+        fn dfs(&mut self, node: &'a str) {
+            self.color.insert(node, Color::Gray);
+            self.stack.push(node);
 
-        if let Some(targets) = adj.get(node) {
-            for &target in targets {
-                match color.get(target).copied().unwrap_or(Color::White) {
-                    Color::White => dfs(target, adj, color, stack, cycles, reported),
-                    Color::Gray => {
-                        if !reported.contains(target) {
-                            let start = stack.iter().position(|&s| s == target).unwrap_or(0);
-                            let mut path: Vec<String> =
-                                stack[start..].iter().map(|s| (*s).to_string()).collect();
-                            path.push(target.to_string());
-                            cycles.push(path);
-                            reported.insert(target);
+            if let Some(targets) = self.adj.get(node) {
+                for &target in targets {
+                    match self.color.get(target).copied().unwrap_or(Color::White) {
+                        Color::White => self.dfs(target),
+                        Color::Gray => {
+                            if !self.reported.contains(target) {
+                                let start =
+                                    self.stack.iter().position(|&s| s == target).unwrap_or(0);
+                                let mut path: Vec<String> = self.stack[start..]
+                                    .iter()
+                                    .map(|s| (*s).to_string())
+                                    .collect();
+                                path.push(target.to_string());
+                                self.cycles.push(path);
+                                self.reported.insert(target);
+                            }
                         }
+                        Color::Black => {}
                     }
-                    Color::Black => {}
                 }
             }
-        }
 
-        stack.pop();
-        color.insert(node, Color::Black);
+            self.stack.pop();
+            self.color.insert(node, Color::Black);
+        }
     }
+
+    let mut finder = CycleFinder {
+        adj: &adj,
+        color: order.iter().map(|n| (n.as_str(), Color::White)).collect(),
+        stack: Vec::new(),
+        cycles: Vec::new(),
+        reported: HashSet::new(),
+    };
 
     for name in &order {
-        if color.get(name.as_str()).copied().unwrap_or(Color::White) == Color::White {
-            dfs(
-                name.as_str(),
-                &adj,
-                &mut color,
-                &mut stack,
-                &mut cycles,
-                &mut reported,
-            );
+        if finder
+            .color
+            .get(name.as_str())
+            .copied()
+            .unwrap_or(Color::White)
+            == Color::White
+        {
+            finder.dfs(name.as_str());
         }
     }
 
-    cycles
+    finder.cycles
 }
 
 #[cfg(test)]
@@ -329,5 +384,32 @@ mod tests {
         let err = topological_sort(&doc).unwrap_err();
         assert!(matches!(err, DatjitError::CircularDependency(_)));
         assert!(err.to_string().contains("A -> B -> A"));
+    }
+
+    #[test]
+    fn test_resolve_entity_volume_overflow_free_midpoint() {
+        let mut doc = DdlDocument::new("vol");
+        doc.volume.insert("Exact".into(), VolumeSpec::Exact(7));
+        doc.volume.insert("Mid".into(), VolumeSpec::Range(10, 20));
+        doc.volume
+            .insert("Huge".into(), VolumeSpec::Range(usize::MAX - 2, usize::MAX));
+        doc.volume.insert("Inf".into(), VolumeSpec::Inferred);
+
+        let empty = IndexMap::new();
+        assert_eq!(resolve_entity_volume(&doc, "Exact", &empty), 7);
+        assert_eq!(resolve_entity_volume(&doc, "Mid", &empty), 15);
+        assert_eq!(resolve_entity_volume(&doc, "Huge", &empty), usize::MAX - 1);
+        assert_eq!(
+            resolve_entity_volume(&doc, "Inf", &empty),
+            DEFAULT_ENTITY_VOLUME
+        );
+        assert_eq!(
+            resolve_entity_volume(&doc, "Missing", &empty),
+            DEFAULT_ENTITY_VOLUME
+        );
+
+        let mut overrides = IndexMap::new();
+        overrides.insert("Huge".into(), 42);
+        assert_eq!(resolve_entity_volume(&doc, "Huge", &overrides), 42);
     }
 }

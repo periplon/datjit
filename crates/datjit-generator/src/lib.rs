@@ -1,3 +1,11 @@
+//! Deterministic synthetic data generation engine implementing
+//! [`datjit_core::ports::DataGenerator`].
+//!
+//! Coordinates topological entity planning, domain-separated seeded `ChaCha8Rng`
+//! substreams, primitive/semantic/reference field generation, derived/compute
+//! evaluation, constraint satisfaction, stateful time-series passes, generation
+//! profiles (`realistic`/`edge`/`hostile`), and opt-in dirty-data injection.
+
 pub mod coherence;
 pub mod constraint;
 pub mod context;

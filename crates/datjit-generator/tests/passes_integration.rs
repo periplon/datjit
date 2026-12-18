@@ -306,7 +306,7 @@ fn test_fixture_profiles_realistic_edge_and_hostile() {
         .generate_with_options(
             &doc,
             &GenerateOptions {
-                profile: GenerationProfile::Realistic,
+                profile: Some(GenerationProfile::Realistic),
                 ..Default::default()
             },
         )
@@ -319,7 +319,7 @@ fn test_fixture_profiles_realistic_edge_and_hostile() {
     vols.insert("Device".into(), 20);
 
     let edge_opts = GenerateOptions {
-        profile: GenerationProfile::Edge,
+        profile: Some(GenerationProfile::Edge),
         volumes: vols.clone(),
         ..Default::default()
     };
@@ -332,7 +332,7 @@ fn test_fixture_profiles_realistic_edge_and_hostile() {
     assert_datasets_eq(&ds_edge, &ds_edge_2, "edge must be deterministic");
 
     let hostile_opts = GenerateOptions {
-        profile: GenerationProfile::Hostile,
+        profile: Some(GenerationProfile::Hostile),
         volumes: vols,
         ..Default::default()
     };
@@ -437,7 +437,7 @@ fn test_fixture_profiles_realistic_edge_and_hostile() {
         .generate_with_options(
             &len_doc,
             &GenerateOptions {
-                profile: GenerationProfile::Hostile,
+                profile: Some(GenerationProfile::Hostile),
                 ..Default::default()
             },
         )
@@ -1018,7 +1018,7 @@ fn test_high_scale_decimal_38_30_under_edge_and_hostile_profiles() {
             .generate_with_options(
                 &doc,
                 &GenerateOptions {
-                    profile,
+                    profile: Some(profile),
                     ..Default::default()
                 },
             )

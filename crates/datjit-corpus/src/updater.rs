@@ -203,13 +203,12 @@ pub fn known_sources() -> Vec<CorpusSource> {
     sources
 }
 
-/// Get the default corpus directory (~/.datjit/corpus/).
+/// Get the default corpus directory.
+///
+/// Delegates to [`crate::overlay::default_overlay_dir`] so `DATJIT_CORPUS_DIR`
+/// and `XDG_DATA_HOME` are respected consistently across CLI and library code.
 pub fn default_corpus_dir() -> PathBuf {
-    if let Some(home) = std::env::var_os("HOME") {
-        PathBuf::from(home).join(".datjit").join("corpus")
-    } else {
-        PathBuf::from(".datjit").join("corpus")
-    }
+    crate::overlay::default_overlay_dir()
 }
 
 /// Check corpus status in the default corpus directory (~/.datjit/corpus/).
@@ -274,6 +273,7 @@ pub fn check_corpus_status_in(corpus_dir: PathBuf) -> Result<CorpusStatus, Datji
     }
 
     installed_locales.sort();
+    installed_files.sort_by(|a, b| a.0.cmp(&b.0));
 
     Ok(CorpusStatus {
         corpus_dir,
@@ -684,10 +684,7 @@ pub fn update_corpus(
         for fname in &report.files_updated {
             let src = temp_dir.path().join(fname);
             let dst = corpus_dir.join(fname);
-            if let Some(parent) = dst.parent() {
-                fs::create_dir_all(parent).ok();
-            }
-            fs::copy(&src, &dst)
+            atomic_copy_file(&src, &dst)
                 .map_err(|e| DatjitError::Corpus(format!("move {fname} to corpus dir: {e}")))?;
         }
 
@@ -705,6 +702,21 @@ pub fn update_corpus(
     }
 
     Ok(report)
+}
+
+/// Atomically promote `src` to `dst` via a sibling temporary file + rename.
+fn atomic_copy_file(src: &Path, dst: &Path) -> Result<(), DatjitError> {
+    let parent = dst
+        .parent()
+        .ok_or_else(|| DatjitError::Corpus(format!("path has no parent: {}", dst.display())))?;
+    fs::create_dir_all(parent)?;
+    let mut reader = fs::File::open(src)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    io::copy(&mut reader, &mut tmp)?;
+    io::Write::flush(&mut tmp)?;
+    tmp.persist(dst)
+        .map_err(|e| DatjitError::Corpus(format!("atomic rename failed: {}", e.error)))?;
+    Ok(())
 }
 
 /// Helper to download a single corpus source with progress reporting and error collection.
@@ -783,7 +795,7 @@ fn download_and_process_census_first(
     }
 
     // Sort by weight descending
-    entries.sort_by(|a, b| b.weight.partial_cmp(&a.weight).unwrap());
+    entries.sort_by(|a, b| b.weight.total_cmp(&a.weight));
 
     let json = serde_json::to_string_pretty(&entries)
         .map_err(|e| DatjitError::Corpus(format!("serialize first names: {e}")))?;
@@ -799,12 +811,22 @@ fn parse_census_name_line(line: &str, gender: &str) -> Option<CorpusEntry> {
     let parts: Vec<&str> = line.split_whitespace().collect();
     if parts.len() >= 2 {
         let name = title_case(parts[0]);
-        let weight: f64 = parts[1].parse().ok()?;
+        let weight = parse_non_negative_weight(parts[1])?;
         Some(CorpusEntry {
             name,
             weight,
             gender: Some(gender.to_string()),
         })
+    } else {
+        None
+    }
+}
+
+/// Parse a finite, non-negative corpus weight, rejecting `NaN`, `±inf`, and `< 0.0`.
+fn parse_non_negative_weight(raw: &str) -> Option<f64> {
+    let w: f64 = raw.trim().trim_matches('"').parse().ok()?;
+    if w.is_finite() && w >= 0.0 {
+        Some(w)
     } else {
         None
     }
@@ -853,8 +875,10 @@ fn download_and_process_census(
                 }
                 // Title-case the name (Census data is ALL CAPS)
                 let name = title_case(raw_name);
-                // prop100k is the frequency per 100,000 people
-                let weight: f64 = parts[3].trim().trim_matches('"').parse().unwrap_or(1.0);
+                // prop100k is the frequency per 100,000 people; skip non-finite/negative weights
+                let Some(weight) = parse_non_negative_weight(parts[3]) else {
+                    continue;
+                };
                 entries.push(CorpusEntry {
                     name,
                     weight,
@@ -865,7 +889,7 @@ fn download_and_process_census(
     }
 
     // Sort by weight descending, take top 5000
-    entries.sort_by(|a, b| b.weight.partial_cmp(&a.weight).unwrap());
+    entries.sort_by(|a, b| b.weight.total_cmp(&a.weight));
     entries.truncate(5000);
 
     let json = serde_json::to_string_pretty(&entries)
@@ -2106,9 +2130,7 @@ mod tests {
 
     #[test]
     fn test_default_corpus_dir() {
-        let dir = default_corpus_dir();
-        let dir_str = dir.to_string_lossy();
-        assert!(dir_str.ends_with(".datjit/corpus") || dir_str.ends_with(".datjit\\corpus"));
+        assert_eq!(default_corpus_dir(), crate::overlay::default_overlay_dir());
     }
 
     #[test]
@@ -2120,11 +2142,35 @@ mod tests {
     }
 
     #[test]
-    fn test_check_corpus_status_nonexistent() {
-        std::env::set_var("HOME", "/tmp/datjit_test_nonexistent_home_12345");
-        let status = check_corpus_status().unwrap();
+    fn test_parse_census_weight_rejects_non_finite_and_negative() {
+        assert!(parse_census_name_line("MARY 2.629 2.629 1", "female").is_some());
+        assert!(parse_census_name_line("MARY NaN 2.629 1", "female").is_none());
+        assert!(parse_census_name_line("MARY inf 2.629 1", "female").is_none());
+        assert!(parse_census_name_line("MARY -1.5 2.629 1", "female").is_none());
+        assert!(parse_non_negative_weight("0.0").is_some());
+        assert!(parse_non_negative_weight("-0.1").is_none());
+        assert!(parse_non_negative_weight("NaN").is_none());
+    }
+
+    #[test]
+    fn test_check_corpus_status_nonexistent_and_sorted() {
+        let dir = tempfile::tempdir().unwrap();
+        let nonexistent = dir.path().join("does_not_exist");
+        let status = check_corpus_status_in(nonexistent).unwrap();
         assert!(status.installed_locales.is_empty());
         assert!(status.installed_files.is_empty());
         assert_eq!(status.total_size_bytes, 0);
+
+        let root = dir.path().join("corpus");
+        fs::create_dir_all(root.join("shared")).unwrap();
+        fs::write(root.join("shared").join("z_file.json"), b"[]").unwrap();
+        fs::write(root.join("shared").join("a_file.json"), b"[1]").unwrap();
+        let status = check_corpus_status_in(root).unwrap();
+        let names: Vec<&str> = status
+            .installed_files
+            .iter()
+            .map(|(n, _)| n.as_str())
+            .collect();
+        assert_eq!(names, vec!["shared/a_file.json", "shared/z_file.json"]);
     }
 }

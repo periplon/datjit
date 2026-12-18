@@ -63,7 +63,7 @@ pub fn value_to_json(value: &Value) -> serde_json::Value {
 /// Wrapper implementing [`serde::Serialize`] for [`Value`] that emits
 /// `Value::Decimal` as a verbatim JSON number preserving exact scale without
 /// float rounding (via [`serde_json::value::RawValue`]).
-pub(crate) struct JsonValueRef<'a>(pub &'a Value);
+pub struct JsonValueRef<'a>(pub &'a Value);
 
 impl Serialize for JsonValueRef<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -196,14 +196,6 @@ pub fn render_value_csv_cell(value: &Value) -> String {
         Value::List(_) | Value::Map(_) | Value::Tuple(_) => render_value_json_text(value),
         Value::Ref(_, pk) => render_value_csv_cell(pk),
     }
-}
-
-/// Recursively unwrap nested [`Value::Ref`] wrappers to the underlying value.
-pub(crate) fn unwrap_ref(mut value: &Value) -> &Value {
-    while let Value::Ref(_, inner) = value {
-        value = inner;
-    }
-    value
 }
 
 /// Resolve entity emission order, honoring optional `entity_filter` and schema declaration order.

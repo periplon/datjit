@@ -94,7 +94,7 @@ fn golden_profiles_realistic_edge_hostile() {
         (GenerationProfile::Hostile, "profile_hostile.json"),
     ] {
         let mut opts = seed_opts(42, &[("Account", 5), ("Device", 3)]);
-        opts.profile = profile;
+        opts.profile = Some(profile);
         assert_golden_json(golden_path(filename), &schema, &opts);
     }
 }

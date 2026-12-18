@@ -3,8 +3,8 @@
 //! - [`DatjitService`] and [`ServiceBuilder`] wire parsing, static validation, deterministic
 //!   generation, output writing, corpus introspection, and schema analysis.
 //! - [`helpers`] provides one-call string and file convenience functions.
-//! - [`runtime`] provides the immutable, `Send + Sync` [`DatjitRuntime`] for embedding
-//!   `datjit` in DSLs, MCP servers, and test suites.
+//! - [`runtime`] provides the immutable, `Send + Sync` [`DatjitRuntime`] and
+//!   [`DocumentCompiler`] for embedding `datjit` in DSLs, MCP servers, and test suites.
 
 pub mod helpers;
 pub mod runtime;
@@ -14,9 +14,11 @@ pub use helpers::{
     dataset_to_json, generate_file, generate_json_file, generate_json_string, generate_rows_file,
     generate_rows_string, generate_string, load_schema_summary, schema_diff_to_json,
     schema_summary_to_json, schema_summary_to_yaml, validate_file, validate_string,
-    values_to_json_pretty, write_file,
+    values_to_json_pretty, write_file, write_json_file,
 };
-pub use runtime::{DatjitRuntime, RowsRequest, RunOptions, Runtime, ValueRequest};
+pub use runtime::{
+    CompileFn, DatjitRuntime, DocumentCompiler, RowsRequest, RunOptions, Runtime, ValueRequest,
+};
 pub use service::{
     is_corpus_error, is_generation_error, is_parse_error, is_validation_error, planned_entity_rows,
     planned_total_rows, DatjitService, ServiceBuilder, DEFAULT_ENTITY_VOLUME,
@@ -30,7 +32,9 @@ pub use datjit_core::introspect::{
     FieldSummary, Inspection, SchemaChange, SchemaDiff, SchemaEntitySummary, SchemaSummary,
     VolumeSummary,
 };
-pub use datjit_core::model::{DdlDocument, Decorator, Entity, EnumDef, Field, Rule, VolumeSpec};
+pub use datjit_core::model::{
+    tool_inference, DdlDocument, Decorator, Entity, EnumDef, Field, Rule, VolumeSpec,
+};
 pub use datjit_core::ports::{
     Clock, CollectingWarningSink, CorpusEntry, CorpusProvider, DataGenerator, DdlParser,
     EntityData, FixedClock, GenerateOptions, GeneratedDataSet, GenerationProfile, LlmProvider,
@@ -38,7 +42,8 @@ pub use datjit_core::ports::{
     WriteOptions,
 };
 pub use datjit_core::types::{PrimitiveType, SemanticType, TypeExpr};
+pub use datjit_core::util::parse_seed_str;
 pub use datjit_core::value::Value;
-pub use datjit_output::encode::value_to_json;
+pub use datjit_output::encode::{value_to_json, JsonValueRef};
 pub use datjit_output::{OutputFormat, SqlDialect};
 pub use indexmap::IndexMap;

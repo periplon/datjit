@@ -1,8 +1,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use datjit_core::ports::{DataGenerator, DdlParser, OutputWriter};
-use datjit_core::value::Value;
+use datjit::{DataGenerator, DdlParser, GeneratedDataSet, OutputWriter, Value};
 use datjit_corpus::CorpusRegistry;
 use datjit_generator::GenerationEngine;
 use datjit_output::{CsvWriter, JsonWriter, NdJsonWriter, SqlDialect, SqlWriter, YamlWriter};
@@ -20,7 +19,7 @@ fn fixtures_dir() -> PathBuf {
         .join("fixtures")
 }
 
-fn load_and_generate(fixture: &str, seed: u64) -> datjit_core::ports::GeneratedDataSet {
+fn load_and_generate(fixture: &str, seed: u64) -> GeneratedDataSet {
     let input = std::fs::read_to_string(fixture).unwrap();
     let parser = YamlParser;
     let doc = parser.parse(&input).unwrap();

@@ -19,6 +19,7 @@ serde_yaml.workspace = true
 
 [dev-dependencies]
 datjit-test.workspace = true
+rust_decimal.workspace = true
 tempfile = "3"
 
 [lints]

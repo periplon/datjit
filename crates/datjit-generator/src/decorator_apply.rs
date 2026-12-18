@@ -12,7 +12,7 @@ use datjit_core::error::DatjitError;
 use datjit_core::model::decorator::{BoundTarget, Decorator, LiteralValue, RangeValue};
 use datjit_core::model::entity::Field;
 use datjit_core::ports::{Clock, FixedClock};
-use datjit_core::types::{CompoundType, PrimitiveType, TypeExpr};
+use datjit_core::types::{PrimitiveType, TypeExpr};
 use datjit_core::value::Value;
 
 use crate::primitive_gen::{scale_decimal_bound, to_exact_scale};
@@ -161,7 +161,7 @@ pub fn apply_values(
 /// Parse a literal string from `@values(...)` into a typed [`Value`] guided by `type_expr`.
 pub fn parse_typed_literal(raw: &str, type_expr: &TypeExpr) -> Value {
     let stripped = strip_quotes(raw.trim());
-    let unwrapped = unwrap_nullable(type_expr);
+    let unwrapped = type_expr.unwrap_nullable();
 
     match unwrapped {
         TypeExpr::Primitive(PrimitiveType::Int(_)) => {
@@ -213,22 +213,7 @@ pub fn parse_typed_literal(raw: &str, type_expr: &TypeExpr) -> Value {
     }
 }
 
-fn strip_quotes(s: &str) -> &str {
-    if s.len() >= 2
-        && ((s.starts_with('"') && s.ends_with('"')) || (s.starts_with('\'') && s.ends_with('\'')))
-    {
-        &s[1..s.len() - 1]
-    } else {
-        s
-    }
-}
-
-fn unwrap_nullable(ty: &TypeExpr) -> &TypeExpr {
-    match ty {
-        TypeExpr::Compound(CompoundType::Nullable(inner)) => unwrap_nullable(inner),
-        other => other,
-    }
-}
+use datjit_core::util::strip_quotes;
 
 fn apply_single_decorator(
     value: Value,

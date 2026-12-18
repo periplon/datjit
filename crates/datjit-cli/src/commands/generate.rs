@@ -7,12 +7,20 @@ use std::sync::Arc;
 use clap::Args;
 
 use datjit::{
-    planned_entity_rows, DatjitService, GenerationProfile, IndexMap, SqlDialect, SqlIndexMode,
-    WriteOptions,
+    parse_seed_str, planned_entity_rows, DatjitService, GenerationProfile, IndexMap, SqlDialect,
+    SqlIndexMode, WarningSink, WriteOptions,
 };
 use datjit_llm::HttpLlmProvider;
 
 use crate::error::{CliExit, CliResult};
+
+struct StderrWarningSink;
+
+impl WarningSink for StderrWarningSink {
+    fn warn(&self, warning: &str) {
+        eprintln!("warning: {warning}");
+    }
+}
 
 #[derive(Args)]
 pub struct GenerateArgs {
@@ -27,9 +35,9 @@ pub struct GenerateArgs {
     #[arg(short, long, default_value = "json")]
     pub format: String,
 
-    /// Override seed for deterministic generation
-    #[arg(long)]
-    pub seed: Option<u64>,
+    /// Override seed for deterministic generation (accepts signed or unsigned integers)
+    #[arg(long, allow_hyphen_values = true)]
+    pub seed: Option<String>,
 
     /// Override locale (e.g. en-US)
     #[arg(long)]
@@ -94,10 +102,18 @@ pub fn run(args: GenerateArgs) -> CliResult {
         )));
     }
 
+    let seed = args
+        .seed
+        .as_deref()
+        .map(|s| parse_seed_str(s).map_err(|e| CliExit::usage(format!("invalid --seed: {e}"))))
+        .transpose()?;
+
     let volumes = parse_volume_flags(&args.volume)?;
 
-    let mut builder = DatjitService::builder().with_profile(profile);
-    if let Some(seed) = args.seed {
+    let mut builder = DatjitService::builder()
+        .with_profile(profile)
+        .with_warning_sink(Arc::new(StderrWarningSink));
+    if let Some(seed) = seed {
         builder = builder.with_seed(seed);
     }
     if let Some(locale) = args.locale.as_deref().filter(|s| !s.is_empty()) {
@@ -176,7 +192,15 @@ pub fn run(args: GenerateArgs) -> CliResult {
             handle.flush()?;
         }
         Some(path) => {
-            let mut file = fs::File::create(path)
+            let out_path = PathBuf::from(path);
+            if let Some(parent) = out_path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    fs::create_dir_all(parent).map_err(|e| {
+                        CliExit::runtime(format!("create dir {}: {e}", parent.display()))
+                    })?;
+                }
+            }
+            let mut file = fs::File::create(&out_path)
                 .map_err(|e| CliExit::runtime(format!("create {path}: {e}")))?;
             svc.write(
                 &dataset,

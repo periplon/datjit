@@ -8,10 +8,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
-use indexmap::IndexMap;
-
-use datjit_core::ports::{GenerateOptions, GeneratedDataSet};
-use datjit_core::value::Value;
+use datjit::{GenerateOptions, GeneratedDataSet, IndexMap, Value};
 
 /// Parse, validate, and generate a [`GeneratedDataSet`] from `schema`.
 ///

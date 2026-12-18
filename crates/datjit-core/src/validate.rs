@@ -36,31 +36,21 @@ pub fn validate_document(
     // 2-4. Entity & reusable type field type checks
     let entity_set: HashSet<&str> = doc.entities.keys().map(String::as_str).collect();
     let type_set: HashSet<&str> = doc.types.keys().map(String::as_str).collect();
+    let type_ctx = TypeCheckCtx {
+        entities: &entity_set,
+        types: &type_set,
+        enums: &doc.enums,
+        corpus,
+    };
 
     for (ename, ent) in &doc.entities {
         for (fname, field) in &ent.fields {
-            check_type_expr(
-                &field.type_expr,
-                ename,
-                fname,
-                &entity_set,
-                &type_set,
-                &doc.enums,
-                corpus,
-            )?;
+            type_ctx.check_type_expr(&field.type_expr, ename, fname)?;
         }
     }
     for (tname, typedef) in &doc.types {
         for (fname, field) in &typedef.fields {
-            check_type_expr(
-                &field.type_expr,
-                tname,
-                fname,
-                &entity_set,
-                &type_set,
-                &doc.enums,
-                corpus,
-            )?;
+            type_ctx.check_type_expr(&field.type_expr, tname, fname)?;
         }
     }
 
@@ -140,36 +130,67 @@ fn check_field_null_rate(owner: &str, fname: &str, field: &Field) -> Result<(), 
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn check_type_expr(
-    ty: &TypeExpr,
-    entity: &str,
-    field: &str,
-    entities: &HashSet<&str>,
-    types: &HashSet<&str>,
-    enums: &indexmap::IndexMap<String, EnumDef>,
-    corpus: Option<&dyn CorpusProvider>,
-) -> Result<(), DatjitError> {
-    match ty {
-        TypeExpr::Reference(ref_type) => {
-            for target in ref_type.targets() {
-                if target == "self" || target == entity {
-                    continue;
+struct TypeCheckCtx<'a> {
+    entities: &'a HashSet<&'a str>,
+    types: &'a HashSet<&'a str>,
+    enums: &'a indexmap::IndexMap<String, EnumDef>,
+    corpus: Option<&'a dyn CorpusProvider>,
+}
+
+impl TypeCheckCtx<'_> {
+    fn check_type_expr(&self, ty: &TypeExpr, entity: &str, field: &str) -> Result<(), DatjitError> {
+        match ty {
+            TypeExpr::Reference(ref_type) => {
+                for target in ref_type.targets() {
+                    if target == "self" || target == entity {
+                        continue;
+                    }
+                    if !self.entities.contains(target) {
+                        return Err(DatjitError::validation_field(
+                            entity,
+                            field,
+                            format!("reference target not found: {target}"),
+                        ));
+                    }
                 }
-                if !entities.contains(target) {
+            }
+            TypeExpr::Named(name) => {
+                if self.types.contains(name.as_str()) {
+                    return Ok(());
+                }
+                if let Some(enum_def) = self.enums.get(name) {
+                    if enum_def.variants.is_empty() {
+                        return Err(DatjitError::validation_field(
+                            entity,
+                            field,
+                            format!("enum {name} has no variants"),
+                        ));
+                    }
+                    return Ok(());
+                }
+                return Err(DatjitError::validation_field(
+                    entity,
+                    field,
+                    format!("named type not found: {name}"),
+                ));
+            }
+            TypeExpr::Enum(EnumRef::Inline(vals)) => {
+                if vals.is_empty() {
                     return Err(DatjitError::validation_field(
                         entity,
                         field,
-                        format!("reference target not found: {target}"),
+                        "inline enum has no variants",
                     ));
                 }
             }
-        }
-        TypeExpr::Named(name) => {
-            if types.contains(name.as_str()) {
-                return Ok(());
-            }
-            if let Some(enum_def) = enums.get(name) {
+            TypeExpr::Enum(EnumRef::Named(name)) => {
+                let Some(enum_def) = self.enums.get(name) else {
+                    return Err(DatjitError::validation_field(
+                        entity,
+                        field,
+                        format!("enum not found: {name}"),
+                    ));
+                };
                 if enum_def.variants.is_empty() {
                     return Err(DatjitError::validation_field(
                         entity,
@@ -177,65 +198,34 @@ fn check_type_expr(
                         format!("enum {name} has no variants"),
                     ));
                 }
-                return Ok(());
             }
-            return Err(DatjitError::validation_field(
-                entity,
-                field,
-                format!("named type not found: {name}"),
-            ));
-        }
-        TypeExpr::Enum(EnumRef::Inline(vals)) => {
-            if vals.is_empty() {
-                return Err(DatjitError::validation_field(
-                    entity,
-                    field,
-                    "inline enum has no variants",
-                ));
-            }
-        }
-        TypeExpr::Enum(EnumRef::Named(name)) => {
-            let Some(enum_def) = enums.get(name) else {
-                return Err(DatjitError::validation_field(
-                    entity,
-                    field,
-                    format!("enum not found: {name}"),
-                ));
-            };
-            if enum_def.variants.is_empty() {
-                return Err(DatjitError::validation_field(
-                    entity,
-                    field,
-                    format!("enum {name} has no variants"),
-                ));
-            }
-        }
-        TypeExpr::Semantic(st) => {
-            if !is_known_semantic(st, corpus) {
-                return Err(DatjitError::validation_field(
-                    entity,
-                    field,
-                    format!("unknown semantic type: {}", st.full_name()),
-                ));
-            }
-        }
-        TypeExpr::Compound(compound) => match compound {
-            CompoundType::List(inner) | CompoundType::Nullable(inner) => {
-                check_type_expr(inner, entity, field, entities, types, enums, corpus)?;
-            }
-            CompoundType::Map(k, v) => {
-                check_type_expr(k, entity, field, entities, types, enums, corpus)?;
-                check_type_expr(v, entity, field, entities, types, enums, corpus)?;
-            }
-            CompoundType::Tuple(elems) | CompoundType::Union(elems) => {
-                for elem in elems {
-                    check_type_expr(elem, entity, field, entities, types, enums, corpus)?;
+            TypeExpr::Semantic(st) => {
+                if !is_known_semantic(st, self.corpus) {
+                    return Err(DatjitError::validation_field(
+                        entity,
+                        field,
+                        format!("unknown semantic type: {}", st.full_name()),
+                    ));
                 }
             }
-        },
-        TypeExpr::Primitive(_) => {}
+            TypeExpr::Compound(compound) => match compound {
+                CompoundType::List(inner) | CompoundType::Nullable(inner) => {
+                    self.check_type_expr(inner, entity, field)?;
+                }
+                CompoundType::Map(k, v) => {
+                    self.check_type_expr(k, entity, field)?;
+                    self.check_type_expr(v, entity, field)?;
+                }
+                CompoundType::Tuple(elems) | CompoundType::Union(elems) => {
+                    for elem in elems {
+                        self.check_type_expr(elem, entity, field)?;
+                    }
+                }
+            },
+            TypeExpr::Primitive(_) => {}
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 fn check_alt_key_refs(doc: &DdlDocument) -> Result<(), DatjitError> {

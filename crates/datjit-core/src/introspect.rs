@@ -706,18 +706,65 @@ fn dot_quote(s: &str) -> String {
 /// Format a [`DependencyGraph`] as a Mermaid flowchart.
 pub fn format_deps_mermaid(graph: &DependencyGraph) -> String {
     let mut out = String::from("flowchart LR\n");
+    let mut id_map: HashMap<&str, String> = HashMap::with_capacity(graph.nodes.len());
+    let mut used_ids: HashSet<String> = HashSet::with_capacity(graph.nodes.len());
+
+    let mut assign_id = |name: &str| -> String {
+        let base = mermaid_sanitize_id(name);
+        if used_ids.insert(base.clone()) {
+            return base;
+        }
+        let mut suffix = 2usize;
+        loop {
+            let candidate = format!("{base}_{suffix}");
+            if used_ids.insert(candidate.clone()) {
+                return candidate;
+            }
+            suffix += 1;
+        }
+    };
+
     for n in &graph.nodes {
+        let id = assign_id(n);
         let escaped = mermaid_escape(n);
-        out.push_str(&format!("  {n}[\"{escaped}\"]\n"));
+        out.push_str(&format!("  {id}[\"{escaped}\"]\n"));
+        id_map.insert(n.as_str(), id);
     }
     for e in &graph.edges {
+        let from_id = id_map
+            .get(e.from.as_str())
+            .cloned()
+            .unwrap_or_else(|| mermaid_sanitize_id(&e.from));
+        let to_id = id_map
+            .get(e.to.as_str())
+            .cloned()
+            .unwrap_or_else(|| mermaid_sanitize_id(&e.to));
         let escaped_field = mermaid_escape(&e.field);
         out.push_str(&format!(
-            "  {} -->|\"{} ({})\"| {}\n",
-            e.from, escaped_field, e.kind, e.to
+            "  {from_id} -->|\"{escaped_field} ({})\"| {to_id}\n",
+            e.kind
         ));
     }
     out
+}
+
+fn mermaid_sanitize_id(name: &str) -> String {
+    let mut sanitized: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if sanitized.is_empty() {
+        sanitized.push_str("node");
+    } else if sanitized.as_bytes()[0].is_ascii_digit() {
+        sanitized.insert(0, '_');
+    }
+    sanitized
 }
 
 fn mermaid_escape(s: &str) -> String {
@@ -1079,5 +1126,23 @@ mod tests {
         };
         let mmd = format_deps_mermaid(&g);
         assert!(mmd.contains(r#"A -->|"ref\"x (reference)"| B"#));
+    }
+
+    #[test]
+    fn test_format_deps_mermaid_sanitizes_node_ids() {
+        let g = DependencyGraph {
+            nodes: vec!["Order-Item".into(), "User Profile".into()],
+            edges: vec![DepEdge {
+                from: "Order-Item".into(),
+                to: "User Profile".into(),
+                field: "owner".into(),
+                kind: EdgeKind::Reference,
+            }],
+            cycles: vec![],
+        };
+        let mmd = format_deps_mermaid(&g);
+        assert!(mmd.contains("  Order_Item[\"Order-Item\"]\n"));
+        assert!(mmd.contains("  User_Profile[\"User Profile\"]\n"));
+        assert!(mmd.contains("  Order_Item -->|\"owner (reference)\"| User_Profile\n"));
     }
 }

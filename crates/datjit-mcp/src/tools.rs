@@ -3,8 +3,8 @@
 use std::str::FromStr;
 
 use datjit::{
-    planned_total_rows, value_to_json, GenerateOptions, GenerationProfile, IndexMap, Runtime,
-    SqlDialect, SqlIndexMode, ValueRequest, WriteOptions,
+    planned_total_rows, values_to_json_pretty, GenerateOptions, GenerationProfile, IndexMap,
+    Runtime, SqlDialect, SqlIndexMode, ValueRequest, WriteOptions,
 };
 use serde_json::{json, Map, Value};
 
@@ -286,7 +286,7 @@ impl McpTool for GenerateTool {
             seed: Some(seed_u64),
             locale: None,
             volumes,
-            profile,
+            profile: Some(profile),
             dirty_rate: (dirty_rate > 0.0).then_some(dirty_rate),
             dirty_kinds: Vec::new(),
             entity_filter: None,
@@ -464,9 +464,9 @@ impl McpTool for SampleTool {
                     ..ValueRequest::default()
                 })
                 .map_err(|e| ToolError::new(e.to_string()))?;
-            out.push(value_to_json(&val));
+            out.push(val);
         }
 
-        serde_json::to_string_pretty(&out).map_err(|e| ToolError::new(e.to_string()))
+        values_to_json_pretty(&out).map_err(|e| ToolError::new(e.to_string()))
     }
 }

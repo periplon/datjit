@@ -13,9 +13,7 @@ use datjit_core::model::entity::{Entity, Field};
 use datjit_core::types::{PrimitiveType, TypeExpr};
 use datjit_core::value::Value;
 
-use crate::passes::{
-    format_datetime_rfc3339_utc, parse_temporal_utc, unwrap_nullable, unwrap_ref, value_display,
-};
+use crate::passes::{format_datetime_rfc3339_utc, parse_temporal_utc, value_display};
 
 /// Report whether `field` selects text rendering (`@render` or `@render(text)`).
 pub fn is_render_text(field: &Field) -> bool {
@@ -36,7 +34,7 @@ pub fn apply_render_text_value(val: Value, field: &Field) -> Value {
     if !is_render_text(field) {
         return val;
     }
-    let unwrapped = unwrap_ref(&val);
+    let unwrapped = val.unwrap_ref();
     if unwrapped.is_null() {
         return Value::Null;
     }
@@ -48,7 +46,7 @@ pub fn apply_render_text_value(val: Value, field: &Field) -> Value {
 
 /// Render a non-null, non-ref value into its canonical text representation.
 pub fn render_value_text(v: &Value, ty: &TypeExpr) -> String {
-    match unwrap_ref(v) {
+    match v.unwrap_ref() {
         Value::Bool(b) => b.to_string(),
         Value::Int(n) => n.to_string(),
         Value::Float(f) => f.to_string(),
@@ -68,7 +66,7 @@ pub fn render_value_text(v: &Value, ty: &TypeExpr) -> String {
                 s.clone()
             }
         }
-        Value::DateTime(s) => match unwrap_nullable(ty) {
+        Value::DateTime(s) => match ty.unwrap_nullable() {
             TypeExpr::Primitive(PrimitiveType::Date) => parse_temporal_utc(s)
                 .map(|(dt, _)| dt.format("%Y-%m-%d").to_string())
                 .unwrap_or_else(|| s.clone()),

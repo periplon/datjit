@@ -26,6 +26,7 @@ use crate::decorator_apply::{
 use crate::distribution::{sample_distribution, sample_weighted_index};
 use crate::llm::{
     find_entity_llm, generate_llm_value, generate_llm_values, should_inherit_entity_llm,
+    LlmExecContext,
 };
 use crate::passes::profile::apply_profile_substitution;
 use crate::pattern::expand_pattern;
@@ -144,15 +145,14 @@ fn generate_field_value_inner(
     // 4a. Field-level @llm(...)
     for dec in &field.decorators {
         if let Decorator::Llm { prompt, overrides } = dec {
-            let text = generate_llm_value(
-                prompt,
-                overrides,
-                ctx.doc.generation.llm.as_ref(),
-                ctx.llm.as_deref(),
-                ctx.corpus.as_deref(),
-                &ctx.locale,
+            let exec = LlmExecContext {
+                config: ctx.doc.generation.llm.as_ref(),
+                provider: ctx.llm.as_deref(),
+                corpus: ctx.corpus.as_deref(),
+                locale: &ctx.locale,
                 rng,
-            )?;
+            };
+            let text = generate_llm_value(prompt, overrides, &exec)?;
             let shaped = apply_decorators_at(Value::String(text), field, ctx.clock.now(), rng)?;
             return Ok(FieldGenOutcome::plain(shaped));
         }
@@ -161,15 +161,14 @@ fn generate_field_value_inner(
     // 4b. Entity-level _meta: @llm(...) inheritance on eligible bare string fields
     if let Some((prompt, overrides)) = find_entity_llm(entity) {
         if should_inherit_entity_llm(field) {
-            let text = generate_llm_value(
-                prompt,
-                overrides,
-                ctx.doc.generation.llm.as_ref(),
-                ctx.llm.as_deref(),
-                ctx.corpus.as_deref(),
-                &ctx.locale,
+            let exec = LlmExecContext {
+                config: ctx.doc.generation.llm.as_ref(),
+                provider: ctx.llm.as_deref(),
+                corpus: ctx.corpus.as_deref(),
+                locale: &ctx.locale,
                 rng,
-            )?;
+            };
+            let text = generate_llm_value(prompt, overrides, &exec)?;
             let shaped = apply_decorators_at(Value::String(text), field, ctx.clock.now(), rng)?;
             return Ok(FieldGenOutcome::plain(shaped));
         }
@@ -183,16 +182,14 @@ fn generate_field_value_inner(
             overrides,
         } = dec
         {
-            let pool = generate_llm_values(
-                *count,
-                prompt,
-                overrides,
-                ctx.doc.generation.llm.as_ref(),
-                ctx.llm.as_deref(),
-                ctx.corpus.as_deref(),
-                &ctx.locale,
+            let exec = LlmExecContext {
+                config: ctx.doc.generation.llm.as_ref(),
+                provider: ctx.llm.as_deref(),
+                corpus: ctx.corpus.as_deref(),
+                locale: &ctx.locale,
                 rng,
-            )?;
+            };
+            let pool = generate_llm_values(*count, prompt, overrides, &exec)?;
             if !pool.is_empty() {
                 let idx = rng.gen_range(0..pool.len());
                 let shaped = apply_decorators_at(
@@ -216,16 +213,13 @@ fn generate_field_value_inner(
 
     // 6. Base generation by TypeExpr
     let mut disc_out: Option<(String, Value)> = None;
-    let val = generate_for_type(
-        &field.type_expr,
+    let target = FieldGenTarget {
         field,
-        &field.decorators,
+        decorators: &field.decorators,
         entity,
-        ctx,
-        rng,
-        &mut disc_out,
         depth,
-    )?;
+    };
+    let val = generate_for_type(&field.type_expr, &target, ctx, rng, &mut disc_out)?;
 
     if val.is_null() {
         if has_null_recovery {
@@ -246,21 +240,35 @@ fn generate_field_value_inner(
     Ok(FieldGenOutcome::with_disc(shaped, disc_out))
 }
 
-#[allow(clippy::too_many_arguments)]
+struct FieldGenTarget<'a> {
+    field: &'a Field,
+    decorators: &'a [Decorator],
+    entity: &'a Entity,
+    depth: usize,
+}
+
+impl<'a> FieldGenTarget<'a> {
+    fn without_decorators(&self) -> Self {
+        Self {
+            field: self.field,
+            decorators: &[],
+            entity: self.entity,
+            depth: self.depth,
+        }
+    }
+}
+
 fn generate_for_type(
     type_expr: &TypeExpr,
-    field: &Field,
-    decorators: &[Decorator],
-    entity: &Entity,
+    target: &FieldGenTarget<'_>,
     ctx: &mut GenerationContext<'_>,
     rng: &mut SeededRng,
     disc_out: &mut Option<(String, Value)>,
-    depth: usize,
 ) -> Result<Value, DatjitError> {
     match type_expr {
         TypeExpr::Primitive(prim) => Ok(generate_primitive_field(
             prim,
-            decorators,
+            target.decorators,
             ctx.clock.now(),
             rng,
         )),
@@ -275,10 +283,10 @@ fn generate_for_type(
         }
 
         TypeExpr::Enum(enum_ref) => match enum_ref {
-            EnumRef::Inline(vals) => generate_enum_values(vals, None, decorators, rng),
+            EnumRef::Inline(vals) => generate_enum_values(vals, None, target.decorators, rng),
             EnumRef::Named(name) => {
                 if let Some(def) = ctx.doc.enums.get(name) {
-                    generate_enum_def(def, decorators, rng)
+                    generate_enum_def(def, target.decorators, rng)
                 } else {
                     Err(DatjitError::UnknownEnum(name.clone()))
                 }
@@ -287,38 +295,46 @@ fn generate_for_type(
 
         TypeExpr::Named(name) => {
             if let Some(def) = ctx.doc.enums.get(name) {
-                return generate_enum_def(def, decorators, rng);
+                return generate_enum_def(def, target.decorators, rng);
             }
             if let Some(typedef) = ctx.doc.types.get(name) {
-                return generate_typedef(typedef, ctx, rng, depth);
+                return generate_typedef(typedef, ctx, rng, target.depth);
             }
             Ok(Value::String(name.clone()))
         }
 
-        TypeExpr::Reference(ref_type) => {
-            generate_reference(ref_type, field, decorators, entity, ctx, rng, disc_out)
-        }
+        TypeExpr::Reference(ref_type) => generate_reference(
+            ref_type,
+            target.field,
+            target.decorators,
+            target.entity,
+            ctx,
+            rng,
+            disc_out,
+        ),
 
         TypeExpr::Compound(compound) => match compound {
             CompoundType::Nullable(inner) => {
                 if rng.gen_bool(0.2) {
-                    if let Some(disc_name) = &field.discriminator {
+                    if let Some(disc_name) = &target.field.discriminator {
                         *disc_out = Some((disc_name.clone(), Value::Null));
                     }
                     Ok(Value::Null)
                 } else {
-                    generate_for_type(inner, field, decorators, entity, ctx, rng, disc_out, depth)
+                    generate_for_type(inner, target, ctx, rng, disc_out)
                 }
             }
             CompoundType::List(inner) => {
-                let (min_items, max_items) = list_count_range(decorators);
+                let (min_items, max_items) = list_count_range(target.decorators);
                 let count = if max_items > min_items {
                     rng.gen_range(min_items..=max_items)
                 } else {
                     min_items
                 };
 
-                let unique = decorators
+                let elem_target = target.without_decorators();
+                let unique = target
+                    .decorators
                     .iter()
                     .any(|d| matches!(d, Decorator::UniqueItems));
                 if unique {
@@ -331,13 +347,10 @@ fn generate_for_type(
                         let mut elem_rng = rng.substream(&format!("item:{attempts}"));
                         let val = generate_for_type(
                             inner,
-                            field,
-                            &[],
-                            entity,
+                            &elem_target,
                             ctx,
                             &mut elem_rng,
                             &mut unused_disc,
-                            depth,
                         )?;
                         if seen.insert(val.clone()) {
                             items.push(val);
@@ -352,40 +365,34 @@ fn generate_for_type(
                         let mut elem_rng = rng.substream(&format!("item:{i}"));
                         items.push(generate_for_type(
                             inner,
-                            field,
-                            &[],
-                            entity,
+                            &elem_target,
                             ctx,
                             &mut elem_rng,
                             &mut unused_disc,
-                            depth,
                         )?);
                     }
                     Ok(Value::List(items))
                 }
             }
-            CompoundType::Union(variants) => generate_union(
-                variants, field, decorators, entity, ctx, rng, disc_out, depth,
-            ),
+            CompoundType::Union(variants) => generate_union(variants, target, ctx, rng, disc_out),
             CompoundType::Tuple(types) => {
+                let elem_target = target.without_decorators();
                 let mut items = Vec::with_capacity(types.len());
                 let mut unused_disc = None;
                 for (i, t) in types.iter().enumerate() {
                     let mut elem_rng = rng.substream(&format!("item:{i}"));
                     items.push(generate_for_type(
                         t,
-                        field,
-                        &[],
-                        entity,
+                        &elem_target,
                         ctx,
                         &mut elem_rng,
                         &mut unused_disc,
-                        depth,
                     )?);
                 }
                 Ok(Value::Tuple(items))
             }
             CompoundType::Map(key_type, val_type) => {
+                let elem_target = target.without_decorators();
                 let count = rng.gen_range(1..=4);
                 let mut pairs = Vec::with_capacity(count);
                 let mut unused_disc = None;
@@ -394,23 +401,17 @@ fn generate_for_type(
                     let mut val_rng = rng.substream(&format!("val:{i}"));
                     let k = generate_for_type(
                         key_type,
-                        field,
-                        &[],
-                        entity,
+                        &elem_target,
                         ctx,
                         &mut key_rng,
                         &mut unused_disc,
-                        depth,
                     )?;
                     let v = generate_for_type(
                         val_type,
-                        field,
-                        &[],
-                        entity,
+                        &elem_target,
                         ctx,
                         &mut val_rng,
                         &mut unused_disc,
-                        depth,
                     )?;
                     pairs.push((k.to_output_string(), v));
                 }
@@ -464,19 +465,15 @@ fn generate_typedef(
     Ok(Value::Map(obj.into_iter().collect()))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn generate_union(
     variants: &[TypeExpr],
-    field: &Field,
-    decorators: &[Decorator],
-    entity: &Entity,
+    target: &FieldGenTarget<'_>,
     ctx: &mut GenerationContext<'_>,
     rng: &mut SeededRng,
     disc_out: &mut Option<(String, Value)>,
-    depth: usize,
 ) -> Result<Value, DatjitError> {
     if variants.is_empty() {
-        if let Some(disc_name) = &field.discriminator {
+        if let Some(disc_name) = &target.field.discriminator {
             *disc_out = Some((disc_name.clone(), Value::Null));
         }
         return Ok(Value::Null);
@@ -488,25 +485,29 @@ fn generate_union(
         let available: Vec<&TypeExpr> = variants
             .iter()
             .filter(|v| match v {
-                TypeExpr::Reference(ref_ty) => ref_has_available_rows(ref_ty, &entity.name, ctx),
+                TypeExpr::Reference(ref_ty) => {
+                    ref_has_available_rows(ref_ty, &target.entity.name, ctx)
+                }
                 _ => true,
             })
             .collect();
 
         if available.is_empty() {
-            if let Some(disc_name) = &field.discriminator {
+            if let Some(disc_name) = &target.field.discriminator {
                 *disc_out = Some((disc_name.clone(), Value::Null));
             }
             return Ok(Value::Null);
         }
 
         let chosen = available[rng.gen_range(0..available.len())];
-        let val = generate_for_type(chosen, field, decorators, entity, ctx, rng, disc_out, depth)?;
-        if let Some(disc_name) = &field.discriminator {
+        let val = generate_for_type(chosen, target, ctx, rng, disc_out)?;
+        if let Some(disc_name) = &target.field.discriminator {
             if let TypeExpr::Reference(ref_ty) = chosen {
                 if val.is_null() {
                     *disc_out = Some((disc_name.clone(), Value::Null));
-                } else if let Some(target_name) = single_ref_target_name(ref_ty, &entity.name) {
+                } else if let Some(target_name) =
+                    single_ref_target_name(ref_ty, &target.entity.name)
+                {
                     *disc_out = Some((disc_name.clone(), Value::String(target_name)));
                 }
             }
@@ -515,16 +516,7 @@ fn generate_union(
     }
 
     let idx = rng.gen_range(0..variants.len());
-    generate_for_type(
-        &variants[idx],
-        field,
-        decorators,
-        entity,
-        ctx,
-        rng,
-        disc_out,
-        depth,
-    )
+    generate_for_type(&variants[idx], target, ctx, rng, disc_out)
 }
 
 fn ref_has_available_rows(

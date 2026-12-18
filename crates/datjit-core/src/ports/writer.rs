@@ -6,7 +6,7 @@ use crate::ports::generator::GeneratedDataSet;
 use crate::ports::options::WriteOptions;
 
 /// Port for writing generated data to an output format.
-pub trait OutputWriter {
+pub trait OutputWriter: Send + Sync {
     /// Canonical lowercase format name (e.g. `"json"`, `"ndjson"`, `"csv"`, `"yaml"`, `"sql"`).
     fn format(&self) -> &'static str;
 

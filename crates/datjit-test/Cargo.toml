@@ -8,8 +8,6 @@ description = "Reusable test helpers and golden JSON snapshot assertions for dat
 
 [dependencies]
 datjit.workspace = true
-datjit-core.workspace = true
-indexmap.workspace = true
 
 [dev-dependencies]
 tempfile = "3"

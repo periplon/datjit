@@ -20,14 +20,14 @@ use datjit_core::types::{ReferenceType, TypeExpr};
 use datjit_core::value::Value;
 
 use crate::context::GenerationContext;
-use crate::passes::{parse_temporal_utc, unwrap_nullable, unwrap_ref};
+use crate::passes::parse_temporal_utc;
 
 /// Compute the canonical match key for `v` used by cross-row lookup indexes.
 ///
 /// Temporal values are normalized to nanosecond-precision UTC so target rows differing
 /// only in sub-second digits never collide in the lookup index.
 pub fn lookup_key(v: &Value) -> String {
-    match unwrap_ref(v) {
+    match v.unwrap_ref() {
         Value::Null => "N".to_string(),
         Value::Bool(b) => format!("B:{b}"),
         Value::Int(n) => format!("I:{n}"),
@@ -83,7 +83,7 @@ pub fn lookup_key(v: &Value) -> String {
 
 /// Unwrap any `Nullable` wrapper and return the underlying [`ReferenceType`], if present.
 pub fn underlying_reference(ty: &TypeExpr) -> Option<&ReferenceType> {
-    match unwrap_nullable(ty) {
+    match ty.unwrap_nullable() {
         TypeExpr::Reference(r) => Some(r),
         _ => None,
     }
@@ -138,7 +138,7 @@ pub fn row_by_key<'a>(
     join_col: Option<&str>,
     key: &Value,
 ) -> Option<&'a IndexMap<String, Value>> {
-    if unwrap_ref(key).is_null() {
+    if key.unwrap_ref().is_null() {
         return None;
     }
     let target_key = lookup_key(key);
@@ -195,7 +195,7 @@ pub fn resolve_lookup(
     let Some(key) = row.get(ref_field) else {
         return Value::Null;
     };
-    if unwrap_ref(key).is_null() {
+    if key.unwrap_ref().is_null() {
         return Value::Null;
     }
 
@@ -224,7 +224,7 @@ pub(crate) fn take_from_row(
     key: &Value,
     take_field: &str,
 ) -> Value {
-    if unwrap_ref(key).is_null() {
+    if key.unwrap_ref().is_null() {
         return Value::Null;
     }
     row_by_key(ctx, target, join_col, key)

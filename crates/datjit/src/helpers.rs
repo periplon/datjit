@@ -9,9 +9,10 @@ use indexmap::IndexMap;
 use datjit_core::error::DatjitError;
 use datjit_core::introspect::{SchemaDiff, SchemaSummary};
 use datjit_core::model::DdlDocument;
-use datjit_core::ports::{GenerateOptions, GeneratedDataSet, WriteOptions};
+use datjit_core::ports::{GenerateOptions, GeneratedDataSet, OutputWriter, WriteOptions};
 use datjit_core::value::Value;
-use datjit_output::encode::value_to_json;
+use datjit_output::encode::JsonValueRef;
+use datjit_output::JsonWriter;
 
 use crate::service::DatjitService;
 
@@ -60,6 +61,28 @@ pub fn generate_rows_file(
 }
 
 /// Parse, validate, generate, and serialize a dataset to deterministic pretty JSON.
+///
+/// # Example
+///
+/// ```
+/// use datjit::{generate_json_string, GenerateOptions};
+///
+/// let schema = r#"
+/// domain: quickstart
+/// volume:
+///   User: 2
+/// entities:
+///   User:
+///     id: uuid @primary
+///     name: person.full
+/// "#;
+///
+/// let opts = GenerateOptions { seed: Some(42), ..Default::default() };
+/// let json1 = generate_json_string(schema, &opts).unwrap();
+/// let json2 = generate_json_string(schema, &opts).unwrap();
+/// assert_eq!(json1, json2);
+/// assert!(json1.contains("\"User\""));
+/// ```
 pub fn generate_json_string(schema: &str, opts: &GenerateOptions) -> Result<String, DatjitError> {
     let (ds, doc) = generate_string(schema, opts)?;
     dataset_to_json(&ds, Some(&doc), true)
@@ -72,6 +95,24 @@ pub fn generate_json_file(
 ) -> Result<String, DatjitError> {
     let raw = fs::read_to_string(path.as_ref())?;
     generate_json_string(&raw, opts)
+}
+
+/// Parse, validate, generate, and write deterministic pretty JSON from an in-memory
+/// YAML `schema` string to `path`, creating parent directories as needed.
+pub fn write_json_file(
+    path: impl AsRef<Path>,
+    schema: &str,
+    opts: &GenerateOptions,
+) -> Result<(), DatjitError> {
+    let json = generate_json_string(schema, opts)?;
+    let path = path.as_ref();
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    fs::write(path, json.as_bytes())?;
+    Ok(())
 }
 
 /// Read `schema_path`, generate a dataset, and write it to `output_path` in `format`.
@@ -122,20 +163,20 @@ pub fn dataset_to_json(
     doc: Option<&DdlDocument>,
     pretty: bool,
 ) -> Result<String, DatjitError> {
-    let svc = DatjitService::new_default();
+    let writer = JsonWriter::new(pretty);
     let mut buf = Vec::new();
     let opts = WriteOptions {
         pretty,
         ..WriteOptions::default()
     };
-    svc.write(ds, doc, "json", &mut buf, &opts)?;
+    writer.write_with_options(ds, doc, &mut buf, &opts)?;
     String::from_utf8(buf).map_err(|e| DatjitError::Output(e.to_string()))
 }
 
-/// Render a slice of [`Value`]s as a pretty JSON array.
+/// Render a slice of [`Value`]s as a pretty JSON array, preserving exact [`Value::Decimal`] scale.
 pub fn values_to_json_pretty(values: &[Value]) -> Result<String, DatjitError> {
-    let json_vals: Vec<serde_json::Value> = values.iter().map(value_to_json).collect();
-    serde_json::to_string_pretty(&json_vals).map_err(|e| DatjitError::Output(e.to_string()))
+    let refs: Vec<JsonValueRef<'_>> = values.iter().map(JsonValueRef).collect();
+    serde_json::to_string_pretty(&refs).map_err(|e| DatjitError::Output(e.to_string()))
 }
 
 /// Serialize a [`SchemaSummary`] as deterministic pretty JSON with a trailing newline.
@@ -272,5 +313,25 @@ entities:
         assert!(err.to_string().contains("unknown format"));
         assert!(!bad_out.exists());
         assert!(!bad_out.parent().expect("parent").exists());
+
+        let direct_json_path = dir.path().join("nested").join("direct.json");
+        write_json_file(&direct_json_path, SCHEMA, &opts).expect("write_json_file");
+        assert_eq!(fs::read_to_string(&direct_json_path).expect("read"), json);
+    }
+
+    #[test]
+    fn values_to_json_pretty_preserves_exact_decimal_scale() {
+        use rust_decimal::Decimal;
+        use std::str::FromStr;
+        let vals = vec![
+            Value::Decimal(Decimal::from_str("12.50").unwrap()),
+            Value::Decimal(Decimal::from_str("12345678901234567890.123456").unwrap()),
+        ];
+        let rendered = values_to_json_pretty(&vals).expect("pretty json");
+        assert!(rendered.contains("12.50"), "got:\n{rendered}");
+        assert!(
+            rendered.contains("12345678901234567890.123456"),
+            "got:\n{rendered}"
+        );
     }
 }

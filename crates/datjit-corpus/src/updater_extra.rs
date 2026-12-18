@@ -272,9 +272,14 @@ pub fn download_extra_sources(
     on_progress("Downloading ISO 4217 Currencies...");
     match download_and_process_iso4217(client, temp_shared) {
         Ok(size) => {
-            report.files_updated.push("shared/currencies.json".into());
+            report
+                .files_updated
+                .push("shared/iso4217_currencies.json".into());
             report.total_size_bytes += size;
-            on_progress(&format!("  shared/currencies.json ({} KB)", size / 1024));
+            on_progress(&format!(
+                "  shared/iso4217_currencies.json ({} KB)",
+                size / 1024
+            ));
         }
         Err(e) => {
             let msg = format!("{e}");
@@ -708,7 +713,7 @@ fn download_and_process_mac_vendors(
 // 11. ISO 4217 Currencies (XML)
 // ---------------------------------------------------------------------------
 
-/// Download ISO 4217 currency XML and produce currencies.json.
+/// Download ISO 4217 currency XML and produce iso4217_currencies.json.
 fn download_and_process_iso4217(
     client: &reqwest::blocking::Client,
     dest_dir: &Path,
@@ -794,7 +799,7 @@ fn download_and_process_iso4217(
 
     let json = serde_json::to_string_pretty(&entries)
         .map_err(|e| DatjitError::Corpus(format!("serialize ISO 4217: {e}")))?;
-    let path = dest_dir.join("currencies.json");
+    let path = dest_dir.join("iso4217_currencies.json");
     fs::write(&path, &json).map_err(|e| DatjitError::Corpus(format!("write ISO 4217: {e}")))?;
 
     Ok(json.len() as u64)
@@ -947,10 +952,10 @@ fn download_icd10_primary(
                 } else {
                     continue;
                 }
-            } else if trimmed.len() > 8 {
+            } else if let Some((code_part, desc_part)) = split_at_chars(trimmed, 7) {
                 // Fixed-width: code is first ~7 chars, rest is description
-                let code_part = trimmed[..7].trim().to_string();
-                let desc_part = trimmed[7..].trim().to_string();
+                let code_part = code_part.trim().to_string();
+                let desc_part = desc_part.trim().to_string();
                 if code_part.is_empty() || desc_part.is_empty() {
                     continue;
                 }
@@ -964,11 +969,7 @@ fn download_icd10_primary(
                 continue;
             }
 
-            let category = if code.len() >= 3 {
-                code[..3].to_string()
-            } else {
-                code.clone()
-            };
+            let category = take_chars(&code, 3);
 
             entries.push(Icd10Entry {
                 code,
@@ -1015,11 +1016,7 @@ fn download_icd10_fallback(
         if code.is_empty() || description.is_empty() {
             continue;
         }
-        let category = if code.len() >= 3 {
-            code[..3].to_string()
-        } else {
-            code.clone()
-        };
+        let category = take_chars(&code, 3);
         entries.push(Icd10Entry {
             code,
             description,
@@ -1492,14 +1489,14 @@ fn download_and_process_accounting_plans(
                     .headers()
                     .map_err(|e| DatjitError::Corpus(format!("CSV headers ({country}): {e}")))?
                     .clone();
+                let code_idx = headers.iter().position(|h| h == "code_prefix_start");
+                let name_en_idx = headers.iter().position(|h| h == "name");
+                let name_local_idx = headers.iter().position(|h| h == local_col);
                 for result in rdr.records() {
                     let record = match result {
                         Ok(r) => r,
                         Err(_) => continue,
                     };
-                    let code_idx = headers.iter().position(|h| h == "code_prefix_start");
-                    let name_en_idx = headers.iter().position(|h| h == "name");
-                    let name_local_idx = headers.iter().position(|h| h == local_col);
 
                     let code = code_idx
                         .and_then(|i| record.get(i))
@@ -1518,7 +1515,7 @@ fn download_and_process_accounting_plans(
                         continue;
                     }
 
-                    let level = code.len() as u8;
+                    let level = code.chars().count() as u8;
                     entries.push(AccountingPlanEntry {
                         country: country.to_string(),
                         code,
@@ -1528,8 +1525,8 @@ fn download_and_process_accounting_plans(
                     });
                 }
             }
-            Err(e) => {
-                eprintln!("Warning: failed to download accounting plan for {country}: {e}");
+            Err(_) => {
+                // Skip unavailable country source; other sources still populate the plan.
             }
         }
     }
@@ -1546,6 +1543,9 @@ fn download_and_process_accounting_plans(
                     .headers()
                     .map_err(|e| DatjitError::Corpus(format!("CSV headers ({country}): {e}")))?
                     .clone();
+                let code_idx = headers.iter().position(|h| h == "code");
+                let name_en_idx = headers.iter().position(|h| h == "name");
+                let name_local_idx = headers.iter().position(|h| h == local_col);
 
                 // Collect unique 1-digit and 2-digit prefixes with first seen name
                 let mut seen_groups: HashMap<String, (String, String)> = HashMap::new();
@@ -1555,9 +1555,6 @@ fn download_and_process_accounting_plans(
                         Ok(r) => r,
                         Err(_) => continue,
                     };
-                    let code_idx = headers.iter().position(|h| h == "code");
-                    let name_en_idx = headers.iter().position(|h| h == "name");
-                    let name_local_idx = headers.iter().position(|h| h == local_col);
 
                     let code = code_idx
                         .and_then(|i| record.get(i))
@@ -1576,15 +1573,15 @@ fn download_and_process_accounting_plans(
                         continue;
                     }
 
-                    // Extract 1-digit class and 2-digit subgroup
-                    if !code.is_empty() {
-                        let cls = code[..1].to_string();
+                    // Extract 1-char class and 2-char subgroup safely across UTF-8 boundaries
+                    let cls = take_chars(&code, 1);
+                    if !cls.is_empty() {
                         seen_groups
                             .entry(cls)
                             .or_insert_with(|| (name_local.clone(), name_en.clone()));
                     }
-                    if code.len() >= 2 {
-                        let sub = code[..2].to_string();
+                    let sub = take_chars(&code, 2);
+                    if sub.chars().count() == 2 {
                         seen_groups
                             .entry(sub)
                             .or_insert_with(|| (name_local.clone(), name_en.clone()));
@@ -1592,7 +1589,7 @@ fn download_and_process_accounting_plans(
                 }
 
                 for (code, (name_local, name_en)) in &seen_groups {
-                    let level = code.len() as u8;
+                    let level = code.chars().count() as u8;
                     entries.push(AccountingPlanEntry {
                         country: country.to_string(),
                         code: code.clone(),
@@ -1602,8 +1599,8 @@ fn download_and_process_accounting_plans(
                     });
                 }
             }
-            Err(e) => {
-                eprintln!("Warning: failed to download accounting plan for {country}: {e}");
+            Err(_) => {
+                // Skip unavailable country source; other sources still populate the plan.
             }
         }
     }
@@ -1619,9 +1616,32 @@ fn download_and_process_accounting_plans(
     Ok(json.len() as u64)
 }
 
+/// Take up to `n` Unicode scalar values from `s` without panicking on UTF-8 boundaries.
+fn take_chars(s: &str, n: usize) -> String {
+    s.chars().take(n).collect()
+}
+
+/// Split `s` at the `n`-th Unicode scalar boundary, returning `None` if `s` has `<= n` chars.
+fn split_at_chars(s: &str, n: usize) -> Option<(&str, &str)> {
+    let (byte_idx, _) = s.char_indices().nth(n)?;
+    Some(s.split_at(byte_idx))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_char_safe_slicing_with_multibyte_utf8() {
+        assert_eq!(take_chars("éééé", 3), "ééé");
+        assert_eq!(take_chars("é", 3), "é");
+        assert_eq!(take_chars("", 2), "");
+        assert_eq!(
+            split_at_chars("ééééééé description", 7),
+            Some(("ééééééé", " description"))
+        );
+        assert_eq!(split_at_chars("short", 7), None);
+    }
 
     #[test]
     fn test_extra_known_sources_count() {

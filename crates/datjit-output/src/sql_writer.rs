@@ -11,7 +11,7 @@ use datjit_core::value::Value;
 use indexmap::IndexMap;
 
 use crate::encode::{
-    hex_encode, render_value_json_text, resolve_entity_order, resolve_field_order, unwrap_ref,
+    hex_encode, render_value_json_text, resolve_entity_order, resolve_field_order,
 };
 
 /// Maximum depth when recursively resolving SQL types across entity references.
@@ -203,16 +203,16 @@ fn write_entity_sql(
     let table_name = quote_identifier(entity_name, cfg.dialect);
 
     if cfg.create_tables {
-        write_create_table(
-            &table_name,
+        let spec = CreateTableSpec {
+            table_name: &table_name,
             entity_name,
             entity_data,
             entity_schema,
             doc,
             columns,
-            cfg.dialect,
-            dest,
-        )?;
+            dialect: cfg.dialect,
+        };
+        write_create_table(&spec, dest)?;
     }
 
     if let Some(ent) = entity_schema {
@@ -243,26 +243,31 @@ fn write_entity_sql(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn write_create_table(
-    table_name: &str,
-    entity_name: &str,
-    entity_data: &EntityData,
-    entity_schema: Option<&Entity>,
-    doc: Option<&DdlDocument>,
-    columns: &[&str],
+struct CreateTableSpec<'a> {
+    table_name: &'a str,
+    entity_name: &'a str,
+    entity_data: &'a EntityData,
+    entity_schema: Option<&'a Entity>,
+    doc: Option<&'a DdlDocument>,
+    columns: &'a [&'a str],
     dialect: SqlDialect,
-    dest: &mut dyn Write,
-) -> Result<(), DatjitError> {
-    write_str(dest, &format!("CREATE TABLE {table_name} (\n"))?;
+}
 
-    for (i, &col) in columns.iter().enumerate() {
-        let sql_type = match entity_schema.and_then(|ent| ent.fields.get(col)) {
-            Some(field) => sql_type_for(&field.type_expr, dialect, doc, Some(entity_name)),
-            None => infer_sql_type(col, entity_data, dialect),
+fn write_create_table(spec: &CreateTableSpec<'_>, dest: &mut dyn Write) -> Result<(), DatjitError> {
+    write_str(dest, &format!("CREATE TABLE {} (\n", spec.table_name))?;
+
+    for (i, &col) in spec.columns.iter().enumerate() {
+        let sql_type = match spec.entity_schema.and_then(|ent| ent.fields.get(col)) {
+            Some(field) => sql_type_for(
+                &field.type_expr,
+                spec.dialect,
+                spec.doc,
+                Some(spec.entity_name),
+            ),
+            None => infer_sql_type(col, spec.entity_data, spec.dialect),
         };
-        let col_name = quote_identifier(col, dialect);
-        let separator = if i + 1 < columns.len() { "," } else { "" };
+        let col_name = quote_identifier(col, spec.dialect);
+        let separator = if i + 1 < spec.columns.len() { "," } else { "" };
         write_str(dest, &format!("  {col_name} {sql_type}{separator}\n"))?;
     }
 
@@ -458,7 +463,7 @@ pub fn is_json_column(ty: &TypeExpr, doc: Option<&DdlDocument>) -> bool {
 /// `Null` stays SQL `NULL`; any other value (including scalar leaves like strings,
 /// ints, or bools) is rendered as valid compact JSON inside a single-quoted SQL literal.
 pub fn json_sql_literal(value: &Value) -> String {
-    match unwrap_ref(value) {
+    match value.unwrap_ref() {
         Value::Null => "NULL".to_string(),
         other => escape_sql_string(&render_value_json_text(other)),
     }
@@ -602,8 +607,13 @@ fn resolve_reference_sql_type(
             target_field,
             ..
         } => {
-            if let Some(d) = doc {
-                if let Some(target_ent) = d.entities.get(target) {
+            let resolved_target = if target == "self" {
+                current_entity
+            } else {
+                Some(target.as_str())
+            };
+            if let (Some(d), Some(target_name)) = (doc, resolved_target) {
+                if let Some(target_ent) = d.entities.get(target_name) {
                     let col = match target_field.as_deref() {
                         Some(name) => target_ent.fields.get(name),
                         None => target_ent.primary_key(),
@@ -613,7 +623,7 @@ fn resolve_reference_sql_type(
                             &field.type_expr,
                             dialect,
                             Some(d),
-                            Some(target),
+                            Some(target_name),
                             depth + 1,
                         );
                     }
@@ -1594,5 +1604,42 @@ mod tests {
                 "unexpected error for {invalid:?}: {err:?}"
             );
         }
+    }
+
+    #[test]
+    fn test_belongs_to_self_resolves_pk_sql_type() {
+        let mut doc = DdlDocument::new("tree");
+        let mut node = Entity::new("Node");
+        node.fields.insert(
+            "id".into(),
+            Field::new("id", TypeExpr::Primitive(PrimitiveType::Uuid))
+                .with_decorators(vec![Decorator::Primary]),
+        );
+        node.fields.insert(
+            "parent_id".into(),
+            Field::new(
+                "parent_id",
+                TypeExpr::Reference(ReferenceType::BelongsTo {
+                    target: "self".into(),
+                    target_field: None,
+                    optional: true,
+                }),
+            ),
+        );
+        doc.entities.insert("Node".into(), node);
+
+        let mut ds = GeneratedDataSet::new();
+        let ed = EntityData::new("Node", vec!["id".into(), "parent_id".into()]);
+        ds.entities.insert("Node".into(), ed);
+
+        let mut buf = Vec::new();
+        SqlWriter::new(SqlDialect::Postgres)
+            .write_with_options(&ds, Some(&doc), &mut buf, &WriteOptions::default())
+            .unwrap();
+        let sql = String::from_utf8(buf).unwrap();
+        assert!(
+            sql.contains("\"parent_id\" UUID"),
+            "expected BelongsTo(self) to resolve to UUID, got:\n{sql}"
+        );
     }
 }

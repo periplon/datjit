@@ -55,7 +55,7 @@ impl Default for GeneratedDataSet {
 }
 
 /// Port for generating data from a parsed DDL document.
-pub trait DataGenerator {
+pub trait DataGenerator: Send + Sync {
     /// Generate data using explicit runtime options.
     fn generate_with_options(
         &self,

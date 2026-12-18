@@ -8,7 +8,6 @@ description = "Interactive and scripted REPL for datjit"
 
 [dependencies]
 datjit.workspace = true
-datjit-core.workspace = true
 rustyline = "19"
 
 [dev-dependencies]

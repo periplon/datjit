@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 /// Runtime value produced by generators.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Value {
     Null,
     Bool(bool),
@@ -74,6 +74,15 @@ impl Value {
         }
     }
 
+    /// Recursively unwrap nested [`Value::Ref`] wrappers to the underlying value.
+    pub fn unwrap_ref(&self) -> &Value {
+        let mut cur = self;
+        while let Value::Ref(_, inner) = cur {
+            cur = inner;
+        }
+        cur
+    }
+
     /// Convert to a display string for output formats.
     pub fn to_output_string(&self) -> String {
         match self {
@@ -88,7 +97,7 @@ impl Value {
             | Value::Time(s)
             | Value::Duration(s)
             | Value::Uuid(s) => s.clone(),
-            Value::Bytes(b) => serde_json::to_string(b).unwrap_or_default(),
+            Value::Bytes(b) => format_bytes_array(b),
             Value::List(items) => {
                 let inner: Vec<String> = items.iter().map(|v| v.to_output_string()).collect();
                 format!("[{}]", inner.join(", "))
@@ -115,6 +124,55 @@ impl fmt::Display for Value {
     }
 }
 
+#[inline]
+fn canonical_f64_bits(n: f64) -> u64 {
+    if n == 0.0 {
+        0.0_f64.to_bits()
+    } else if n.is_nan() {
+        f64::NAN.to_bits()
+    } else {
+        n.to_bits()
+    }
+}
+
+fn format_bytes_array(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(bytes.len().saturating_mul(4).saturating_add(2));
+    out.push('[');
+    for (i, byte) in bytes.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        let _ = write!(out, "{byte}");
+    }
+    out.push(']');
+    out
+}
+
+impl PartialEq for Value {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Value::Null, Value::Null) => true,
+            (Value::Bool(a), Value::Bool(b)) => a == b,
+            (Value::Int(a), Value::Int(b)) => a == b,
+            (Value::Float(a), Value::Float(b)) => canonical_f64_bits(*a) == canonical_f64_bits(*b),
+            (Value::Decimal(a), Value::Decimal(b)) => a == b,
+            (Value::String(a), Value::String(b)) => a == b,
+            (Value::DateTime(a), Value::DateTime(b)) => a == b,
+            (Value::Date(a), Value::Date(b)) => a == b,
+            (Value::Time(a), Value::Time(b)) => a == b,
+            (Value::Duration(a), Value::Duration(b)) => a == b,
+            (Value::Uuid(a), Value::Uuid(b)) => a == b,
+            (Value::Bytes(a), Value::Bytes(b)) => a == b,
+            (Value::List(a), Value::List(b)) => a == b,
+            (Value::Map(a), Value::Map(b)) => a == b,
+            (Value::Tuple(a), Value::Tuple(b)) => a == b,
+            (Value::Ref(e1, pk1), Value::Ref(e2, pk2)) => e1 == e2 && pk1 == pk2,
+            _ => false,
+        }
+    }
+}
+
 impl Eq for Value {}
 
 impl std::hash::Hash for Value {
@@ -124,7 +182,7 @@ impl std::hash::Hash for Value {
             Value::Null => {}
             Value::Bool(b) => b.hash(state),
             Value::Int(n) => n.hash(state),
-            Value::Float(n) => n.to_bits().hash(state),
+            Value::Float(n) => canonical_f64_bits(*n).hash(state),
             Value::Decimal(d) => d.hash(state),
             Value::String(s) => s.hash(state),
             Value::DateTime(s)
@@ -206,5 +264,44 @@ mod tests {
         set.insert(Value::Decimal(Decimal::new(1234, 2)));
         set.insert(Value::Decimal(Decimal::new(1234, 2)));
         assert_eq!(set.len(), 2);
+    }
+
+    #[test]
+    fn test_float_eq_and_hash_soundness() {
+        use std::collections::HashSet;
+
+        assert_eq!(Value::Float(0.0), Value::Float(-0.0));
+        assert_eq!(Value::Float(f64::NAN), Value::Float(f64::NAN));
+        assert_eq!(
+            Value::Float(f64::NAN),
+            Value::Float(f64::from_bits(0x7ff8_0000_0000_0001))
+        );
+
+        let mut set = HashSet::new();
+        set.insert(Value::Float(0.0));
+        set.insert(Value::Float(-0.0));
+        set.insert(Value::Float(f64::NAN));
+        set.insert(Value::Float(f64::from_bits(0x7ff8_0000_0000_0001)));
+        set.insert(Value::Float(1.5));
+        assert_eq!(set.len(), 3);
+        assert!(set.contains(&Value::Float(0.0)));
+        assert!(set.contains(&Value::Float(-0.0)));
+        assert!(set.contains(&Value::Float(f64::NAN)));
+    }
+
+    #[test]
+    fn test_bytes_output_string_and_unwrap_ref() {
+        assert_eq!(Value::Bytes(vec![]).to_output_string(), "[]");
+        assert_eq!(
+            Value::Bytes(vec![1, 2, 255]).to_output_string(),
+            "[1,2,255]"
+        );
+
+        let nested = Value::Ref(
+            "A".into(),
+            Box::new(Value::Ref("B".into(), Box::new(Value::Int(7)))),
+        );
+        assert_eq!(nested.unwrap_ref(), &Value::Int(7));
+        assert_eq!(Value::Int(7).unwrap_ref(), &Value::Int(7));
     }
 }
