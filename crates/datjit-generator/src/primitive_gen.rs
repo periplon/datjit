@@ -333,6 +333,14 @@ pub fn generate_primitive(prim: &PrimitiveType, rng: &mut impl Rng) -> Value {
                 _ => Value::Bool(rng.gen_bool(0.5)),
             }
         }
+
+        PrimitiveType::Json => Value::Map(vec![
+            (
+                "key".to_string(),
+                Value::String(format!("val_{}", rng.gen_range(0..1000))),
+            ),
+            ("value".to_string(), Value::Int(rng.gen_range(0..100))),
+        ]),
     }
 }
 

@@ -39,6 +39,7 @@ thiserror = "2.0"
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1.6", features = ["v4", "serde"] }
 indexmap = { version = "2.1", features = ["serde"] }
+rust_decimal = { version = "1.36", default-features = false, features = ["std", "serde-with-str"] }
 
 # Random generation
 rand = "0.8"

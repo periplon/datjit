@@ -107,6 +107,8 @@ fn value_to_json(value: &Value) -> serde_json::Value {
         Value::Float(n) => serde_json::Number::from_f64(*n)
             .map(serde_json::Value::Number)
             .unwrap_or(serde_json::Value::Null),
+        Value::Decimal(d) => serde_json::from_str(&d.to_string())
+            .unwrap_or_else(|_| serde_json::Value::String(d.to_string())),
         Value::String(s) => serde_json::Value::String(s.clone()),
         Value::DateTime(s)
         | Value::Date(s)

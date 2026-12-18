@@ -85,7 +85,9 @@ pub fn run(args: InspectArgs) -> Result<()> {
                 TypeExpr::Reference(ReferenceType::BelongsTo { target, .. }) => {
                     Some(target.clone())
                 }
-                TypeExpr::Reference(ReferenceType::ManyToMany { target }) => Some(target.clone()),
+                TypeExpr::Reference(ReferenceType::ManyToMany { target, .. }) => {
+                    Some(target.clone())
+                }
                 _ => None,
             })
             .collect();

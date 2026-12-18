@@ -15,6 +15,14 @@ pub fn evaluate_derived(
 
         Expression::FieldRef(path) => resolve_field_ref(path, row, all_data),
 
+        Expression::List(items) => {
+            let evaluated: Result<Vec<Value>, _> = items
+                .iter()
+                .map(|item| evaluate_derived(item, row, all_data))
+                .collect();
+            Ok(Value::List(evaluated?))
+        }
+
         Expression::BinaryOp { left, op, right } => {
             let lval = evaluate_derived(left, row, all_data)?;
             let rval = evaluate_derived(right, row, all_data)?;

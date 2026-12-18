@@ -19,6 +19,7 @@ pub fn rule_applies_to_entity(rule: &Rule, entity_name: &str) -> bool {
             paths.iter().any(|p| field_path_starts_with(p, entity_name))
         }
         RuleExpression::CountConstraint { path, .. } => field_path_starts_with(path, entity_name),
+        RuleExpression::Expr(_) => true,
         RuleExpression::CrossRow { entity, .. } => entity == entity_name,
     }
 }
@@ -34,6 +35,7 @@ fn expr_applies_to_entity(expr: &RuleExpression, entity_name: &str) -> bool {
             paths.iter().any(|p| field_path_starts_with(p, entity_name))
         }
         RuleExpression::CountConstraint { path, .. } => field_path_starts_with(path, entity_name),
+        RuleExpression::Expr(_) => true,
         RuleExpression::CrossRow { entity, .. } => entity == entity_name,
     }
 }
@@ -81,6 +83,7 @@ fn evaluate_expression(
         RuleExpression::Aggregate { .. }
         | RuleExpression::UniqueComposite(_)
         | RuleExpression::CountConstraint { .. }
+        | RuleExpression::Expr(_)
         | RuleExpression::CrossRow { .. } => true,
     }
 }
@@ -351,6 +354,7 @@ mod tests {
             },
             modifier: RuleModifier::Strict,
             message: None,
+            raw_expr: None,
         };
 
         let row = make_row(vec![("status", Value::String("done".into()))]);
@@ -369,6 +373,7 @@ mod tests {
             },
             modifier: RuleModifier::Strict,
             message: None,
+            raw_expr: None,
         };
 
         let row = make_row(vec![("status", Value::String("pending".into()))]);
@@ -387,6 +392,7 @@ mod tests {
             },
             modifier: RuleModifier::Strict,
             message: None,
+            raw_expr: None,
         };
 
         let row = make_row(vec![("total", Value::Int(42))]);
@@ -413,6 +419,7 @@ mod tests {
             },
             modifier: RuleModifier::Strict,
             message: None,
+            raw_expr: None,
         };
 
         // Condition met, consequent satisfied
@@ -448,6 +455,7 @@ mod tests {
             },
             modifier: RuleModifier::Probability(0.0), // 0% chance of enforcement
             message: None,
+            raw_expr: None,
         };
 
         // Rule is violated but probability is 0, so it should pass
@@ -469,6 +477,7 @@ mod tests {
             },
             modifier: RuleModifier::Strict,
             message: None,
+            raw_expr: None,
         };
 
         assert!(rule_applies_to_entity(&rule, "Task"));
@@ -485,6 +494,7 @@ mod tests {
             },
             modifier: RuleModifier::Strict,
             message: None,
+            raw_expr: None,
         };
 
         let row = make_row(vec![("status", Value::String("pending".into()))]);
@@ -505,6 +515,7 @@ mod tests {
             },
             modifier: RuleModifier::Warn,
             message: None,
+            raw_expr: None,
         };
 
         let row = make_row(vec![("status", Value::String("pending".into()))]);

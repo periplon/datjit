@@ -1,3 +1,5 @@
+use rust_decimal::prelude::ToPrimitive;
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -8,6 +10,8 @@ pub enum Value {
     Bool(bool),
     Int(i64),
     Float(f64),
+    /// Fixed-point decimal preserving exact scale representation.
+    Decimal(Decimal),
     String(String),
     DateTime(String), // ISO 8601 string representation
     Date(String),     // ISO 8601 date string
@@ -50,6 +54,15 @@ impl Value {
         match self {
             Value::Float(n) => Some(*n),
             Value::Int(n) => Some(*n as f64),
+            Value::Decimal(d) => d.to_f64(),
+            _ => None,
+        }
+    }
+
+    pub fn as_decimal(&self) -> Option<Decimal> {
+        match self {
+            Value::Decimal(d) => Some(*d),
+            Value::Int(n) => Some(Decimal::from(*n)),
             _ => None,
         }
     }
@@ -68,19 +81,14 @@ impl Value {
             Value::Bool(b) => b.to_string(),
             Value::Int(n) => n.to_string(),
             Value::Float(n) => format!("{n:.2}"),
+            Value::Decimal(d) => d.to_string(),
             Value::String(s) => s.clone(),
             Value::DateTime(s)
             | Value::Date(s)
             | Value::Time(s)
             | Value::Duration(s)
             | Value::Uuid(s) => s.clone(),
-            Value::Bytes(b) => {
-                use serde::Serialize;
-                let mut buf = Vec::new();
-                let mut ser = serde_json::Serializer::new(&mut buf);
-                b.serialize(&mut ser).unwrap();
-                String::from_utf8(buf).unwrap()
-            }
+            Value::Bytes(b) => serde_json::to_string(b).unwrap_or_default(),
             Value::List(items) => {
                 let inner: Vec<String> = items.iter().map(|v| v.to_output_string()).collect();
                 format!("[{}]", inner.join(", "))
@@ -117,6 +125,7 @@ impl std::hash::Hash for Value {
             Value::Bool(b) => b.hash(state),
             Value::Int(n) => n.hash(state),
             Value::Float(n) => n.to_bits().hash(state),
+            Value::Decimal(d) => d.hash(state),
             Value::String(s) => s.hash(state),
             Value::DateTime(s)
             | Value::Date(s)
@@ -143,6 +152,7 @@ impl std::hash::Hash for Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::str::FromStr;
 
     #[test]
     fn test_null() {
@@ -167,6 +177,12 @@ mod tests {
         let v = Value::Float(12.5);
         assert_eq!(v.as_f64(), Some(12.5));
         assert!(v.as_i64().is_none());
+
+        let d = Decimal::from_str("19.90").unwrap();
+        let v = Value::Decimal(d);
+        assert_eq!(v.as_decimal(), Some(d));
+        assert_eq!(v.as_f64(), Some(19.9));
+        assert_eq!(v.to_output_string(), "19.90");
     }
 
     #[test]
@@ -187,6 +203,8 @@ mod tests {
         let mut set = HashSet::new();
         set.insert(Value::Int(42));
         set.insert(Value::Int(42));
-        assert_eq!(set.len(), 1);
+        set.insert(Value::Decimal(Decimal::new(1234, 2)));
+        set.insert(Value::Decimal(Decimal::new(1234, 2)));
+        assert_eq!(set.len(), 2);
     }
 }

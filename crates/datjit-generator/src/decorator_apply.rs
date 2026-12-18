@@ -1,5 +1,5 @@
 use datjit_core::error::DatjitError;
-use datjit_core::model::decorator::{Decorator, LiteralValue, RangeValue};
+use datjit_core::model::decorator::{BoundTarget, Decorator, LiteralValue, RangeValue};
 use datjit_core::model::entity::Field;
 use datjit_core::value::Value;
 use rand::Rng;
@@ -74,7 +74,7 @@ pub fn apply_decorators(
                         )?;
                     }
                     Decorator::Min {
-                        value: min_val,
+                        value: BoundTarget::Literal(min_val),
                         exclusive,
                     } => {
                         val = apply_min(val, min_val, *exclusive)?;
@@ -82,7 +82,7 @@ pub fn apply_decorators(
                         val = snap_up_to_multiple(val, step);
                     }
                     Decorator::Max {
-                        value: max_val,
+                        value: BoundTarget::Literal(max_val),
                         exclusive,
                     } => {
                         val = apply_max(val, max_val, *exclusive)?;
@@ -105,11 +105,11 @@ fn apply_single_decorator(
 ) -> Result<Value, DatjitError> {
     match decorator {
         Decorator::Min {
-            value: range_val,
+            value: BoundTarget::Literal(range_val),
             exclusive,
         } => apply_min(value, range_val, *exclusive),
         Decorator::Max {
-            value: range_val,
+            value: BoundTarget::Literal(range_val),
             exclusive,
         } => apply_max(value, range_val, *exclusive),
         Decorator::Range {
@@ -452,7 +452,7 @@ mod tests {
         let field = make_field(
             "age",
             vec![Decorator::Min {
-                value: RangeValue::Int(0),
+                value: BoundTarget::Literal(RangeValue::Int(0)),
                 exclusive: false,
             }],
         );
@@ -469,7 +469,7 @@ mod tests {
         let field = make_field(
             "age",
             vec![Decorator::Min {
-                value: RangeValue::Int(0),
+                value: BoundTarget::Literal(RangeValue::Int(0)),
                 exclusive: true,
             }],
         );
@@ -483,7 +483,7 @@ mod tests {
         let field = make_field(
             "score",
             vec![Decorator::Max {
-                value: RangeValue::Int(100),
+                value: BoundTarget::Literal(RangeValue::Int(100)),
                 exclusive: false,
             }],
         );
@@ -497,7 +497,7 @@ mod tests {
         let field = make_field(
             "score",
             vec![Decorator::Max {
-                value: RangeValue::Int(100),
+                value: BoundTarget::Literal(RangeValue::Int(100)),
                 exclusive: true,
             }],
         );

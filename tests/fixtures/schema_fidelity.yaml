@@ -1,0 +1,45 @@
+domain: schema_fidelity
+version: 0.1.0
+seed: 42
+locale: en-US
+
+# Exercises the five schema-fidelity primitives together on a procurement-shaped
+# schema (see docs/superpowers/specs/2026-07-08-schema-fidelity-primitives-design.md):
+#   F1 @render(text)        — netamount / supervisorauthamt as strings
+#   F2 @lookup(ref, field)  — supervisorname copied from the referenced User
+#   F3 ->Entity.field       — requester joins on User.custom_userid (business key)
+#      @coverage(all)       — every Plant is referenced by a PurchaseOrder
+#   F4 @after / @min        — delivery after creation; authamt >= netamount
+#   F5 @map                 — commodity label keyed on the material short code
+
+volume:
+  User: 8
+  Plant: 4
+  Material: 6
+  PurchaseOrder: 12
+
+entities:
+  User:
+    id: uuid @primary
+    custom_userid: string @pattern("U-{0000}") @unique
+    displayname: person.full
+
+  Plant:
+    id: uuid @primary
+    plant_code: string @pattern("PL-{000}") @unique
+
+  Material:
+    id: uuid @primary
+    shorttext: enum(ELEC, FOOD, TOOL, MISC)
+    commodity: string @map(shorttext, ELEC=Electronics, FOOD=Groceries, TOOL=Hardware, default=General)
+
+  PurchaseOrder:
+    id: uuid @primary
+    supervisorid: ->User
+    supervisorname: string @lookup(supervisorid, displayname)
+    requester: ->User.custom_userid
+    plant: ->Plant @coverage(all)
+    creation: date @range(2024-01-01..2024-06-30)
+    delivery: date @after(creation, 3..60) @render(text)
+    netamount: int @range(50..250000) @dist(lognormal) @render(text)
+    supervisorauthamt: int @range(50..250000) @min(netamount) @render(text)

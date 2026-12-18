@@ -181,6 +181,7 @@ fn value_to_sql(value: &Value) -> String {
         Value::Bool(b) => if *b { "TRUE" } else { "FALSE" }.to_string(),
         Value::Int(n) => n.to_string(),
         Value::Float(n) => format!("{n}"),
+        Value::Decimal(d) => d.to_string(),
         Value::String(s) => escape_sql_string(s),
         Value::DateTime(s)
         | Value::Date(s)
@@ -251,6 +252,11 @@ fn value_to_sql_type(value: &Value, dialect: SqlDialect) -> String {
         Value::Float(_) => match dialect {
             SqlDialect::Postgres => "DOUBLE PRECISION".to_string(),
             SqlDialect::Mysql => "DOUBLE".to_string(),
+            SqlDialect::Sqlite => "REAL".to_string(),
+        },
+        Value::Decimal(_) => match dialect {
+            SqlDialect::Postgres => "NUMERIC".to_string(),
+            SqlDialect::Mysql => "DECIMAL(18, 6)".to_string(),
             SqlDialect::Sqlite => "REAL".to_string(),
         },
         Value::String(_) => "TEXT".to_string(),

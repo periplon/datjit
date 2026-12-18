@@ -95,7 +95,7 @@ pub fn run(args: GenerateArgs) -> Result<()> {
             .collect();
         for name in to_remove {
             doc.entities.shift_remove(&name);
-            doc.volume.remove(&name);
+            doc.volume.shift_remove(&name);
         }
     }
 
@@ -125,7 +125,7 @@ pub fn run(args: GenerateArgs) -> Result<()> {
                         datjit_core::types::ReferenceType::BelongsTo { target, .. },
                     ) => Some(target.clone()),
                     datjit_core::types::TypeExpr::Reference(
-                        datjit_core::types::ReferenceType::ManyToMany { target },
+                        datjit_core::types::ReferenceType::ManyToMany { target, .. },
                     ) => Some(target.clone()),
                     _ => None,
                 })
@@ -226,7 +226,7 @@ fn collect_entity_deps(
                         queue.push(target.clone());
                     }
                     datjit_core::types::TypeExpr::Reference(
-                        datjit_core::types::ReferenceType::ManyToMany { target },
+                        datjit_core::types::ReferenceType::ManyToMany { target, .. },
                     ) => {
                         queue.push(target.clone());
                     }

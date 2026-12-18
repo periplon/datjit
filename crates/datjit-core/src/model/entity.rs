@@ -5,6 +5,28 @@ use super::decorator::Decorator;
 use super::trigger::Trigger;
 use crate::types::TypeExpr;
 
+/// Origin of an entity index definition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IndexSource {
+    Manual,
+    Inferred,
+}
+
+/// An index definition on an entity (either declared via `_indexes` or inferred during normalization).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Index {
+    pub name: String,
+    pub fields: Vec<String>,
+    #[serde(default)]
+    pub unique: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub where_clause: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    pub source: IndexSource,
+}
+
 /// An entity definition from the `entities:` section.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Entity {
@@ -17,6 +39,9 @@ pub struct Entity {
     pub coherence_groups: IndexMap<String, Vec<String>>,
     /// Triggers from `_triggers`
     pub triggers: Vec<Trigger>,
+    /// Manual (`_indexes`) and inferred indexes
+    #[serde(default)]
+    pub indexes: Vec<Index>,
 }
 
 /// A field within an entity.
@@ -27,6 +52,12 @@ pub struct Field {
     pub decorators: Vec<Decorator>,
     pub label: Option<String>,
     pub description: Option<String>,
+    /// Synthetic companion discriminator field name for polymorphic references.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discriminator: Option<String>,
+    /// Source polymorphic reference field name if this field is a synthetic discriminator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discriminator_for: Option<String>,
 }
 
 impl Entity {
@@ -37,6 +68,7 @@ impl Entity {
             fields: IndexMap::new(),
             coherence_groups: IndexMap::new(),
             triggers: Vec::new(),
+            indexes: Vec::new(),
         }
     }
 
@@ -57,9 +89,11 @@ impl Entity {
 
     /// Get the primary key field, if any.
     pub fn primary_key(&self) -> Option<&Field> {
-        self.fields
-            .values()
-            .find(|f| f.decorators.iter().any(|d| matches!(d, Decorator::Primary)))
+        self.fields.values().find(|f| {
+            f.decorators
+                .iter()
+                .any(|d| matches!(d, Decorator::Primary | Decorator::Id))
+        })
     }
 }
 
@@ -71,6 +105,8 @@ impl Field {
             decorators: Vec::new(),
             label: None,
             description: None,
+            discriminator: None,
+            discriminator_for: None,
         }
     }
 
@@ -91,13 +127,13 @@ impl Field {
     pub fn is_primary(&self) -> bool {
         self.decorators
             .iter()
-            .any(|d| matches!(d, Decorator::Primary))
+            .any(|d| matches!(d, Decorator::Primary | Decorator::Id))
     }
 
     pub fn is_unique(&self) -> bool {
         self.decorators
             .iter()
-            .any(|d| matches!(d, Decorator::Unique | Decorator::Primary))
+            .any(|d| matches!(d, Decorator::Unique | Decorator::Primary | Decorator::Id))
     }
 
     pub fn is_optional(&self) -> bool {
@@ -123,6 +159,12 @@ impl Field {
             .iter()
             .any(|d| matches!(d, Decorator::DefaultChain { .. }))
     }
+
+    pub fn is_internal(&self) -> bool {
+        self.decorators
+            .iter()
+            .any(|d| matches!(d, Decorator::Internal))
+    }
 }
 
 #[cfg(test)]
@@ -136,6 +178,7 @@ mod tests {
         assert_eq!(e.name, "User");
         assert!(e.fields.is_empty());
         assert!(e.meta.is_empty());
+        assert!(e.indexes.is_empty());
     }
 
     #[test]

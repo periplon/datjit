@@ -1,0 +1,21 @@
+domain: test_json_type
+version: 0.1.0
+seed: 42
+
+volume:
+  Event: 12
+
+entities:
+  Event:
+    id: uuid @primary
+    # Free-form JSON blob via the `json` keyword.
+    payload: json
+    # `object` alias of the same primitive.
+    metadata: object
+    # List of free-form JSON values. @count keeps it non-empty so the golden
+    # faithfully records a populated array rather than an empty one.
+    samples: "[json] @count(2..4)"
+    # Map from string keys to free-form JSON values.
+    attributes: "{string: json}"
+    # Nullable JSON.
+    extra: json?
