@@ -1,4 +1,5 @@
 pub mod csv_writer;
+pub mod encode;
 pub mod json_writer;
 pub mod ndjson_writer;
 pub mod sql_writer;

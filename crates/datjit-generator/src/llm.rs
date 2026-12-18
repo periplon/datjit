@@ -73,9 +73,13 @@ pub fn build_llm_request(
     }
     let mut req = LlmRequest::new(prompt);
     if let Some(cfg) = config {
+        req.provider = cfg.provider.clone();
+        req.endpoint = cfg.endpoint.clone();
+        req.api_key = cfg.api_key.clone();
         req.model = cfg.model.clone();
         req.temperature = cfg.temperature;
         req.max_tokens = cfg.max_tokens;
+        req.timeout_secs = cfg.timeout_secs;
     }
     if let Some(model) = &overrides.model {
         req.model = Some(model.clone());

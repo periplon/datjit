@@ -490,6 +490,7 @@ dependencies = [
  "csv",
  "datjit-core",
  "flate2",
+ "indexmap",
  "quick-xml 0.37.5",
  "rand 0.8.8",
  "rand_chacha 0.3.1",
@@ -518,12 +519,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "datjit-llm"
+version = "0.1.0"
+dependencies = [
+ "datjit-core",
+ "reqwest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "datjit-output"
 version = "0.1.0"
 dependencies = [
  "csv",
  "datjit-core",
  "indexmap",
+ "rust_decimal",
+ "serde",
  "serde_json",
  "serde_yaml",
 ]

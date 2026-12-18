@@ -1,114 +1,167 @@
-use std::collections::HashMap;
-use std::path::PathBuf;
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
 
 use datjit_core::error::DatjitError;
-use datjit_core::ports::corpus::CorpusProvider;
+use datjit_core::ports::corpus::{CorpusEntry, CorpusProvider};
 use datjit_core::types::SemanticType;
 use datjit_core::value::Value;
 use rand::Rng;
 
 use crate::embedded;
+use crate::overlay::{
+    corpus_filename, default_overlay_dir, effective_weight, parse_overlay_entries,
+    sample_weighted_entries, valid_locale, valid_overlay_key,
+};
 
-/// Corpus registry that provides data for semantic type generation.
-/// Loads external JSON corpus files from `~/.datjit/corpus/` when available,
-/// falling back to the embedded minimal corpus.
-pub struct CorpusRegistry {
-    locale: String,
-    #[allow(dead_code)]
-    corpus_dir: Option<PathBuf>,
-    cache: HashMap<String, serde_json::Value>,
-}
-
-/// List of corpus files to preload when the corpus directory exists.
-const CORPUS_FILES: &[&str] = &[
-    "en-US/person_first.json",
-    "en-US/person_last.json",
-    "en-US/cities.json",
-    "en-US/postal_codes.json",
-    "shared/countries.json",
-    "shared/admin1.json",
-    "shared/timezones.json",
-    "shared/job_titles.json",
-    "shared/companies.json",
-    "shared/products.json",
-    "shared/currencies.json",
-    "shared/credit_card_bins.json",
-    "shared/phone_formats.json",
-    "shared/mime_types.json",
-    "shared/mac_vendors.json",
-    "shared/color_names.json",
-    "shared/airports.json",
-    "shared/airlines.json",
-    "shared/tlds.json",
-    "shared/accounting_plans.json",
-    // Odoo ERP reference data
-    "shared/erp_countries.json",
-    "shared/erp_states.json",
-    "shared/erp_currencies.json",
-    "shared/erp_uom.json",
-    "shared/erp_payment_terms.json",
-    "shared/erp_incoterms.json",
-    "shared/erp_tax_rates.json",
-    "shared/erp_account_types.json",
-    // Ecommerce datasets
-    "shared/instacart_aisles.json",
-    "shared/instacart_departments.json",
-    "shared/instacart_products.json",
-    "shared/uk_retail_products.json",
-    // Taxonomy sources (Batch 7+8)
-    "shared/naics_codes.json",
-    "shared/isic_codes.json",
-    "shared/sic_codes.json",
-    "shared/unspsc_codes.json",
-    "shared/hs_codes.json",
-    "shared/mcc_codes.json",
-    "shared/cip_codes.json",
-    "shared/isced_codes.json",
-    "shared/elf_codes.json",
-    "shared/lei_registry.json",
-    "shared/cofog_codes.json",
-    "shared/cpv_codes.json",
-    "shared/dewey_codes.json",
-    "shared/atc_codes.json",
-    "shared/mesh_terms.json",
-    "shared/un_m49.json",
-    "shared/iso_3166_2.json",
-    "shared/swift_bic.json",
-    "shared/ncbi_taxonomy.json",
-    "shared/ipcc_categories.json",
-    // Media sources (Batch 9)
-    "shared/musicbrainz_artists.json",
-    "shared/discogs_artists.json",
-    "shared/discogs_labels.json",
-    "shared/openlibrary_books.json",
-    "shared/imdb_titles.json",
-    "shared/imdb_names.json",
-    // Product catalog sources (Batch 10)
-    "shared/beauty_products.json",
-    "shared/consumer_products.json",
-    "shared/pubchem_compounds.json",
+/// Canonical embedded corpus keys exposed by [`CorpusRegistry::keys`] and [`CorpusRegistry::list`].
+const EMBEDDED_KEYS: &[&str] = &[
+    "address.cities",
+    "address.countries",
+    "address.states",
+    "address.streets",
+    "address.zip_prefixes",
+    "color.names",
+    "company.catch_phrases",
+    "company.industries",
+    "company.names",
+    "email_domains",
+    "file.extensions",
+    "job.departments",
+    "job.titles",
+    "mime.types",
+    "person.bios",
+    "person.first_names",
+    "person.last_names",
+    "person.prefixes",
+    "person.suffixes",
+    "person.usernames",
+    "phone_area_codes",
+    "product.descriptions",
+    "product.titles",
+    "text.paragraphs",
+    "text.sentences",
+    "text.words",
+    "timezones",
 ];
 
+/// Thread-safe lazy loader for structured built-in corpus JSON array files.
+struct LazyJsonArrayCache {
+    base_dir: Option<PathBuf>,
+    entries: RwLock<HashMap<String, Option<Arc<Vec<serde_json::Value>>>>>,
+}
+
+impl LazyJsonArrayCache {
+    fn new(base_dir: Option<PathBuf>) -> Self {
+        Self {
+            base_dir,
+            entries: RwLock::new(HashMap::new()),
+        }
+    }
+
+    fn get(&self, rel_path: &str) -> Option<Arc<Vec<serde_json::Value>>> {
+        if let Ok(guard) = self.entries.read() {
+            if let Some(cached) = guard.get(rel_path) {
+                return cached.clone();
+            }
+        }
+        let loaded = self.base_dir.as_ref().and_then(|dir| {
+            let path = dir.join(rel_path);
+            let data = std::fs::read_to_string(&path).ok()?;
+            let value = serde_json::from_str::<serde_json::Value>(&data).ok()?;
+            value.as_array().cloned().map(Arc::new)
+        });
+        if let Ok(mut guard) = self.entries.write() {
+            guard.insert(rel_path.to_string(), loaded.clone());
+        }
+        loaded
+    }
+}
+
+/// Corpus registry that provides data for semantic type generation.
+///
+/// Lazily loads arbitrary overlay JSON files and downloaded structured corpus datasets
+/// from the configured overlay directory (defaulting to [`default_overlay_dir`]),
+/// falling back to the rich embedded corpus for zero-config offline operation.
+pub struct CorpusRegistry {
+    locale: String,
+    overlay_dir: Option<PathBuf>,
+    raw_cache: LazyJsonArrayCache,
+    overlay_cache: RwLock<HashMap<String, Option<Arc<Vec<CorpusEntry>>>>>,
+}
+
 impl CorpusRegistry {
+    /// Construct a registry bound to `locale` using [`default_overlay_dir`] with lazy loading.
     pub fn new(locale: &str) -> Self {
-        let corpus_dir = crate::updater::default_corpus_dir();
-        let mut cache = HashMap::new();
-        let dir_exists = corpus_dir.exists();
-        if dir_exists {
-            for file in CORPUS_FILES {
-                let path = corpus_dir.join(file);
-                if let Ok(data) = std::fs::read_to_string(&path) {
-                    if let Ok(value) = serde_json::from_str(&data) {
-                        cache.insert(file.to_string(), value);
-                    }
+        Self::with_overlay_dir(locale, default_overlay_dir())
+    }
+
+    /// Construct a registry bound to `locale` reading overlays from an explicit `overlay_dir`.
+    pub fn with_overlay_dir(locale: &str, overlay_dir: impl Into<PathBuf>) -> Self {
+        let dir = overlay_dir.into();
+        Self {
+            locale: locale.to_string(),
+            overlay_dir: Some(dir.clone()),
+            raw_cache: LazyJsonArrayCache::new(Some(dir)),
+            overlay_cache: RwLock::new(HashMap::new()),
+        }
+    }
+
+    /// Construct a purely embedded registry that performs zero filesystem reads.
+    pub fn embedded_only(locale: &str) -> Self {
+        Self {
+            locale: locale.to_string(),
+            overlay_dir: None,
+            raw_cache: LazyJsonArrayCache::new(None),
+            overlay_cache: RwLock::new(HashMap::new()),
+        }
+    }
+
+    /// Active overlay directory, if enabled.
+    pub fn overlay_dir(&self) -> Option<&Path> {
+        self.overlay_dir.as_deref()
+    }
+
+    /// Lazily load and cache normalized overlay entries for `(locale, key)`.
+    fn load_overlay_entries(&self, locale: &str, key: &str) -> Option<Arc<Vec<CorpusEntry>>> {
+        let dir = self.overlay_dir.as_ref()?;
+        if !valid_overlay_key(key) {
+            return None;
+        }
+        let effective_locale = if locale.is_empty() {
+            self.locale.as_str()
+        } else {
+            locale
+        };
+        let cache_key = format!("{effective_locale}\0{key}");
+        if let Ok(guard) = self.overlay_cache.read() {
+            if let Some(cached) = guard.get(&cache_key) {
+                return cached.clone();
+            }
+        }
+
+        let loaded = read_overlay_entries(dir, effective_locale, key).map(Arc::new);
+        if let Ok(mut guard) = self.overlay_cache.write() {
+            guard.insert(cache_key, loaded.clone());
+        }
+        loaded
+    }
+
+    /// Sample a weighted string from the first matching overlay key in `candidates`.
+    fn sample_overlay_any(
+        &self,
+        locale: &str,
+        candidates: &[&str],
+        rng: &mut dyn rand::RngCore,
+    ) -> Option<String> {
+        for &key in candidates {
+            if let Some(entries) = self.load_overlay_entries(locale, key) {
+                if let Some(val) = sample_weighted_entries(&entries, rng) {
+                    return Some(val);
                 }
             }
         }
-        Self {
-            locale: locale.to_string(),
-            corpus_dir: if dir_exists { Some(corpus_dir) } else { None },
-            cache,
-        }
+        None
     }
 
     /// Try to sample an accounting plan entry from the external corpus.
@@ -120,7 +173,7 @@ impl CorpusRegistry {
         level: u64,
         rng: &mut dyn rand::RngCore,
     ) -> Option<(String, String, String)> {
-        let arr = self.cache.get("shared/accounting_plans.json")?.as_array()?;
+        let arr = self.raw_cache.get("shared/accounting_plans.json")?;
         let filtered: Vec<_> = arr
             .iter()
             .filter(|v| {
@@ -147,17 +200,130 @@ impl CorpusRegistry {
         Some((code, name, name_en))
     }
 
-    /// Try to sample a first name from the external corpus (weighted).
-    fn sample_first_name_from_corpus(&self, rng: &mut dyn rand::RngCore) -> Option<String> {
-        let arr = self.cache.get("en-US/person_first.json")?.as_array()?;
-        sample_weighted_name(arr, rng)
+    /// Try to sample a first name from overlay or downloaded corpus (weighted).
+    fn sample_first_name_from_corpus(
+        &self,
+        locale: &str,
+        rng: &mut dyn rand::RngCore,
+    ) -> Option<String> {
+        if let Some(val) =
+            self.sample_overlay_any(locale, &["person.first", "person.first_names"], rng)
+        {
+            return Some(val);
+        }
+        if valid_locale(locale) {
+            let loc_path = format!("{locale}/person_first.json");
+            if let Some(arr) = self.raw_cache.get(&loc_path) {
+                if let Some(val) = sample_weighted_name(&arr, rng) {
+                    return Some(val);
+                }
+            }
+        }
+        let arr = self.raw_cache.get("en-US/person_first.json")?;
+        sample_weighted_name(&arr, rng)
     }
 
-    /// Try to sample a last name from the external corpus (weighted).
-    fn sample_last_name_from_corpus(&self, rng: &mut dyn rand::RngCore) -> Option<String> {
-        let arr = self.cache.get("en-US/person_last.json")?.as_array()?;
-        sample_weighted_name(arr, rng)
+    /// Try to sample a last name from overlay or downloaded corpus (weighted).
+    fn sample_last_name_from_corpus(
+        &self,
+        locale: &str,
+        rng: &mut dyn rand::RngCore,
+    ) -> Option<String> {
+        if let Some(val) =
+            self.sample_overlay_any(locale, &["person.last", "person.last_names"], rng)
+        {
+            return Some(val);
+        }
+        if valid_locale(locale) {
+            let loc_path = format!("{locale}/person_last.json");
+            if let Some(arr) = self.raw_cache.get(&loc_path) {
+                if let Some(val) = sample_weighted_name(&arr, rng) {
+                    return Some(val);
+                }
+            }
+        }
+        let arr = self.raw_cache.get("en-US/person_last.json")?;
+        sample_weighted_name(&arr, rng)
     }
+
+    fn discover_overlay_keys(&self) -> Vec<String> {
+        let Some(dir) = self.overlay_dir.as_ref() else {
+            return Vec::new();
+        };
+        let mut reverse = HashMap::new();
+        for &k in EMBEDDED_KEYS {
+            if let Some(stem) = corpus_filename(k).strip_suffix(".json") {
+                reverse.insert(stem.to_string(), k.to_string());
+            }
+        }
+
+        let mut search_dirs = Vec::with_capacity(4);
+        if valid_locale(&self.locale) {
+            search_dirs.push(dir.join(&self.locale));
+        }
+        search_dirs.push(dir.clone());
+        search_dirs.push(dir.join("data"));
+        search_dirs.push(dir.join("shared"));
+
+        let mut discovered = BTreeSet::new();
+        for search_dir in search_dirs {
+            let Ok(read_dir) = std::fs::read_dir(&search_dir) else {
+                continue;
+            };
+            for entry in read_dir.flatten() {
+                let path = entry.path();
+                if !path.is_file() {
+                    continue;
+                }
+                let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                let Some(stem) = file_name.strip_suffix(".json") else {
+                    continue;
+                };
+                let key = if let Some(known) = reverse.get(stem) {
+                    known.clone()
+                } else if stem.contains('.') {
+                    stem.to_string()
+                } else {
+                    stem.replace('_', ".")
+                };
+                if valid_overlay_key(&key)
+                    && self.load_overlay_entries(&self.locale, &key).is_some()
+                {
+                    discovered.insert(key);
+                }
+            }
+        }
+        discovered.into_iter().collect()
+    }
+}
+
+fn read_overlay_entries(dir: &Path, locale: &str, key: &str) -> Option<Vec<CorpusEntry>> {
+    let underscored = corpus_filename(key);
+    let dotted = format!("{key}.json");
+    let mut candidates = Vec::with_capacity(8);
+    if valid_locale(locale) {
+        candidates.push(dir.join(locale).join(&underscored));
+        candidates.push(dir.join(locale).join(&dotted));
+    }
+    candidates.push(dir.join(&underscored));
+    candidates.push(dir.join(&dotted));
+    candidates.push(dir.join("data").join(&underscored));
+    candidates.push(dir.join("data").join(&dotted));
+    candidates.push(dir.join("shared").join(&underscored));
+    candidates.push(dir.join("shared").join(&dotted));
+
+    for path in candidates {
+        if let Ok(raw) = std::fs::read(&path) {
+            if let Ok(entries) = parse_overlay_entries(&raw) {
+                if !entries.is_empty() {
+                    return Some(entries);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Sample from a JSON array using weighted selection on a `weight` field,
@@ -168,10 +334,10 @@ fn sample_weighted_name(arr: &[serde_json::Value], rng: &mut dyn rand::RngCore) 
     }
     let weights: Vec<f64> = arr
         .iter()
-        .map(|v| v.get("weight").and_then(|w| w.as_f64()).unwrap_or(1.0))
+        .map(|v| effective_weight(v.get("weight").and_then(|w| w.as_f64())))
         .collect();
     let total: f64 = weights.iter().sum();
-    if total <= 0.0 {
+    if !total.is_finite() || total <= 0.0 {
         return None;
     }
     let mut roll = rng.gen_range(0.0..total);
@@ -203,10 +369,10 @@ fn sample_weighted_by(
     }
     let weights: Vec<f64> = arr
         .iter()
-        .map(|v| v.get(weight_field).and_then(|w| w.as_f64()).unwrap_or(1.0))
+        .map(|v| effective_weight(v.get(weight_field).and_then(|w| w.as_f64())))
         .collect();
     let total: f64 = weights.iter().sum();
-    if total <= 0.0 {
+    if !total.is_finite() || total <= 0.0 {
         return None;
     }
     let mut roll = rng.gen_range(0.0..total);
@@ -247,42 +413,65 @@ impl CorpusProvider for CorpusRegistry {
         semantic: &SemanticType,
         rng: &mut dyn rand::RngCore,
     ) -> Result<Value, DatjitError> {
+        self.sample_for_locale(semantic, &self.locale, rng)
+    }
+
+    fn sample_for_locale(
+        &self,
+        semantic: &SemanticType,
+        locale: &str,
+        rng: &mut dyn rand::RngCore,
+    ) -> Result<Value, DatjitError> {
+        let locale = if locale.is_empty() {
+            self.locale.as_str()
+        } else {
+            locale
+        };
         let full = semantic.full_name();
         let val = match full.as_str() {
             // ── Person ──────────────────────────────────────────────
             "person.full" => {
                 let first = self
-                    .sample_first_name_from_corpus(rng)
+                    .sample_first_name_from_corpus(locale, rng)
                     .unwrap_or_else(|| sample_first_name(rng).to_string());
                 let last = self
-                    .sample_last_name_from_corpus(rng)
+                    .sample_last_name_from_corpus(locale, rng)
                     .unwrap_or_else(|| pick(embedded::LAST_NAMES, rng).to_string());
                 Value::String(format!("{first} {last}"))
             }
             "person.first" => {
-                if let Some(name) = self.sample_first_name_from_corpus(rng) {
+                if let Some(name) = self.sample_first_name_from_corpus(locale, rng) {
                     Value::String(name)
                 } else {
                     Value::String(sample_first_name(rng).to_string())
                 }
             }
             "person.last" => {
-                if let Some(name) = self.sample_last_name_from_corpus(rng) {
+                if let Some(name) = self.sample_last_name_from_corpus(locale, rng) {
                     Value::String(name)
                 } else {
                     Value::String(pick(embedded::LAST_NAMES, rng).to_string())
                 }
             }
             "person.username" => {
-                let first = self
-                    .sample_first_name_from_corpus(rng)
-                    .unwrap_or_else(|| sample_first_name(rng).to_string())
-                    .to_lowercase();
-                let num = rng.gen_range(1..999);
-                Value::String(format!("{first}{num}"))
+                if let Some(handle) =
+                    self.sample_overlay_any(locale, &["person.username", "person.usernames"], rng)
+                {
+                    Value::String(handle)
+                } else {
+                    let handle = pick(embedded::PERSON_USERNAMES, rng);
+                    let num = rng.gen_range(1..999);
+                    Value::String(format!("{handle}{num}"))
+                }
             }
-            "person.prefix" => Value::String(pick(embedded::PERSON_PREFIXES, rng).to_string()),
-            "person.suffix" => Value::String(pick(embedded::PERSON_SUFFIXES, rng).to_string()),
+            "person.prefix" => Value::String(
+                self.sample_overlay_any(locale, &["person.prefix", "person.prefixes"], rng)
+                    .unwrap_or_else(|| pick(embedded::PERSON_PREFIXES, rng).to_string()),
+            ),
+            "person.suffix" => Value::String(
+                self.sample_overlay_any(locale, &["person.suffix", "person.suffixes"], rng)
+                    .unwrap_or_else(|| pick(embedded::PERSON_SUFFIXES, rng).to_string()),
+            ),
             "person.gender" => Value::String(pick(embedded::GENDERS, rng).to_string()),
             "person.dob" => {
                 let year = rng.gen_range(1950..=2005);
@@ -291,44 +480,10 @@ impl CorpusProvider for CorpusRegistry {
                 Value::Date(format!("{year:04}-{month:02}-{day:02}"))
             }
             "person.age" => Value::Int(rng.gen_range(18..=85)),
-            "person.bio" => {
-                let first = self
-                    .sample_first_name_from_corpus(rng)
-                    .unwrap_or_else(|| sample_first_name(rng).to_string());
-                let title = if let Some(arr) = self
-                    .cache
-                    .get("shared/job_titles.json")
-                    .and_then(|v| v.as_array())
-                {
-                    sample_uniform(arr, "title", rng).unwrap_or_else(|| {
-                        let (t, _) =
-                            embedded::JOB_TITLES[rng.gen_range(0..embedded::JOB_TITLES.len())];
-                        t.to_string()
-                    })
-                } else {
-                    let (t, _) = embedded::JOB_TITLES[rng.gen_range(0..embedded::JOB_TITLES.len())];
-                    t.to_string()
-                };
-                let (city, state) = if let Some(arr) = self
-                    .cache
-                    .get("en-US/cities.json")
-                    .and_then(|v| v.as_array())
-                {
-                    let city_name = sample_weighted_by(arr, "population", "name", rng);
-                    // For state in bio, fall back to embedded since city corpus may not have state
-                    if let Some(c) = city_name {
-                        let (_, s, _, _) = pick_city(rng);
-                        (c, s.to_string())
-                    } else {
-                        let (c, s, _, _) = pick_city(rng);
-                        (c.to_string(), s.to_string())
-                    }
-                } else {
-                    let (c, s, _, _) = pick_city(rng);
-                    (c.to_string(), s.to_string())
-                };
-                Value::String(format!("{first} is a {title} based in {city}, {state}."))
-            }
+            "person.bio" => Value::String(
+                self.sample_overlay_any(locale, &["person.bio", "person.bios"], rng)
+                    .unwrap_or_else(|| pick(embedded::PERSON_BIOS, rng).to_string()),
+            ),
             "person.avatar" => {
                 let n = rng.gen_range(1..10000);
                 Value::String(format!("https://i.pravatar.cc/150?u={n}"))
@@ -343,27 +498,33 @@ impl CorpusProvider for CorpusRegistry {
             // ── Email ───────────────────────────────────────────────
             "email" => {
                 let first = self
-                    .sample_first_name_from_corpus(rng)
+                    .sample_first_name_from_corpus(locale, rng)
                     .unwrap_or_else(|| sample_first_name(rng).to_string())
                     .to_lowercase();
                 let last = self
-                    .sample_last_name_from_corpus(rng)
+                    .sample_last_name_from_corpus(locale, rng)
                     .unwrap_or_else(|| pick(embedded::LAST_NAMES, rng).to_string())
                     .to_lowercase();
-                let domain = pick_email_domain(rng);
+                let domain = self
+                    .sample_overlay_any(locale, &["email_domains", "email.domains"], rng)
+                    .unwrap_or_else(|| pick_email_domain(rng).to_string());
                 Value::String(format!("{first}.{last}@{domain}"))
             }
 
             // ── Phone ───────────────────────────────────────────────
             "phone" => {
-                let area = rng.gen_range(200..999);
-                let ex = rng.gen_range(200..999);
+                let area = self
+                    .sample_overlay_any(locale, &["phone_area_codes", "phone.area_codes"], rng)
+                    .unwrap_or_else(|| pick(embedded::PHONE_AREA_CODES, rng).to_string());
+                let ex = pick_phone_exchange(rng);
                 let num = rng.gen_range(1000..9999);
                 Value::String(format!("+1-{area}-{ex}-{num}"))
             }
             "phone.mobile" | "phone.landline" => {
-                let area = rng.gen_range(200..999);
-                let ex = rng.gen_range(200..999);
+                let area = self
+                    .sample_overlay_any(locale, &["phone_area_codes", "phone.area_codes"], rng)
+                    .unwrap_or_else(|| pick(embedded::PHONE_AREA_CODES, rng).to_string());
+                let ex = pick_phone_exchange(rng);
                 let num = rng.gen_range(1000..9999);
                 Value::String(format!("({area}) {ex}-{num}"))
             }
@@ -413,18 +574,24 @@ impl CorpusProvider for CorpusRegistry {
                 Value::String(format!("{num} {street} {suffix}, {city}, {state} {zip}"))
             }
             "address.street" => {
-                let num = rng.gen_range(100..9999);
-                let street = pick(embedded::STREET_NAMES, rng);
-                let suffix = pick(embedded::STREET_SUFFIXES, rng);
-                Value::String(format!("{num} {street} {suffix}"))
+                if let Some(street) =
+                    self.sample_overlay_any(locale, &["address.street", "address.streets"], rng)
+                {
+                    Value::String(street)
+                } else {
+                    let num = rng.gen_range(100..9999);
+                    let street = pick(embedded::STREET_NAMES, rng);
+                    let suffix = pick(embedded::STREET_SUFFIXES, rng);
+                    Value::String(format!("{num} {street} {suffix}"))
+                }
             }
             "address.city" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("en-US/cities.json")
-                    .and_then(|v| v.as_array())
+                if let Some(city) =
+                    self.sample_overlay_any(locale, &["address.city", "address.cities"], rng)
                 {
-                    if let Some(name) = sample_weighted_by(arr, "population", "name", rng) {
+                    Value::String(city)
+                } else if let Some(arr) = self.raw_cache.get("en-US/cities.json") {
+                    if let Some(name) = sample_weighted_by(&arr, "population", "name", rng) {
                         Value::String(name)
                     } else {
                         let (city, _, _, _) = pick_city(rng);
@@ -436,16 +603,17 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "address.state" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/admin1.json")
-                    .and_then(|v| v.as_array())
+                if let Some(state) =
+                    self.sample_overlay_any(locale, &["address.state", "address.states"], rng)
                 {
+                    Value::String(state)
+                } else if let Some(arr) = self.raw_cache.get("shared/admin1.json") {
                     let us_states: Vec<&serde_json::Value> = arr
                         .iter()
                         .filter(|v| v.get("country").and_then(|c| c.as_str()) == Some("US"))
                         .collect();
-                    if let Some(entry) = us_states.get(rng.gen_range(0..us_states.len().max(1))) {
+                    if !us_states.is_empty() {
+                        let entry = us_states[rng.gen_range(0..us_states.len())];
                         if let Some(name) = entry.get("name").and_then(|v| v.as_str()) {
                             Value::String(name.to_string())
                         } else {
@@ -462,12 +630,12 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "address.zip" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("en-US/postal_codes.json")
-                    .and_then(|v| v.as_array())
+                if let Some(zip) =
+                    self.sample_overlay_any(locale, &["address.zip", "address.zip_prefixes"], rng)
                 {
-                    if let Some(zip) = sample_uniform(arr, "zip", rng) {
+                    Value::String(zip)
+                } else if let Some(arr) = self.raw_cache.get("en-US/postal_codes.json") {
+                    if let Some(zip) = sample_uniform(&arr, "zip", rng) {
                         Value::String(zip)
                     } else {
                         let (_, _, zip, _) = pick_city(rng);
@@ -479,18 +647,18 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "address.country" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/countries.json")
-                    .and_then(|v| v.as_array())
+                if let Some(name) =
+                    self.sample_overlay_any(locale, &["address.country", "address.countries"], rng)
                 {
-                    if let Some(name) = sample_uniform(arr, "name", rng) {
+                    Value::String(name)
+                } else if let Some(arr) = self.raw_cache.get("shared/countries.json") {
+                    if let Some(name) = sample_uniform(&arr, "name", rng) {
                         Value::String(name)
                     } else {
-                        Value::String("US".into())
+                        Value::String(pick(embedded::COUNTRIES, rng).to_string())
                     }
                 } else {
-                    Value::String("US".into())
+                    Value::String(pick(embedded::COUNTRIES, rng).to_string())
                 }
             }
 
@@ -513,12 +681,10 @@ impl CorpusProvider for CorpusRegistry {
 
             // ── Timezone ────────────────────────────────────────────
             "timezone" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/timezones.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(tz) = sample_uniform(arr, "timezone", rng) {
+                if let Some(tz) = self.sample_overlay_any(locale, &["timezone", "timezones"], rng) {
+                    Value::String(tz)
+                } else if let Some(arr) = self.raw_cache.get("shared/timezones.json") {
+                    if let Some(tz) = sample_uniform(&arr, "timezone", rng) {
                         Value::String(tz)
                     } else {
                         let (_, _, _, tz) = pick_city(rng);
@@ -563,9 +729,18 @@ impl CorpusProvider for CorpusRegistry {
             }
 
             // ── Text ────────────────────────────────────────────────
-            "text.word" => Value::String(pick(embedded::WORDS, rng).to_string()),
-            "text.sentence" => Value::String(gen_sentence(embedded::WORDS, rng)),
-            "text.paragraph" => Value::String(gen_paragraph(embedded::WORDS, rng)),
+            "text.word" => Value::String(
+                self.sample_overlay_any(locale, &["text.word", "text.words"], rng)
+                    .unwrap_or_else(|| pick(embedded::WORDS, rng).to_string()),
+            ),
+            "text.sentence" | "text.sentences" => Value::String(
+                self.sample_overlay_any(locale, &["text.sentences", "text.sentence"], rng)
+                    .unwrap_or_else(|| pick(embedded::TEXT_SENTENCES, rng).to_string()),
+            ),
+            "text.paragraph" => Value::String(
+                self.sample_overlay_any(locale, &["text.paragraphs", "text.paragraph"], rng)
+                    .unwrap_or_else(|| pick(embedded::TEXT_PARAGRAPHS, rng).to_string()),
+            ),
             "text.paragraphs" => {
                 let count = semantic
                     .params
@@ -573,7 +748,10 @@ impl CorpusProvider for CorpusRegistry {
                     .and_then(|p| p.parse::<usize>().ok())
                     .unwrap_or(3);
                 let paragraphs: Vec<String> = (0..count)
-                    .map(|_| gen_paragraph(embedded::WORDS, rng))
+                    .map(|_| {
+                        self.sample_overlay_any(locale, &["text.paragraphs", "text.paragraph"], rng)
+                            .unwrap_or_else(|| pick(embedded::TEXT_PARAGRAPHS, rng).to_string())
+                    })
                     .collect();
                 Value::String(paragraphs.join("\n\n"))
             }
@@ -585,11 +763,11 @@ impl CorpusProvider for CorpusRegistry {
                     heading_word[..1].to_uppercase(),
                     &heading_word[1..]
                 );
-                let body = gen_paragraph(embedded::WORDS, rng);
+                let body = pick(embedded::TEXT_PARAGRAPHS, rng);
                 Value::String(format!("{heading}\n\n{body}"))
             }
             "text.html" => {
-                let body = gen_paragraph(embedded::WORDS, rng);
+                let body = pick(embedded::TEXT_PARAGRAPHS, rng);
                 Value::String(format!("<p>{body}</p>"))
             }
             "text.lorem" => {
@@ -611,29 +789,35 @@ impl CorpusProvider for CorpusRegistry {
 
             // ── Product ─────────────────────────────────────────────
             "product.title" => {
-                let adj = pick(embedded::PRODUCT_ADJECTIVES, rng);
-                let mat = pick(embedded::PRODUCT_MATERIALS, rng);
-                let noun = pick(embedded::PRODUCT_NOUNS, rng);
-                Value::String(format!("{adj} {mat} {noun}"))
+                if let Some(title) =
+                    self.sample_overlay_any(locale, &["product.title", "product.titles"], rng)
+                {
+                    Value::String(title)
+                } else {
+                    let adj = pick(embedded::PRODUCT_ADJECTIVES, rng);
+                    let mat = pick(embedded::PRODUCT_MATERIALS, rng);
+                    let noun = pick(embedded::PRODUCT_NOUNS, rng);
+                    Value::String(format!("{adj} {mat} {noun}"))
+                }
             }
-            "product.description" => {
-                let adj = pick(embedded::PRODUCT_ADJECTIVES, rng);
-                let mat = pick(embedded::PRODUCT_MATERIALS, rng);
-                let noun = pick(embedded::PRODUCT_NOUNS, rng);
-                Value::String(format!(
-                    "This {adj} {noun} is made from high-quality {mat} for lasting durability and style."
-                ).to_lowercase())
-            }
+            "product.description" => Value::String(
+                self.sample_overlay_any(
+                    locale,
+                    &["product.description", "product.descriptions"],
+                    rng,
+                )
+                .unwrap_or_else(|| pick(embedded::PRODUCT_DESCRIPTIONS, rng).to_string()),
+            ),
             "product.sku" => Value::String(gen_sku(rng)),
 
             // ── Company ─────────────────────────────────────────────
             "company.name" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/companies.json")
-                    .and_then(|v| v.as_array())
+                if let Some(name) =
+                    self.sample_overlay_any(locale, &["company.name", "company.names"], rng)
                 {
-                    if let Some(name) = sample_uniform(arr, "name", rng) {
+                    Value::String(name)
+                } else if let Some(arr) = self.raw_cache.get("shared/companies.json") {
+                    if let Some(name) = sample_uniform(&arr, "name", rng) {
                         Value::String(name)
                     } else {
                         let prefix = pick(embedded::COMPANY_PREFIXES, rng);
@@ -649,11 +833,13 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "company.industry" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/companies.json")
-                    .and_then(|v| v.as_array())
-                {
+                if let Some(industry) = self.sample_overlay_any(
+                    locale,
+                    &["company.industry", "company.industries"],
+                    rng,
+                ) {
+                    Value::String(industry)
+                } else if let Some(arr) = self.raw_cache.get("shared/companies.json") {
                     // Filter to entries with a non-empty industry field
                     let with_industry: Vec<&serde_json::Value> = arr
                         .iter()
@@ -684,20 +870,28 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "company.catch_phrase" => {
-                let verb = pick(embedded::CATCH_PHRASE_VERBS, rng);
-                let adj = pick(embedded::CATCH_PHRASE_ADJECTIVES, rng);
-                let noun = pick(embedded::CATCH_PHRASE_NOUNS, rng);
-                Value::String(format!("{verb} {adj} {noun}."))
+                if let Some(phrase) = self.sample_overlay_any(
+                    locale,
+                    &["company.catch_phrase", "company.catch_phrases"],
+                    rng,
+                ) {
+                    Value::String(phrase)
+                } else {
+                    let verb = pick(embedded::CATCH_PHRASE_VERBS, rng);
+                    let adj = pick(embedded::CATCH_PHRASE_ADJECTIVES, rng);
+                    let noun = pick(embedded::CATCH_PHRASE_NOUNS, rng);
+                    Value::String(format!("{verb} {adj} {noun}."))
+                }
             }
 
             // ── Job ─────────────────────────────────────────────────
             "job.title" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/job_titles.json")
-                    .and_then(|v| v.as_array())
+                if let Some(title) =
+                    self.sample_overlay_any(locale, &["job.title", "job.titles"], rng)
                 {
-                    if let Some(title) = sample_uniform(arr, "title", rng) {
+                    Value::String(title)
+                } else if let Some(arr) = self.raw_cache.get("shared/job_titles.json") {
+                    if let Some(title) = sample_uniform(&arr, "title", rng) {
                         Value::String(title)
                     } else {
                         let (title, _) =
@@ -711,16 +905,29 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "job.department" => {
-                // External corpus has SOC codes, not departments — use embedded fallback
-                let (_, dept) = embedded::JOB_TITLES[rng.gen_range(0..embedded::JOB_TITLES.len())];
-                Value::String(dept.to_string())
+                if let Some(dept) =
+                    self.sample_overlay_any(locale, &["job.department", "job.departments"], rng)
+                {
+                    Value::String(dept)
+                } else {
+                    // External corpus has SOC codes, not departments — use embedded fallback
+                    let (_, dept) =
+                        embedded::JOB_TITLES[rng.gen_range(0..embedded::JOB_TITLES.len())];
+                    Value::String(dept.to_string())
+                }
             }
 
             // ── Color ───────────────────────────────────────────────
             "color.name" => {
-                let (name, _) =
-                    embedded::COLOR_NAMES[rng.gen_range(0..embedded::COLOR_NAMES.len())];
-                Value::String(name.to_string())
+                if let Some(name) =
+                    self.sample_overlay_any(locale, &["color.name", "color.names"], rng)
+                {
+                    Value::String(name)
+                } else {
+                    let (name, _) =
+                        embedded::COLOR_NAMES[rng.gen_range(0..embedded::COLOR_NAMES.len())];
+                    Value::String(name.to_string())
+                }
             }
             "color.hex" => {
                 let (_, hex) = embedded::COLOR_NAMES[rng.gen_range(0..embedded::COLOR_NAMES.len())];
@@ -741,12 +948,26 @@ impl CorpusProvider for CorpusRegistry {
                 Value::String(format!("{w1}_{w2}.{ext}"))
             }
             "file.extension" => {
-                let (ext, _) = embedded::FILE_TYPES[rng.gen_range(0..embedded::FILE_TYPES.len())];
-                Value::String(format!(".{ext}"))
+                if let Some(ext) =
+                    self.sample_overlay_any(locale, &["file.extension", "file.extensions"], rng)
+                {
+                    Value::String(ext)
+                } else {
+                    let (ext, _) =
+                        embedded::FILE_TYPES[rng.gen_range(0..embedded::FILE_TYPES.len())];
+                    Value::String(format!(".{ext}"))
+                }
             }
             "file.mime" => {
-                let (_, mime) = embedded::FILE_TYPES[rng.gen_range(0..embedded::FILE_TYPES.len())];
-                Value::String(mime.to_string())
+                if let Some(mime) =
+                    self.sample_overlay_any(locale, &["file.mime", "mime.types"], rng)
+                {
+                    Value::String(mime)
+                } else {
+                    let (_, mime) =
+                        embedded::FILE_TYPES[rng.gen_range(0..embedded::FILE_TYPES.len())];
+                    Value::String(mime.to_string())
+                }
             }
 
             // ── Identifiers ─────────────────────────────────────────
@@ -1086,12 +1307,8 @@ impl CorpusProvider for CorpusRegistry {
 
             // ── ERP domain types (Odoo corpus) ──────────────────────
             "erp.payment_term" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/erp_payment_terms.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(name) = sample_uniform(arr, "name", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/erp_payment_terms.json") {
+                    if let Some(name) = sample_uniform(&arr, "name", rng) {
                         Value::String(name)
                     } else {
                         Value::String("Net 30".into())
@@ -1101,12 +1318,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "erp.incoterm" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/erp_incoterms.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(code) = sample_uniform(arr, "code", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/erp_incoterms.json") {
+                    if let Some(code) = sample_uniform(&arr, "code", rng) {
                         Value::String(code)
                     } else {
                         Value::String("FOB".into())
@@ -1116,12 +1329,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "erp.uom" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/erp_uom.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(name) = sample_uniform(arr, "name", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/erp_uom.json") {
+                    if let Some(name) = sample_uniform(&arr, "name", rng) {
                         Value::String(name)
                     } else {
                         Value::String("Unit(s)".into())
@@ -1131,12 +1340,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "erp.tax_rate" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/erp_tax_rates.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(name) = sample_uniform(arr, "name", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/erp_tax_rates.json") {
+                    if let Some(name) = sample_uniform(&arr, "name", rng) {
                         Value::String(name)
                     } else {
                         Value::String("VAT 21%".into())
@@ -1146,12 +1351,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "erp.account_type" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/erp_account_types.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(name) = sample_uniform(arr, "name", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/erp_account_types.json") {
+                    if let Some(name) = sample_uniform(&arr, "name", rng) {
                         Value::String(name)
                     } else {
                         Value::String("Asset Receivable".into())
@@ -1192,12 +1393,8 @@ impl CorpusProvider for CorpusRegistry {
                 Value::String(pick(embedded::FULFILLMENT_STATUSES, rng).to_string())
             }
             "ecommerce.department" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/instacart_departments.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(name) = sample_uniform(arr, "name", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/instacart_departments.json") {
+                    if let Some(name) = sample_uniform(&arr, "name", rng) {
                         Value::String(name)
                     } else {
                         Value::String(pick(embedded::ECOMMERCE_DEPARTMENTS, rng).to_string())
@@ -1207,12 +1404,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "ecommerce.aisle" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/instacart_aisles.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(name) = sample_uniform(arr, "name", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/instacart_aisles.json") {
+                    if let Some(name) = sample_uniform(&arr, "name", rng) {
                         Value::String(name)
                     } else {
                         Value::String(pick(embedded::ECOMMERCE_AISLES, rng).to_string())
@@ -1222,12 +1415,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "ecommerce.product_category" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/instacart_products.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(dept) = sample_uniform(arr, "department", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/instacart_products.json") {
+                    if let Some(dept) = sample_uniform(&arr, "department", rng) {
                         Value::String(dept)
                     } else {
                         Value::String("General Merchandise".into())
@@ -1239,12 +1428,8 @@ impl CorpusProvider for CorpusRegistry {
 
             // ── Taxonomy ─────────────────────────────────────────────
             "taxonomy.naics_code" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/naics_codes.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(val) = sample_uniform(arr, "code", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/naics_codes.json") {
+                    if let Some(val) = sample_uniform(&arr, "code", rng) {
                         Value::String(val)
                     } else {
                         Value::String(
@@ -1262,12 +1447,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "taxonomy.naics_description" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/naics_codes.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(val) = sample_uniform(arr, "description", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/naics_codes.json") {
+                    if let Some(val) = sample_uniform(&arr, "description", rng) {
                         Value::String(val)
                     } else {
                         Value::String(
@@ -1285,12 +1466,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "taxonomy.isic_code" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/isic_codes.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(val) = sample_uniform(arr, "code", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/isic_codes.json") {
+                    if let Some(val) = sample_uniform(&arr, "code", rng) {
                         Value::String(val)
                     } else {
                         Value::String(
@@ -1308,12 +1485,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "taxonomy.isic_description" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/isic_codes.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(val) = sample_uniform(arr, "description", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/isic_codes.json") {
+                    if let Some(val) = sample_uniform(&arr, "description", rng) {
                         Value::String(val)
                     } else {
                         Value::String(
@@ -1331,12 +1504,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "taxonomy.sic_code" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/sic_codes.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(val) = sample_uniform(arr, "code", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/sic_codes.json") {
+                    if let Some(val) = sample_uniform(&arr, "code", rng) {
                         Value::String(val)
                     } else {
                         Value::String(
@@ -1354,12 +1523,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "taxonomy.sic_description" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/sic_codes.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(val) = sample_uniform(arr, "description", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/sic_codes.json") {
+                    if let Some(val) = sample_uniform(&arr, "description", rng) {
                         Value::String(val)
                     } else {
                         Value::String(
@@ -1377,12 +1542,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "taxonomy.unspsc_code" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/unspsc_codes.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(val) = sample_uniform(arr, "code", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/unspsc_codes.json") {
+                    if let Some(val) = sample_uniform(&arr, "code", rng) {
                         Value::String(val)
                     } else {
                         Value::String("54000000".into())
@@ -1392,12 +1553,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "taxonomy.unspsc_description" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/unspsc_codes.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(val) = sample_uniform(arr, "description", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/unspsc_codes.json") {
+                    if let Some(val) = sample_uniform(&arr, "description", rng) {
                         Value::String(val)
                     } else {
                         Value::String("Timepieces and Jewelry and Gemstone Products".into())
@@ -1407,12 +1564,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "taxonomy.hs_code" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/hs_codes.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(val) = sample_uniform(arr, "code", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/hs_codes.json") {
+                    if let Some(val) = sample_uniform(&arr, "code", rng) {
                         Value::String(val)
                     } else {
                         Value::String(
@@ -1430,12 +1583,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "taxonomy.hs_description" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/hs_codes.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(val) = sample_uniform(arr, "description", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/hs_codes.json") {
+                    if let Some(val) = sample_uniform(&arr, "description", rng) {
                         Value::String(val)
                     } else {
                         Value::String(
@@ -1453,12 +1602,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "taxonomy.mcc_code" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/mcc_codes.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(val) = sample_uniform(arr, "code", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/mcc_codes.json") {
+                    if let Some(val) = sample_uniform(&arr, "code", rng) {
                         Value::String(val)
                     } else {
                         Value::String(
@@ -1476,12 +1621,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "taxonomy.mcc_description" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/mcc_codes.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(val) = sample_uniform(arr, "description", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/mcc_codes.json") {
+                    if let Some(val) = sample_uniform(&arr, "description", rng) {
                         Value::String(val)
                     } else {
                         Value::String(
@@ -1499,12 +1640,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "taxonomy.cip_code" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/cip_codes.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(val) = sample_uniform(arr, "code", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/cip_codes.json") {
+                    if let Some(val) = sample_uniform(&arr, "code", rng) {
                         Value::String(val)
                     } else {
                         Value::String(
@@ -1522,12 +1659,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "taxonomy.cip_description" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/cip_codes.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(val) = sample_uniform(arr, "title", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/cip_codes.json") {
+                    if let Some(val) = sample_uniform(&arr, "title", rng) {
                         Value::String(val)
                     } else {
                         Value::String(
@@ -1545,12 +1678,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "taxonomy.isced_code" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/isced_codes.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(val) = sample_uniform(arr, "code", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/isced_codes.json") {
+                    if let Some(val) = sample_uniform(&arr, "code", rng) {
                         Value::String(val)
                     } else {
                         Value::String("6".into())
@@ -1560,12 +1689,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "taxonomy.isced_description" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/isced_codes.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(val) = sample_uniform(arr, "description", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/isced_codes.json") {
+                    if let Some(val) = sample_uniform(&arr, "description", rng) {
                         Value::String(val)
                     } else {
                         Value::String("Bachelor's or equivalent level".into())
@@ -1575,12 +1700,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "taxonomy.elf_code" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/elf_codes.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(val) = sample_uniform(arr, "code", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/elf_codes.json") {
+                    if let Some(val) = sample_uniform(&arr, "code", rng) {
                         Value::String(val)
                     } else {
                         Value::String(
@@ -1598,12 +1719,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "taxonomy.elf_description" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/elf_codes.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(val) = sample_uniform(arr, "name", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/elf_codes.json") {
+                    if let Some(val) = sample_uniform(&arr, "name", rng) {
                         Value::String(val)
                     } else {
                         Value::String(
@@ -1621,12 +1738,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "taxonomy.lei_code" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/lei_registry.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(val) = sample_uniform(arr, "lei", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/lei_registry.json") {
+                    if let Some(val) = sample_uniform(&arr, "lei", rng) {
                         Value::String(val)
                     } else {
                         Value::String(
@@ -1644,12 +1757,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "taxonomy.lei_name" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/lei_registry.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(val) = sample_uniform(arr, "name", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/lei_registry.json") {
+                    if let Some(val) = sample_uniform(&arr, "name", rng) {
                         Value::String(val)
                     } else {
                         Value::String(
@@ -1667,12 +1776,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "taxonomy.cofog_code" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/cofog_codes.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(val) = sample_uniform(arr, "code", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/cofog_codes.json") {
+                    if let Some(val) = sample_uniform(&arr, "code", rng) {
                         Value::String(val)
                     } else {
                         Value::String(
@@ -1690,12 +1795,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "taxonomy.cofog_description" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/cofog_codes.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(val) = sample_uniform(arr, "description", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/cofog_codes.json") {
+                    if let Some(val) = sample_uniform(&arr, "description", rng) {
                         Value::String(val)
                     } else {
                         Value::String(
@@ -1713,12 +1814,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "taxonomy.cpv_code" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/cpv_codes.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(val) = sample_uniform(arr, "code", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/cpv_codes.json") {
+                    if let Some(val) = sample_uniform(&arr, "code", rng) {
                         Value::String(val)
                     } else {
                         Value::String("72000000".into())
@@ -1728,12 +1825,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "taxonomy.cpv_description" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/cpv_codes.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(val) = sample_uniform(arr, "description", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/cpv_codes.json") {
+                    if let Some(val) = sample_uniform(&arr, "description", rng) {
                         Value::String(val)
                     } else {
                         Value::String(
@@ -1749,12 +1842,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "taxonomy.dewey_code" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/dewey_codes.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(val) = sample_uniform(arr, "code", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/dewey_codes.json") {
+                    if let Some(val) = sample_uniform(&arr, "code", rng) {
                         Value::String(val)
                     } else {
                         Value::String("500".into())
@@ -1764,12 +1853,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "taxonomy.dewey_description" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/dewey_codes.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(val) = sample_uniform(arr, "description", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/dewey_codes.json") {
+                    if let Some(val) = sample_uniform(&arr, "description", rng) {
                         Value::String(val)
                     } else {
                         Value::String("Science".into())
@@ -1779,12 +1864,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "taxonomy.atc_code" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/atc_codes.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(val) = sample_uniform(arr, "code", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/atc_codes.json") {
+                    if let Some(val) = sample_uniform(&arr, "code", rng) {
                         Value::String(val)
                     } else {
                         Value::String(
@@ -1802,12 +1883,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "taxonomy.atc_description" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/atc_codes.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(val) = sample_uniform(arr, "name", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/atc_codes.json") {
+                    if let Some(val) = sample_uniform(&arr, "name", rng) {
                         Value::String(val)
                     } else {
                         Value::String(
@@ -1825,12 +1902,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "taxonomy.mesh_code" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/mesh_terms.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(val) = sample_uniform(arr, "ui", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/mesh_terms.json") {
+                    if let Some(val) = sample_uniform(&arr, "ui", rng) {
                         Value::String(val)
                     } else {
                         Value::String(
@@ -1848,12 +1921,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "taxonomy.mesh_description" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/mesh_terms.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(val) = sample_uniform(arr, "name", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/mesh_terms.json") {
+                    if let Some(val) = sample_uniform(&arr, "name", rng) {
                         Value::String(val)
                     } else {
                         Value::String(
@@ -1871,12 +1940,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "taxonomy.unm49_code" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/un_m49.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(val) = sample_uniform(arr, "code", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/un_m49.json") {
+                    if let Some(val) = sample_uniform(&arr, "code", rng) {
                         Value::String(val)
                     } else {
                         Value::String(
@@ -1894,12 +1959,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "taxonomy.unm49_name" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/un_m49.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(val) = sample_uniform(arr, "name", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/un_m49.json") {
+                    if let Some(val) = sample_uniform(&arr, "name", rng) {
                         Value::String(val)
                     } else {
                         Value::String(
@@ -1917,12 +1978,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "taxonomy.iso3166_2_code" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/iso_3166_2.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(val) = sample_uniform(arr, "code", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/iso_3166_2.json") {
+                    if let Some(val) = sample_uniform(&arr, "code", rng) {
                         Value::String(val)
                     } else {
                         Value::String("US-CA".into())
@@ -1932,12 +1989,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "taxonomy.iso3166_2_name" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/iso_3166_2.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(val) = sample_uniform(arr, "name", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/iso_3166_2.json") {
+                    if let Some(val) = sample_uniform(&arr, "name", rng) {
                         Value::String(val)
                     } else {
                         Value::String("California".into())
@@ -1947,12 +2000,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "taxonomy.swift_code" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/swift_bic.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(val) = sample_uniform(arr, "bic", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/swift_bic.json") {
+                    if let Some(val) = sample_uniform(&arr, "bic", rng) {
                         Value::String(val)
                     } else {
                         Value::String("CHASUS33".into())
@@ -1962,12 +2011,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "taxonomy.swift_bank" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/swift_bic.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(val) = sample_uniform(arr, "bank_name", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/swift_bic.json") {
+                    if let Some(val) = sample_uniform(&arr, "bank_name", rng) {
                         Value::String(val)
                     } else {
                         Value::String("JPMorgan Chase".into())
@@ -1977,12 +2022,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "taxonomy.ncbi_code" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/ncbi_taxonomy.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(val) = sample_uniform(arr, "taxon_id", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/ncbi_taxonomy.json") {
+                    if let Some(val) = sample_uniform(&arr, "taxon_id", rng) {
                         Value::String(val)
                     } else {
                         Value::String(
@@ -2001,12 +2042,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "taxonomy.ncbi_name" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/ncbi_taxonomy.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(val) = sample_uniform(arr, "scientific_name", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/ncbi_taxonomy.json") {
+                    if let Some(val) = sample_uniform(&arr, "scientific_name", rng) {
                         Value::String(val)
                     } else {
                         Value::String(
@@ -2025,12 +2062,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "taxonomy.ipcc_code" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/ipcc_categories.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(val) = sample_uniform(arr, "code", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/ipcc_categories.json") {
+                    if let Some(val) = sample_uniform(&arr, "code", rng) {
                         Value::String(val)
                     } else {
                         Value::String("1.A.3".into())
@@ -2040,12 +2073,8 @@ impl CorpusProvider for CorpusRegistry {
                 }
             }
             "taxonomy.ipcc_description" => {
-                if let Some(arr) = self
-                    .cache
-                    .get("shared/ipcc_categories.json")
-                    .and_then(|v| v.as_array())
-                {
-                    if let Some(val) = sample_uniform(arr, "description", rng) {
+                if let Some(arr) = self.raw_cache.get("shared/ipcc_categories.json") {
+                    if let Some(val) = sample_uniform(&arr, "description", rng) {
                         Value::String(val)
                     } else {
                         Value::String("Transport".into())
@@ -2056,21 +2085,79 @@ impl CorpusProvider for CorpusRegistry {
             }
 
             _ => {
-                return Err(DatjitError::Corpus(format!(
-                    "no corpus data for semantic type: {full}"
-                )));
+                if let Some(val) = self.sample_overlay_any(locale, &[full.as_str()], rng) {
+                    Value::String(val)
+                } else {
+                    return Err(DatjitError::Corpus(format!(
+                        "no corpus data for semantic type: {full}"
+                    )));
+                }
             }
         };
         Ok(val)
     }
 
     fn available_locales(&self) -> Vec<String> {
-        vec!["en-US".into()]
+        let mut locales = BTreeSet::new();
+        locales.insert("en-US".to_string());
+        if valid_locale(&self.locale) {
+            locales.insert(self.locale.clone());
+        }
+        locales.into_iter().collect()
     }
 
     fn set_locale(&mut self, locale: &str) -> Result<(), DatjitError> {
+        if !valid_locale(locale) {
+            return Err(DatjitError::Corpus(format!("invalid locale: {locale:?}")));
+        }
         self.locale = locale.to_string();
         Ok(())
+    }
+
+    fn has(&self, key: &str) -> bool {
+        if EMBEDDED_KEYS.contains(&key) || embedded_entries_for_key(key).is_some() {
+            return true;
+        }
+        if self.load_overlay_entries(&self.locale, key).is_some() {
+            return true;
+        }
+        if let Some(alias) = alias_for_key(key) {
+            if self.load_overlay_entries(&self.locale, alias).is_some() {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn keys(&self) -> Vec<String> {
+        let mut all = BTreeSet::new();
+        for &k in EMBEDDED_KEYS {
+            all.insert(k.to_string());
+        }
+        for k in self.discover_overlay_keys() {
+            all.insert(k);
+        }
+        all.into_iter().collect()
+    }
+
+    fn list(&self, locale: &str, key: &str) -> Result<Vec<CorpusEntry>, DatjitError> {
+        let effective_locale = if locale.is_empty() {
+            self.locale.as_str()
+        } else {
+            locale
+        };
+        if let Some(entries) = self.load_overlay_entries(effective_locale, key) {
+            return Ok((*entries).clone());
+        }
+        if let Some(alias) = alias_for_key(key) {
+            if let Some(entries) = self.load_overlay_entries(effective_locale, alias) {
+                return Ok((*entries).clone());
+            }
+        }
+        if let Some(entries) = embedded_entries_for_key(key) {
+            return Ok(entries);
+        }
+        Err(DatjitError::Corpus(format!("unknown corpus key: {key}")))
     }
 
     fn sample_key(
@@ -2078,19 +2165,273 @@ impl CorpusProvider for CorpusRegistry {
         key: &str,
         rng: &mut dyn rand::RngCore,
     ) -> Result<Option<Value>, DatjitError> {
+        self.sample_key_for_locale(key, &self.locale, rng)
+    }
+
+    fn sample_key_for_locale(
+        &self,
+        key: &str,
+        locale: &str,
+        rng: &mut dyn rand::RngCore,
+    ) -> Result<Option<Value>, DatjitError> {
+        let effective_locale = if locale.is_empty() {
+            self.locale.as_str()
+        } else {
+            locale
+        };
+
+        // 1. Direct overlay lookup first (supports custom domain overlays like `custom.widget`).
+        if let Some(val) = self.sample_overlay_any(effective_locale, &[key], rng) {
+            return Ok(Some(Value::String(val)));
+        }
+
+        // 2. Direct non-semantic embedded utility keys.
+        match key {
+            "email_domains" | "email.domains" => {
+                return Ok(Some(Value::String(pick_email_domain(rng).to_string())));
+            }
+            "phone_area_codes" | "phone.area_codes" => {
+                return Ok(Some(Value::String(
+                    pick(embedded::PHONE_AREA_CODES, rng).to_string(),
+                )));
+            }
+            _ => {}
+        }
+
+        // 3. Map plural/dataset key aliases onto canonical semantic types.
         let normalized = match key {
             "text.sentences" => "text.sentence",
+            "text.paragraphs" => "text.paragraph",
+            "text.words" => "text.word",
+            "address.countries" => "address.country",
+            "address.cities" => "address.city",
+            "address.states" => "address.state",
+            "address.streets" => "address.street",
+            "address.zip_prefixes" => "address.zip",
+            "person.first_names" => "person.first",
+            "person.last_names" => "person.last",
+            "person.bios" => "person.bio",
+            "person.usernames" => "person.username",
+            "person.prefixes" => "person.prefix",
+            "person.suffixes" => "person.suffix",
+            "product.descriptions" => "product.description",
+            "product.titles" => "product.title",
+            "company.names" => "company.name",
+            "company.industries" => "company.industry",
+            "company.catch_phrases" => "company.catch_phrase",
+            "job.titles" => "job.title",
+            "job.departments" => "job.department",
+            "color.names" => "color.name",
+            "file.extensions" => "file.extension",
+            "mime.types" => "file.mime",
+            "timezones" => "timezone",
             other => other,
         };
+
         let semantic = if let Some((cat, sub)) = normalized.split_once('.') {
             SemanticType::new(cat, sub)
         } else {
             SemanticType::new(normalized, "")
         };
-        match self.sample(&semantic, rng) {
+        match self.sample_for_locale(&semantic, effective_locale, rng) {
             Ok(v) => Ok(Some(v)),
             Err(_) => Ok(None),
         }
+    }
+}
+
+fn alias_for_key(key: &str) -> Option<&'static str> {
+    match key {
+        "person.first" => Some("person.first_names"),
+        "person.first_names" => Some("person.first"),
+        "person.last" => Some("person.last_names"),
+        "person.last_names" => Some("person.last"),
+        "person.bio" => Some("person.bios"),
+        "person.bios" => Some("person.bio"),
+        "person.username" => Some("person.usernames"),
+        "person.usernames" => Some("person.username"),
+        "person.prefix" => Some("person.prefixes"),
+        "person.prefixes" => Some("person.prefix"),
+        "person.suffix" => Some("person.suffixes"),
+        "person.suffixes" => Some("person.suffix"),
+        "address.country" => Some("address.countries"),
+        "address.countries" => Some("address.country"),
+        "address.city" => Some("address.cities"),
+        "address.cities" => Some("address.city"),
+        "address.state" => Some("address.states"),
+        "address.states" => Some("address.state"),
+        "address.street" => Some("address.streets"),
+        "address.streets" => Some("address.street"),
+        "address.zip" => Some("address.zip_prefixes"),
+        "address.zip_prefixes" => Some("address.zip"),
+        "company.name" => Some("company.names"),
+        "company.names" => Some("company.name"),
+        "company.industry" => Some("company.industries"),
+        "company.industries" => Some("company.industry"),
+        "company.catch_phrase" => Some("company.catch_phrases"),
+        "company.catch_phrases" => Some("company.catch_phrase"),
+        "job.title" => Some("job.titles"),
+        "job.titles" => Some("job.title"),
+        "job.department" => Some("job.departments"),
+        "job.departments" => Some("job.department"),
+        "color.name" => Some("color.names"),
+        "color.names" => Some("color.name"),
+        "file.extension" => Some("file.extensions"),
+        "file.extensions" => Some("file.extension"),
+        "file.mime" => Some("mime.types"),
+        "mime.types" => Some("file.mime"),
+        "email_domains" => Some("email.domains"),
+        "email.domains" => Some("email_domains"),
+        "phone_area_codes" => Some("phone.area_codes"),
+        "phone.area_codes" => Some("phone_area_codes"),
+        "text.sentence" => Some("text.sentences"),
+        "text.sentences" => Some("text.sentence"),
+        "text.paragraph" => Some("text.paragraphs"),
+        "text.paragraphs" => Some("text.paragraph"),
+        "text.word" => Some("text.words"),
+        "text.words" => Some("text.word"),
+        "product.description" => Some("product.descriptions"),
+        "product.descriptions" => Some("product.description"),
+        "product.title" => Some("product.titles"),
+        "product.titles" => Some("product.title"),
+        "timezone" => Some("timezones"),
+        "timezones" => Some("timezone"),
+        _ => None,
+    }
+}
+
+fn sorted_string_entries(items: &[&str]) -> Vec<CorpusEntry> {
+    let mut entries: Vec<CorpusEntry> = items
+        .iter()
+        .map(|&s| CorpusEntry {
+            value: s.to_string(),
+            weight: Some(1.0),
+            meta: None,
+        })
+        .collect();
+    entries.sort_by(|a, b| a.value.cmp(&b.value));
+    entries
+}
+
+fn embedded_entries_for_key(key: &str) -> Option<Vec<CorpusEntry>> {
+    let entries = match key {
+        "address.countries" | "address.country" => sorted_string_entries(embedded::COUNTRIES),
+        "address.cities" | "address.city" => {
+            let names: Vec<&str> = embedded::CITIES.iter().map(|(c, _, _, _)| *c).collect();
+            sorted_string_entries(&names)
+        }
+        "address.states" | "address.state" => {
+            let mut set = BTreeSet::new();
+            for (_, s, _, _) in embedded::CITIES {
+                set.insert(*s);
+            }
+            set.into_iter()
+                .map(|s| CorpusEntry {
+                    value: s.to_string(),
+                    weight: Some(1.0),
+                    meta: None,
+                })
+                .collect()
+        }
+        "address.streets" | "address.street" => sorted_string_entries(embedded::STREET_NAMES),
+        "address.zip_prefixes" => {
+            let zips: Vec<&str> = embedded::CITIES.iter().map(|(_, _, z, _)| *z).collect();
+            sorted_string_entries(&zips)
+        }
+        "color.names" | "color.name" => {
+            let names: Vec<&str> = embedded::COLOR_NAMES.iter().map(|(n, _)| *n).collect();
+            sorted_string_entries(&names)
+        }
+        "company.industries" | "company.industry" => sorted_string_entries(embedded::INDUSTRIES),
+        "company.names" | "company.name" => sorted_string_entries(embedded::COMPANY_PREFIXES),
+        "company.catch_phrases" | "company.catch_phrase" => {
+            sorted_string_entries(embedded::CATCH_PHRASE_VERBS)
+        }
+        "email_domains" | "email.domains" => {
+            let mut list: Vec<CorpusEntry> = embedded::EMAIL_DOMAINS
+                .iter()
+                .map(|(d, w)| CorpusEntry {
+                    value: (*d).to_string(),
+                    weight: Some(*w),
+                    meta: None,
+                })
+                .collect();
+            list.sort_by(|a, b| a.value.cmp(&b.value));
+            list
+        }
+        "file.extensions" | "file.extension" => {
+            let exts: Vec<&str> = embedded::FILE_TYPES.iter().map(|(e, _)| *e).collect();
+            sorted_string_entries(&exts)
+        }
+        "mime.types" | "file.mime" => {
+            let mimes: Vec<&str> = embedded::FILE_TYPES.iter().map(|(_, m)| *m).collect();
+            sorted_string_entries(&mimes)
+        }
+        "job.titles" | "job.title" => {
+            let titles: Vec<&str> = embedded::JOB_TITLES.iter().map(|(t, _)| *t).collect();
+            sorted_string_entries(&titles)
+        }
+        "job.departments" | "job.department" => {
+            let mut set = BTreeSet::new();
+            for (_, d) in embedded::JOB_TITLES {
+                set.insert(*d);
+            }
+            set.into_iter()
+                .map(|s| CorpusEntry {
+                    value: s.to_string(),
+                    weight: Some(1.0),
+                    meta: None,
+                })
+                .collect()
+        }
+        "person.bios" | "person.bio" => sorted_string_entries(embedded::PERSON_BIOS),
+        "person.first_names" | "person.first" => {
+            let mut all = Vec::with_capacity(
+                embedded::FIRST_NAMES_MALE.len() + embedded::FIRST_NAMES_FEMALE.len(),
+            );
+            all.extend_from_slice(embedded::FIRST_NAMES_MALE);
+            all.extend_from_slice(embedded::FIRST_NAMES_FEMALE);
+            sorted_string_entries(&all)
+        }
+        "person.last_names" | "person.last" => sorted_string_entries(embedded::LAST_NAMES),
+        "person.prefixes" | "person.prefix" => sorted_string_entries(embedded::PERSON_PREFIXES),
+        "person.suffixes" | "person.suffix" => sorted_string_entries(embedded::PERSON_SUFFIXES),
+        "person.usernames" | "person.username" => sorted_string_entries(embedded::PERSON_USERNAMES),
+        "phone_area_codes" | "phone.area_codes" => {
+            sorted_string_entries(embedded::PHONE_AREA_CODES)
+        }
+        "product.descriptions" | "product.description" => {
+            sorted_string_entries(embedded::PRODUCT_DESCRIPTIONS)
+        }
+        "product.titles" | "product.title" => sorted_string_entries(embedded::PRODUCT_NOUNS),
+        "text.paragraphs" | "text.paragraph" => sorted_string_entries(embedded::TEXT_PARAGRAPHS),
+        "text.sentences" | "text.sentence" => sorted_string_entries(embedded::TEXT_SENTENCES),
+        "text.words" | "text.word" => sorted_string_entries(embedded::WORDS),
+        "timezones" | "timezone" => {
+            let mut set = BTreeSet::new();
+            for (_, _, _, tz) in embedded::CITIES {
+                set.insert(*tz);
+            }
+            set.into_iter()
+                .map(|s| CorpusEntry {
+                    value: s.to_string(),
+                    weight: Some(1.0),
+                    meta: None,
+                })
+                .collect()
+        }
+        _ => return None,
+    };
+    Some(entries)
+}
+
+/// Generate a realistic 3-digit US exchange code avoiding the fictional `555` prefix.
+fn pick_phone_exchange(rng: &mut dyn rand::RngCore) -> u16 {
+    let n = rng.gen_range(200..998u16);
+    if n >= 555 {
+        n + 1
+    } else {
+        n
     }
 }
 
@@ -2109,7 +2450,9 @@ fn pick<'a>(items: &'a [&str], rng: &mut dyn rand::RngCore) -> &'a str {
 /// Strip surrounding quotes from a string parameter (e.g. `"ES"` → `ES`).
 fn strip_quotes(s: &str) -> &str {
     let s = s.trim();
-    if (s.starts_with('"') && s.ends_with('"')) || (s.starts_with('\'') && s.ends_with('\'')) {
+    if s.len() >= 2
+        && ((s.starts_with('"') && s.ends_with('"')) || (s.starts_with('\'') && s.ends_with('\'')))
+    {
         &s[1..s.len() - 1]
     } else {
         s
@@ -2131,32 +2474,16 @@ fn pick_email_domain(rng: &mut dyn rand::RngCore) -> &'static str {
             return domain;
         }
     }
-    embedded::EMAIL_DOMAINS.last().unwrap().0
+    embedded::EMAIL_DOMAINS
+        .last()
+        .map(|(d, _)| *d)
+        .unwrap_or("example.com")
 }
 
 fn gen_slug(rng: &mut dyn rand::RngCore) -> String {
     let count = rng.gen_range(2..=4);
     let words: Vec<&str> = (0..count).map(|_| pick(embedded::WORDS, rng)).collect();
     words.join("-")
-}
-
-fn gen_sentence(words: &[&str], rng: &mut dyn rand::RngCore) -> String {
-    let count = rng.gen_range(5..=12);
-    let selected: Vec<&str> = (0..count)
-        .map(|_| words[rng.gen_range(0..words.len())])
-        .collect();
-    let mut s = selected.join(" ");
-    if let Some(first) = s.get_mut(..1) {
-        first.make_ascii_uppercase();
-    }
-    s.push('.');
-    s
-}
-
-fn gen_paragraph(words: &[&str], rng: &mut dyn rand::RngCore) -> String {
-    let count = rng.gen_range(3..=6);
-    let sentences: Vec<String> = (0..count).map(|_| gen_sentence(words, rng)).collect();
-    sentences.join(" ")
 }
 
 fn gen_sku(rng: &mut dyn rand::RngCore) -> String {
@@ -2461,9 +2788,260 @@ mod tests {
 
     #[test]
     fn test_unknown_semantic() {
-        let registry = CorpusRegistry::new("en-US");
+        let registry = CorpusRegistry::embedded_only("en-US");
         let st = SemanticType::new("unknown", "type");
         assert!(registry.sample(&st, &mut rng()).is_err());
+        assert!(!registry.has("unknown.type"));
+    }
+
+    #[test]
+    fn test_rich_embedded_countries_sentences_paragraphs_and_area_codes() {
+        let registry = CorpusRegistry::embedded_only("en-US");
+        let mut r = rng();
+
+        // Countries: diverse real countries, never stuck on "US"
+        let mut countries = BTreeSet::new();
+        for _ in 0..80 {
+            let v = registry
+                .sample(&SemanticType::new("address", "country"), &mut r)
+                .unwrap();
+            if let Value::String(c) = v {
+                assert!(embedded::COUNTRIES.contains(&c.as_str()));
+                countries.insert(c);
+            }
+        }
+        assert!(
+            countries.len() >= 15,
+            "expected diverse countries, got {}",
+            countries.len()
+        );
+
+        // Text sentences & paragraphs draw from rich curated corpora
+        let sent = registry
+            .sample_key("text.sentences", &mut r)
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(sent, Value::String(ref s) if embedded::TEXT_SENTENCES.contains(&s.as_str()))
+        );
+
+        let para = registry
+            .sample(&SemanticType::new("text", "paragraph"), &mut r)
+            .unwrap();
+        assert!(
+            matches!(para, Value::String(ref p) if embedded::TEXT_PARAGRAPHS.contains(&p.as_str()))
+        );
+
+        // Person bio & product description draw from curated corpora
+        let bio = registry
+            .sample(&SemanticType::new("person", "bio"), &mut r)
+            .unwrap();
+        assert!(matches!(bio, Value::String(ref b) if embedded::PERSON_BIOS.contains(&b.as_str())));
+
+        let desc = registry
+            .sample(&SemanticType::new("product", "description"), &mut r)
+            .unwrap();
+        assert!(
+            matches!(desc, Value::String(ref d) if embedded::PRODUCT_DESCRIPTIONS.contains(&d.as_str()))
+        );
+
+        // Phone area codes are always real US area codes (never 555 or 911) and exchange != 555
+        for _ in 0..100 {
+            let phone = registry
+                .sample(&SemanticType::new("phone", ""), &mut r)
+                .unwrap();
+            let Value::String(p) = phone else {
+                panic!("expected string phone");
+            };
+            let parts: Vec<&str> = p.split('-').collect();
+            assert_eq!(parts.len(), 4);
+            assert!(
+                embedded::PHONE_AREA_CODES.contains(&parts[1]),
+                "unexpected area code: {}",
+                parts[1]
+            );
+            assert_ne!(parts[1], "555");
+            assert_ne!(parts[1], "911");
+            assert_ne!(parts[2], "555");
+        }
+
+        // Expanded email domains list has 22 weighted domains
+        let domains = registry.list("en-US", "email_domains").unwrap();
+        assert_eq!(domains.len(), 22);
+    }
+
+    #[test]
+    fn test_arbitrary_overlay_custom_key_validation_and_sampling() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::write(
+            data_dir.join("custom_widget.json"),
+            r#"["Sprocket", {"name": "Bolt", "weight": 4.0}, {"name": "Gear", "weight": 0.0}]"#,
+        )
+        .unwrap();
+
+        let registry = CorpusRegistry::with_overlay_dir("en-US", dir.path());
+
+        assert!(registry.has("custom.widget"));
+        assert!(registry.keys().contains(&"custom.widget".to_string()));
+        assert!(datjit_core::validate::is_known_semantic(
+            &SemanticType::new("custom", "widget"),
+            Some(&registry),
+        ));
+
+        let listed = registry.list("en-US", "custom.widget").unwrap();
+        let names: Vec<&str> = listed.iter().map(|e| e.value.as_str()).collect();
+        assert_eq!(names, vec!["Bolt", "Gear", "Sprocket"]);
+        assert_eq!(listed[0].weight, Some(4.0));
+        assert_eq!(listed[1].weight, Some(1.0));
+
+        // Deterministic sampling via both sample_key and sample
+        let mut r1 = rng();
+        let mut r2 = rng();
+        let mut bolt_count = 0usize;
+        for _ in 0..100 {
+            let v1 = registry
+                .sample_key("custom.widget", &mut r1)
+                .unwrap()
+                .unwrap();
+            let v2 = registry
+                .sample(&SemanticType::new("custom", "widget"), &mut r2)
+                .unwrap();
+            assert_eq!(v1, v2);
+            if v1 == Value::String("Bolt".into()) {
+                bolt_count += 1;
+            }
+        }
+        assert!(
+            bolt_count > 45,
+            "weighted Bolt should dominate: {bolt_count}"
+        );
+    }
+
+    #[test]
+    fn test_locale_overlay_precedence() {
+        let dir = tempfile::tempdir().unwrap();
+        let es_dir = dir.path().join("es-ES");
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(&es_dir).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        std::fs::write(es_dir.join("custom_greeting.json"), r#"["Hola"]"#).unwrap();
+        std::fs::write(data_dir.join("custom_greeting.json"), r#"["Hello"]"#).unwrap();
+
+        let registry = CorpusRegistry::with_overlay_dir("en-US", dir.path());
+        let mut r = rng();
+
+        let es = registry
+            .sample_key_for_locale("custom.greeting", "es-ES", &mut r)
+            .unwrap()
+            .unwrap();
+        assert_eq!(es, Value::String("Hola".into()));
+
+        let en = registry
+            .sample_key_for_locale("custom.greeting", "en-US", &mut r)
+            .unwrap()
+            .unwrap();
+        assert_eq!(en, Value::String("Hello".into()));
+    }
+
+    #[test]
+    fn test_invalid_locale_rejected_and_traversal_blocked() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent_dir = dir.path().join("outside");
+        let overlay_dir = parent_dir.join("sub").join("corpus");
+        std::fs::create_dir_all(&overlay_dir).unwrap();
+        // Plant an "escaped" file outside overlay_dir.
+        std::fs::write(parent_dir.join("secret_key.json"), r#"["LEAKED"]"#).unwrap();
+
+        let mut registry = CorpusRegistry::with_overlay_dir("en-US", &overlay_dir);
+        assert!(registry.set_locale("../../etc").is_err());
+        assert!(registry.set_locale("/tmp/evil").is_err());
+        assert!(registry.set_locale("").is_err());
+        assert!(registry.set_locale("es-ES").is_ok());
+
+        // Passing traversal locale directly into sample_key_for_locale must NOT read outside overlay_dir.
+        let mut r = rng();
+        assert_eq!(
+            registry
+                .sample_key_for_locale("secret.key", "../..", &mut r)
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            registry
+                .sample_key_for_locale("secret.key", parent_dir.to_str().unwrap(), &mut r)
+                .unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn test_strip_quotes_single_char_and_pairs() {
+        assert_eq!(strip_quotes("\""), "\"");
+        assert_eq!(strip_quotes("'"), "'");
+        assert_eq!(strip_quotes("\"\""), "");
+        assert_eq!(strip_quotes("''"), "");
+        assert_eq!(strip_quotes("\"ES\""), "ES");
+        assert_eq!(strip_quotes("'FR'"), "FR");
+        assert_eq!(strip_quotes("DE"), "DE");
+    }
+
+    #[test]
+    fn test_overflowing_weights_do_not_panic() {
+        let huge = serde_json::json!([
+            {"name": "A", "weight": 1e308, "population": 1e308},
+            {"name": "B", "weight": 1e308, "population": 1e308}
+        ]);
+        let arr = huge.as_array().unwrap();
+        let mut r = rng();
+        assert_eq!(sample_weighted_name(arr, &mut r), None);
+        assert_eq!(sample_weighted_by(arr, "population", "name", &mut r), None);
+    }
+
+    #[test]
+    fn test_canonical_overlay_overrides_builtin_semantics() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::write(data_dir.join("company_names.json"), r#"["Acme Corp"]"#).unwrap();
+        std::fs::write(data_dir.join("job_titles.json"), r#"["Chief Wizard"]"#).unwrap();
+        std::fs::write(data_dir.join("color_names.json"), r#"["Octarine"]"#).unwrap();
+        std::fs::write(data_dir.join("timezones.json"), r#"["UTC"]"#).unwrap();
+
+        let registry = CorpusRegistry::with_overlay_dir("en-US", dir.path());
+        let mut r = rng();
+
+        assert_eq!(
+            registry
+                .sample(&SemanticType::new("company", "name"), &mut r)
+                .unwrap(),
+            Value::String("Acme Corp".into())
+        );
+        assert_eq!(
+            registry
+                .sample(&SemanticType::new("job", "title"), &mut r)
+                .unwrap(),
+            Value::String("Chief Wizard".into())
+        );
+        assert_eq!(
+            registry
+                .sample(&SemanticType::new("color", "name"), &mut r)
+                .unwrap(),
+            Value::String("Octarine".into())
+        );
+        assert_eq!(
+            registry
+                .sample(&SemanticType::new("timezone", ""), &mut r)
+                .unwrap(),
+            Value::String("UTC".into())
+        );
+
+        // Verify bidirectional list lookup via singular & plural aliases
+        let listed = registry.list("en-US", "company.name").unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].value, "Acme Corp");
     }
 
     fn luhn_validate(digits: &[u8]) -> bool {

@@ -5,6 +5,7 @@ members = [
     "crates/datjit-generator",
     "crates/datjit-output",
     "crates/datjit-corpus",
+    "crates/datjit-llm",
     "crates/datjit-cli",
 ]
 resolver = "2"
@@ -25,7 +26,7 @@ datjit-corpus = { path = "crates/datjit-corpus" }
 
 # Serialization
 serde = { version = "1.0", features = ["derive"] }
-serde_json = { version = "1.0", features = ["preserve_order"] }
+serde_json = { version = "1.0", features = ["preserve_order", "raw_value"] }
 serde_yaml = "0.9"
 
 # CLI

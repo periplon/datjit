@@ -106,11 +106,27 @@ pub struct WriteOptions {
     pub sql_dialect: Option<String>,
     #[serde(default)]
     pub sql_indexes: SqlIndexMode,
+    #[serde(default = "default_sql_batch_size")]
+    pub sql_batch_size: usize,
+    #[serde(default = "default_sql_create_tables")]
+    pub sql_create_tables: bool,
     #[serde(default = "default_pretty")]
     pub pretty: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity_filter: Option<String>,
+    #[serde(default)]
+    pub standalone_entity: bool,
 }
 
 fn default_pretty() -> bool {
+    true
+}
+
+fn default_sql_batch_size() -> usize {
+    100
+}
+
+fn default_sql_create_tables() -> bool {
     true
 }
 
@@ -119,7 +135,11 @@ impl Default for WriteOptions {
         Self {
             sql_dialect: None,
             sql_indexes: SqlIndexMode::Manual,
-            pretty: true,
+            sql_batch_size: default_sql_batch_size(),
+            sql_create_tables: default_sql_create_tables(),
+            pretty: default_pretty(),
+            entity_filter: None,
+            standalone_entity: false,
         }
     }
 }
