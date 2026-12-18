@@ -48,3 +48,39 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Run tests
         run: cargo test --workspace --all-features --locked
+
+  verus:
+    name: Verus Formal Proofs
+    runs-on: ubuntu-latest
+    env:
+      VERUS_VERSION: "0.2026.12.13.c2ee748"
+    steps:
+      - uses: actions/checkout@v6
+      - name: Cache Verus release binary
+        id: verus-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.verus/${{ env.VERUS_VERSION }}
+          key: verus-${{ runner.os }}-${{ runner.arch }}-${{ env.VERUS_VERSION }}
+      - name: Download Verus ${{ env.VERUS_VERSION }}
+        if: steps.verus-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$HOME/.verus/${VERUS_VERSION}"
+          curl -fsSL -o /tmp/verus.zip \
+            "https://github.com/verus-lang/verus/releases/download/release%2F${VERUS_VERSION}/verus-${VERUS_VERSION}-x86-linux.zip"
+          unzip -oq /tmp/verus.zip -d "$HOME/.verus/${VERUS_VERSION}"
+          rm -f /tmp/verus.zip
+      - name: Install matching Rust toolchain from Verus version.json
+        run: |
+          VERUS_DIR="$HOME/.verus/${VERUS_VERSION}/verus-x86-linux"
+          TOOLCHAIN="$(jq -er '.verus.toolchain' "${VERUS_DIR}/version.json" | awk '{print $1}')"
+          if [[ -z "${TOOLCHAIN}" || ! -x "${VERUS_DIR}/verus" ]]; then
+            echo "error: invalid Verus installation or missing toolchain in ${VERUS_DIR}" >&2
+            exit 1
+          fi
+          echo "Verus requires Rust toolchain: ${TOOLCHAIN}"
+          rustup toolchain install "${TOOLCHAIN}" --profile minimal --no-self-update
+          echo "RUSTUP_TOOLCHAIN=${TOOLCHAIN}" >> "$GITHUB_ENV"
+          echo "VERUS_BIN=${VERUS_DIR}/verus" >> "$GITHUB_ENV"
+      - name: Verify formal proofs
+        run: ./scripts/verify-verus.sh

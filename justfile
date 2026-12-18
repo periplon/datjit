@@ -107,6 +107,10 @@ loc:
 test-count:
     @cargo test 2>&1 | grep "^test result" | awk -F'[;,]' '{for(i=1;i<=NF;i++) if($i~/passed/) {gsub(/[^0-9]/,"",$i); sum+=$i}} END{print sum " tests"}'
 
+# Run Verus formal verification proofs
+verify:
+    ./scripts/verify-verus.sh
+
 # Clean build artifacts
 clean:
     cargo clean
