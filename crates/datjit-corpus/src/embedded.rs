@@ -6337,7 +6337,8 @@ pub static IPCC_CATEGORIES: &[(&str, &str)] = &[
     ("5.B", "Other"),
 ];
 
-/// Head-office BICs of large banks.
+/// Head-office BICs of large banks, without those of banks that have merged into another one.
+/// The BIC-to-LEI table of GLEIF (mapping.gleif.org) tells which legal entity a BIC belongs to.
 pub static SWIFT_BICS: &[(&str, &str)] = &[
     ("BOFAUS3N", "Bank of America"),
     ("CHASUS33", "JPMorgan Chase"),
@@ -6346,7 +6347,7 @@ pub static SWIFT_BICS: &[(&str, &str)] = &[
     ("USBKUS44", "U.S. Bancorp"),
     ("PNCCUS33", "PNC Financial"),
     ("NRTHUS33", "TD Bank"),
-    ("HATRUS44", "BMO Harris Bank"),
+    ("HATRUS44", "BMO Bank"),
     ("FTBCUS3C", "Fifth Third Bank"),
     ("KEYBUS33", "KeyBank"),
     ("MRMDUS33", "HSBC Bank USA"),
@@ -6360,12 +6361,11 @@ pub static SWIFT_BICS: &[(&str, &str)] = &[
     ("SOGEFRPP", "Societe Generale"),
     ("CRLYFRPP", "LCL"),
     ("CEPAFRPP", "Caisse d'Epargne"),
-    ("CCFRFRPP", "HSBC France"),
+    ("CCFRFRPP", "HSBC Continental Europe"),
     ("DEUTDEFF", "Deutsche Bank"),
     ("COBADEFF", "Commerzbank"),
     ("HYVEDEMM", "HypoVereinsbank"),
     ("BELADEBE", "Berliner Sparkasse"),
-    ("DRESDEFF", "Dresdner Bank"),
     ("BSCHESMM", "Santander Spain"),
     ("CAIXESBB", "CaixaBank"),
     ("BBVAESMM", "BBVA"),
@@ -6380,7 +6380,6 @@ pub static SWIFT_BICS: &[(&str, &str)] = &[
     ("INGBNL2A", "ING Group"),
     ("RABONL2U", "Rabobank"),
     ("UBSWCHZH", "UBS"),
-    ("CRESCHZZ", "Credit Suisse"),
     ("ZKBKCHZZ", "Zurcher Kantonalbank"),
     ("BKCHCNBJ", "Bank of China"),
     ("ICBKCNBJ", "ICBC"),
@@ -6401,8 +6400,7 @@ pub static SWIFT_BICS: &[(&str, &str)] = &[
     ("OCBCSGSG", "OCBC Bank"),
     ("UOVBSGSG", "UOB"),
     ("CITIKRSX", "Citibank Korea"),
-    ("KOEXKRSE", "Korea Exchange Bank"),
-    ("HNBNKRSE", "Hana Bank"),
+    ("KOEXKRSE", "Hana Bank"),
     ("INDOIDJA", "Bank Indonesia"),
     ("BMRIIDJA", "Bank Mandiri"),
     ("BNINIDJA", "BNI"),

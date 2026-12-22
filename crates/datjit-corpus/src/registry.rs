@@ -1989,7 +1989,7 @@ mod tests {
             ("cpv", embedded::CPV_CODES, 45),
             ("dewey", embedded::DEWEY_CODES, 99),
             ("ipcc", embedded::IPCC_CATEGORIES, 50),
-            ("swift", embedded::SWIFT_BICS, 97),
+            ("swift", embedded::SWIFT_BICS, 94),
             ("iso3166_2", embedded::ISO_3166_2, 88),
         ];
         for (name, table, rows) in tables {
