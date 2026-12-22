@@ -28,39 +28,33 @@ jobs:
         run: cargo test --workspace --all-features --locked
 
   build:
-    name: Build (${{ matrix.target }})
+    name: Build (${{ matrix.name }})
     needs: test
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - target: x86_64-unknown-linux-gnu
+          - name: linux-x86_64
             os: ubuntu-latest
-            cross: false
-          - target: aarch64-unknown-linux-gnu
+            targets: x86_64-unknown-linux-gnu
+          - name: linux-aarch64
             os: ubuntu-24.04-arm
-            cross: false
-          - target: aarch64-apple-darwin
+            targets: aarch64-unknown-linux-gnu
+          # One job for both, because macOS runners can be scarce.
+          - name: macos
             os: macos-latest
-            cross: false
-          - target: x86_64-apple-darwin
-            os: macos-latest
-            cross: true
+            targets: aarch64-apple-darwin x86_64-apple-darwin
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: release-${{ matrix.target }}
-      - name: Add cross-compilation target
-        if: matrix.cross
-        run: rustup target add ${{ matrix.target }}
+          key: release-${{ matrix.name }}
       - name: Build and package
         shell: bash
         env:
-          TARGET: ${{ matrix.target }}
-          CROSS: ${{ matrix.cross }}
+          TARGETS: ${{ matrix.targets }}
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
@@ -69,29 +63,24 @@ jobs:
             echo "error: git tag version '${version}' does not match datjit-cli Cargo.toml version '${pkg_version}'" >&2
             exit 1
           fi
-          if [ "${CROSS}" = "true" ]; then
-            cargo build --release --locked -p datjit-cli --target "${TARGET}"
-            bin_dir="target/${TARGET}/release"
-          else
-            cargo build --release --locked -p datjit-cli
-            bin_dir="target/release"
-          fi
-
-          archive="datjit_${version}_${TARGET}.tar.gz"
-          tar -czf "${archive}" -C "${bin_dir}" datjit -C "${GITHUB_WORKSPACE}" LICENSE
-          if command -v sha256sum >/dev/null 2>&1; then
-            sha256sum "${archive}" > "${archive}.sha256"
-          else
-            shasum -a 256 "${archive}" > "${archive}.sha256"
-          fi
-          echo "ARCHIVE=${archive}" >> "$GITHUB_ENV"
-      - name: Upload archive
+          for target in ${TARGETS}; do
+            rustup target add "${target}"
+            cargo build --release --locked -p datjit-cli --target "${target}"
+            archive="datjit_${version}_${target}.tar.gz"
+            tar -czf "${archive}" -C "target/${target}/release" datjit -C "${GITHUB_WORKSPACE}" LICENSE
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum "${archive}" > "${archive}.sha256"
+            else
+              shasum -a 256 "${archive}" > "${archive}.sha256"
+            fi
+          done
+      - name: Upload archives
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ env.ARCHIVE }}
+          name: release-${{ matrix.name }}
           path: |
-            ${{ env.ARCHIVE }}
-            ${{ env.ARCHIVE }}.sha256
+            datjit_*.tar.gz
+            datjit_*.tar.gz.sha256
           if-no-files-found: error
 
   release:
