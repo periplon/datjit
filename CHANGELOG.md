@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-22
+
+Schemas need no changes. JSON, CSV, YAML and NDJSON output is the same as in 0.2.0 for the same seed,
+except for the bank codes and names below.
+
 ### Changed
 - `taxonomy.swift_code` and `taxonomy.swift_bank` no longer give banks that have merged into another
   one (Dresdner Bank, Credit Suisse, and Hana Bank under its old code `HNBNKRSE`). `KOEXKRSE` is now
