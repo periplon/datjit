@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- `taxonomy.swift_code` and `taxonomy.swift_bank` no longer give banks that have merged into another
+  one (Dresdner Bank, Credit Suisse, and Hana Bank under its old code `HNBNKRSE`). `KOEXKRSE` is now
+  "Hana Bank", `CCFRFRPP` "HSBC Continental Europe" and `HATRUS44` "BMO Bank". The same seed gives
+  other values for these two types.
+
 ## [0.2.0] - 2026-12-22
 
 ### Upgrading from 0.1.0
