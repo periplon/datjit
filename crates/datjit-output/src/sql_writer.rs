@@ -7,6 +7,7 @@ use datjit_core::model::{DdlDocument, Decorator, Entity, Field, Index, IndexSour
 use datjit_core::ports::generator::{EntityData, GeneratedDataSet};
 use datjit_core::ports::{OutputWriter, SqlIndexMode, WriteOptions};
 use datjit_core::sql_fragment::check_index_sql;
+use datjit_core::temporal::parse_temporal_utc;
 use datjit_core::types::{CompoundType, PrimitiveType, ReferenceType, TypeExpr};
 use datjit_core::value::Value;
 use indexmap::IndexMap;
@@ -419,6 +420,27 @@ struct Column<'a> {
     json: bool,
     primary: bool,
     key_use: KeyUse,
+    /// The column would hold dates or times, but some values are neither.
+    is_damaged: bool,
+}
+
+impl Column<'_> {
+    fn literal(&self, value: &Value, dialect: SqlDialect) -> String {
+        if self.json {
+            return json_sql_literal(value, dialect);
+        }
+        let value = value.unwrap_ref();
+        let sql_type = self.sql_type.as_str();
+        if matches!(value, Value::Null) {
+            "NULL".to_string()
+        } else if sql_type.starts_with("TEXT") || sql_type.starts_with("VARCHAR") {
+            escape_sql_string(&render_value_csv_cell(value), dialect)
+        } else if sql_type == "TIMESTAMPTZ" || sql_type.starts_with("DATETIME") {
+            datetime_literal(value, dialect)
+        } else {
+            value_to_sql(value, dialect)
+        }
+    }
 }
 
 fn write_entity_sql<'a>(
@@ -485,6 +507,15 @@ fn write_entity_sql<'a>(
             .map(|(idx, _)| idx.fields.iter().map(String::as_str).collect()),
     );
     let cols = plan_columns(schema, entity_data, types, columns, &keys, cfg.dialect);
+    for col in cols.iter().filter(|col| col.is_damaged) {
+        write_note(
+            dest,
+            &format!(
+                "column {} is TEXT: some of its values are not valid dates or times",
+                col.quoted
+            ),
+        )?;
+    }
     let by_name = columns_by_name(&cols);
 
     if cfg.create_tables {
@@ -516,7 +547,7 @@ fn plan_columns<'a, 'n>(
         .iter()
         .map(|&name| {
             let field = schema.and_then(|ent| ent.fields.get(name));
-            let (sql_type, json) = match field {
+            let (mut sql_type, json) = match field {
                 Some(f) => (
                     types.of_field(f, dialect, schema, 0),
                     types.of_field(f, SqlDialect::Postgres, schema, 0)
@@ -524,6 +555,17 @@ fn plan_columns<'a, 'n>(
                 ),
                 None => (infer_sql_type(name, entity_data, dialect), false),
             };
+            let values = || entity_data.rows.iter().filter_map(|row| row.get(name));
+            let is_damaged = is_temporal(&sql_type) && values().any(is_not_temporal);
+            if is_damaged {
+                sql_type = "TEXT".to_string();
+            } else if matches!(sql_type.as_str(), "DATETIME" | "TIME")
+                && dialect == SqlDialect::Mysql
+                && values().any(has_fraction)
+            {
+                // Without a precision MySQL rounds to whole seconds.
+                sql_type.push_str("(6)");
+            }
             Column {
                 name,
                 quoted: quote_object(name, dialect),
@@ -531,6 +573,7 @@ fn plan_columns<'a, 'n>(
                 json,
                 primary: field.is_some_and(Field::is_primary),
                 key_use: KeyUse::Full,
+                is_damaged,
             }
         })
         .collect();
@@ -545,6 +588,19 @@ fn plan_columns<'a, 'n>(
         }
     }
     cols
+}
+
+fn is_temporal(sql_type: &str) -> bool {
+    matches!(sql_type, "DATE" | "TIME" | "DATETIME" | "TIMESTAMPTZ")
+}
+
+/// Whether `value` is what `@dirty(format_mix)` leaves of a date or time.
+fn is_not_temporal(value: &Value) -> bool {
+    matches!(value.unwrap_ref(), Value::String(_))
+}
+
+fn has_fraction(value: &Value) -> bool {
+    value.unwrap_ref().as_str().is_some_and(|s| s.contains('.'))
 }
 
 /// Bytes one character of a variable-width MySQL column takes in an index.
@@ -754,6 +810,18 @@ fn write_index(
         }
     }
 
+    if dialect == SqlDialect::Postgres {
+        if let Some((m, reason)) =
+            method.and_then(|m| Some((m, postgres_method_conflict(m, unique, parts.len())?)))
+        {
+            write_note(
+                dest,
+                &format!("index {name_q}: a PostgreSQL {m:?} index {reason}, using the default"),
+            )?;
+            method = None;
+        }
+    }
+
     let unique = if unique { "UNIQUE " } else { "" };
     let using = method.map_or(String::new(), |m| format!(" USING {m}"));
     let filter = where_clause.map_or(String::new(), |w| format!(" WHERE {w}"));
@@ -771,6 +839,18 @@ fn write_index(
         }
     };
     write_str(dest, &stmt)
+}
+
+/// What keeps PostgreSQL from creating an index of `columns` columns with `method`.
+fn postgres_method_conflict(method: &str, unique: bool, columns: usize) -> Option<&'static str> {
+    let method = method.to_ascii_lowercase();
+    if unique && ["hash", "gin", "gist", "spgist", "brin"].contains(&method.as_str()) {
+        Some("cannot be UNIQUE")
+    } else if columns > 1 && ["hash", "spgist"].contains(&method.as_str()) {
+        Some("has only one column")
+    } else {
+        None
+    }
 }
 
 /// Write a one-line SQL comment; control characters are blanked so names cannot end it.
@@ -854,13 +934,9 @@ fn write_insert_batch(
     for (row_idx, row) in rows.iter().enumerate() {
         let values: Vec<String> = cols
             .iter()
-            .map(|col| match row.get(col.name) {
-                None => "NULL".to_string(),
-                Some(v) if col.json => json_sql_literal(v, dialect),
-                Some(v) if col.sql_type == datetime_sql_type(SqlDialect::Mysql) => {
-                    mysql_datetime_literal(v)
-                }
-                Some(v) => value_to_sql(v, dialect),
+            .map(|col| {
+                let value = row.get(col.name).unwrap_or(&Value::Null);
+                col.literal(value, dialect)
             })
             .collect();
 
@@ -882,18 +958,27 @@ pub fn json_sql_literal(value: &Value, dialect: SqlDialect) -> String {
     }
 }
 
-/// `DATETIME` rejects the `Z` designator (error 1292); generated instants are UTC.
-fn mysql_datetime_literal(value: &Value) -> String {
-    let value = value.unwrap_ref();
-    match value.as_str() {
-        Some(s) => {
-            let utc = ["Z", "z", "+00:00"]
-                .iter()
-                .find_map(|zone| s.strip_suffix(zone))
-                .unwrap_or(s);
-            escape_sql_string(utc, SqlDialect::Mysql)
-        }
-        None => value_to_sql(value, SqlDialect::Mysql),
+/// An instant in UTC, whatever the time zone of the session that loads it. MySQL `DATETIME` has
+/// no zone and rejects the `Z` designator (error 1292).
+fn datetime_literal(value: &Value, dialect: SqlDialect) -> String {
+    let instant = value.as_str().and_then(parse_temporal_utc);
+    let Some((instant, _)) = instant else {
+        return value_to_sql(value, dialect);
+    };
+    let zone = if dialect == SqlDialect::Mysql {
+        ""
+    } else {
+        "Z"
+    };
+    let text = format!("{}{zone}", instant.format("%Y-%m-%dT%H:%M:%S%.f"));
+    escape_sql_string(&text, dialect)
+}
+
+/// MySQL reads a number without an exponent as a `DECIMAL`, which has at most 65 digits.
+fn float_literal(n: f64) -> String {
+    match n.abs() {
+        size if size != 0.0 && !(1e-15..1e30).contains(&size) => format!("{n:e}"),
+        _ => n.to_string(),
     }
 }
 
@@ -907,7 +992,7 @@ fn value_to_sql(value: &Value, dialect: SqlDialect) -> String {
         Value::Int(n) => n.to_string(),
         Value::Float(n) => {
             if n.is_finite() {
-                n.to_string()
+                float_literal(*n)
             } else {
                 "NULL".to_string()
             }

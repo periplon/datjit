@@ -89,6 +89,14 @@ schemas with rules that have a solution. After a change to row repair, run them 
 REPAIR_CASES=20000 cargo test --release -p datjit-generator --test repair_property_test -- --nocapture
 ```
 
+SQL output can be loaded into real servers. Name a client for each; CI does this too:
+
+```bash
+DATJIT_TEST_POSTGRES="psql -qAt -v ON_ERROR_STOP=1 -h localhost -U postgres" \
+DATJIT_TEST_MYSQL="mysql -N --default-character-set=utf8mb4 -h 127.0.0.1 -u root" \
+  cargo test -p datjit --test sql_dialect_test
+```
+
 ## Golden Snapshots
 
 Every valid fixture in `tests/fixtures/*.yaml` (everything except `invalid.yaml`) is

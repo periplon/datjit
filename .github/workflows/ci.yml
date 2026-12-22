@@ -49,6 +49,37 @@ jobs:
       - name: Run tests
         run: cargo test --workspace --all-features --locked
 
+  sql-servers:
+    name: SQL Servers
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1" --health-interval 3s --health-retries 20
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: 'yes'
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1" --health-interval 3s --health-retries 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Load the SQL output into PostgreSQL and MySQL
+        env:
+          DATJIT_TEST_POSTGRES: psql -qAt -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres
+          DATJIT_TEST_MYSQL: mysql -N --default-character-set=utf8mb4 -h 127.0.0.1 -u root
+        run: |
+          psql -h 127.0.0.1 -U postgres -Atc 'select version()'
+          mysql -h 127.0.0.1 -u root -Ne 'select version()'
+          cargo test -p datjit --test sql_dialect_test --locked
+
   offline-crates:
     name: Offline Crates
     runs-on: ubuntu-latest
