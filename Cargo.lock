@@ -382,7 +382,7 @@ dependencies = [
 
 [[package]]
 name = "datjit"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "datjit-core",
  "datjit-corpus",
@@ -400,7 +400,7 @@ dependencies = [
 
 [[package]]
 name = "datjit-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "clap",
  "datjit",
@@ -417,7 +417,7 @@ dependencies = [
 
 [[package]]
 name = "datjit-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "indexmap",
@@ -429,7 +429,7 @@ dependencies = [
 
 [[package]]
 name = "datjit-corpus"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bzip2 0.5.2",
  "csv",
@@ -448,7 +448,7 @@ dependencies = [
 
 [[package]]
 name = "datjit-generator"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "datjit-core",
@@ -464,7 +464,7 @@ dependencies = [
 
 [[package]]
 name = "datjit-llm"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "datjit-core",
  "reqwest",
@@ -474,7 +474,7 @@ dependencies = [
 
 [[package]]
 name = "datjit-mcp"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "datjit",
  "serde",
@@ -483,7 +483,7 @@ dependencies = [
 
 [[package]]
 name = "datjit-output"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "csv",
  "datjit-core",
@@ -496,7 +496,7 @@ dependencies = [
 
 [[package]]
 name = "datjit-parser"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "datjit-core",
  "indexmap",
@@ -506,7 +506,7 @@ dependencies = [
 
 [[package]]
 name = "datjit-repl"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "datjit",
  "rustyline",
@@ -516,7 +516,7 @@ dependencies = [
 
 [[package]]
 name = "datjit-test"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "datjit",
  "tempfile",
