@@ -12,6 +12,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one (Dresdner Bank, Credit Suisse, and Hana Bank under its old code `HNBNKRSE`). `KOEXKRSE` is now
   "Hana Bank", `CCFRFRPP` "HSBC Continental Europe" and `HATRUS44` "BMO Bank". The same seed gives
   other values for these two types.
+- SQL output, tested on PostgreSQL 14 and 18, MySQL 8.4 and 9, and MariaDB 11: date-times for
+  PostgreSQL end in `Z`; a date or time column with values damaged by `@dirty(format_mix)` is
+  `TEXT`; every value of a `TEXT` column is quoted.
+
+### Fixed
+- SQL for MySQL: numbers over 65 digits, such as `1.7976931348623157e308`, were stored as `1e65`;
+  fractions of a second were rounded away; bytes in a column of mixed types and damaged dates
+  stopped the load.
+- SQL for PostgreSQL: date-times without a zone moved by some hours if the session was not in UTC;
+  a `hash` index that is unique or has several columns, and damaged times, stopped the load.
+- `true` and `false` in a column of mixed types are written as in the other formats, not as `1`
+  and `0` in MySQL and SQLite.
 
 ## [0.2.0] - 2026-12-22
 
