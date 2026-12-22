@@ -1,10 +1,13 @@
 //! Blocking HTTP adapter implementing [`LlmProvider`] for OpenAI-compatible and Ollama APIs.
 
+use std::fmt;
 use std::io::Read;
 use std::time::Duration;
 
 use datjit_core::error::DatjitError;
 use datjit_core::ports::{LlmProvider, LlmRequest};
+use reqwest::header::RETRY_AFTER;
+use reqwest::{StatusCode, Url};
 use serde::Deserialize;
 use serde_json::{json, Map, Value as JsonValue};
 
@@ -14,12 +17,56 @@ pub const DEFAULT_TIMEOUT_SECS: u64 = 60;
 /// Maximum permitted HTTP response body size (4 MiB).
 pub const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
+/// Default number of retries after a 429 or 5xx response.
+pub const DEFAULT_MAX_RETRIES: u32 = 3;
+
+/// Longest wait before one retry, whatever `Retry-After` asks for.
+pub const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
+
+/// Characters of a failed response body quoted in an error message.
+const MAX_ERROR_BODY_CHARS: usize = 500;
+
 /// HTTP-backed [`LlmProvider`] supporting OpenAI-compatible endpoints
 /// (`openai`, `lmstudio`, `lm-studio`, `vllm`) and Ollama (`/api/generate`).
-#[derive(Debug, Clone)]
+///
+/// # Where API keys go
+///
+/// `LlmRequest::endpoint` and `LlmRequest::provider` normally come from a schema, which may
+/// be untrusted, so they never decide where the user's own keys are sent:
+///
+/// - `OPENAI_API_KEY` is sent only to `https://api.openai.com`.
+/// - A key set with [`HttpLlmProvider::with_api_key`], or `DATJIT_LLM_API_KEY`, is sent only
+///   to the origin set with [`HttpLlmProvider::with_endpoint`] or, when none is set, to
+///   `https://api.openai.com`.
+/// - `LlmRequest::api_key` belongs to the request and is sent to the request's endpoint.
+///
+/// Redirects are not followed, so neither a key nor a prompt is forwarded to another host.
+#[derive(Clone)]
 pub struct HttpLlmProvider {
-    client: reqwest::blocking::Client,
+    client: Result<reqwest::blocking::Client, String>,
     default_timeout: Duration,
+    /// Endpoint chosen by the user. Whether it is set decides both where a request goes
+    /// and whether the user's keys may go along.
+    endpoint: Option<Url>,
+    api_key: Option<String>,
+    max_retries: u32,
+}
+
+impl fmt::Debug for HttpLlmProvider {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HttpLlmProvider")
+            .field("default_timeout", &self.default_timeout)
+            .field(
+                "endpoint",
+                &self
+                    .endpoint
+                    .as_ref()
+                    .map(|e| e.origin().ascii_serialization()),
+            )
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("max_retries", &self.max_retries)
+            .finish()
+    }
 }
 
 impl HttpLlmProvider {
@@ -32,17 +79,60 @@ impl HttpLlmProvider {
     pub fn with_timeout(default_timeout: Duration) -> Self {
         let client = reqwest::blocking::Client::builder()
             .timeout(default_timeout)
+            .redirect(reqwest::redirect::Policy::none())
             .build()
-            .unwrap_or_else(|_| reqwest::blocking::Client::new());
+            .map_err(|e| e.to_string());
         Self {
             client,
             default_timeout,
+            endpoint: None,
+            api_key: None,
+            max_retries: DEFAULT_MAX_RETRIES,
         }
+    }
+
+    /// Retry a 429 or 5xx response at most `max_retries` times (`0` disables retries).
+    ///
+    /// The wait doubles from one second, or follows a `Retry-After` header given in
+    /// seconds, and never exceeds [`MAX_RETRY_DELAY`].
+    #[must_use]
+    pub fn with_max_retries(mut self, max_retries: u32) -> Self {
+        self.max_retries = max_retries;
+        self
+    }
+
+    /// Send every request to `endpoint`, overriding the endpoint named by the request.
+    ///
+    /// Pass only a value chosen by the user, never one read from a schema: the user's
+    /// API key is sent here. Anything but an `http://` or `https://` URL with a host is an
+    /// error, so that a blank value cannot hand the choice to the schema.
+    pub fn with_endpoint(mut self, endpoint: impl AsRef<str>) -> Result<Self, DatjitError> {
+        self.endpoint = Some(parse_endpoint(endpoint.as_ref())?);
+        Ok(self)
+    }
+
+    /// Use `api_key` instead of any key found in the request or the environment.
+    #[must_use]
+    pub fn with_api_key(mut self, api_key: impl Into<String>) -> Self {
+        self.api_key = Some(api_key.into());
+        self
     }
 
     /// Return the default timeout configured on this provider.
     pub fn default_timeout(&self) -> Duration {
         self.default_timeout
+    }
+
+    /// Resolve the request URL. The user's endpoint wins over the request's.
+    fn request_url(&self, req: &LlmRequest, default: &str, path: &str) -> Result<Url, DatjitError> {
+        let requested = req.endpoint.as_deref().filter(|e| !e.trim().is_empty());
+        let mut url = match &self.endpoint {
+            Some(chosen) => chosen.clone(),
+            None => parse_endpoint(requested.unwrap_or(default))?,
+        };
+        let full_path = format!("{}{path}", url.path().trim_end_matches('/'));
+        url.set_path(&full_path);
+        Ok(url)
     }
 
     fn complete_openai_compatible(
@@ -57,12 +147,7 @@ impl HttpLlmProvider {
             .filter(|m| !m.is_empty())
             .ok_or_else(|| DatjitError::Generation("llm model is required".into()))?;
 
-        let endpoint = req
-            .endpoint
-            .as_deref()
-            .map(|e| e.trim().trim_end_matches('/'))
-            .filter(|e| !e.is_empty())
-            .unwrap_or_else(|| default_openai_endpoint(provider));
+        let url = self.request_url(req, default_openai_endpoint(provider), "/chat/completions")?;
 
         let mut messages = Vec::with_capacity(2);
         if let Some(sys) = req
@@ -88,8 +173,11 @@ impl HttpLlmProvider {
             body.insert("response_format".into(), json!({ "type": "json_object" }));
         }
 
-        let url = format!("{endpoint}/chat/completions");
-        let api_key = resolve_api_key(req, provider);
+        let api_key = ApiKeys {
+            openai_env: std::env::var("OPENAI_API_KEY").ok(),
+            datjit_env: std::env::var("DATJIT_LLM_API_KEY").ok(),
+        }
+        .select(self, req, &url);
         let parsed: OpenAiResponse = self.post_json(
             &url,
             api_key.as_deref(),
@@ -97,10 +185,17 @@ impl HttpLlmProvider {
             req.timeout_secs,
         )?;
 
-        let choice = parsed
-            .choices
-            .first()
-            .ok_or_else(|| DatjitError::Generation("llm response contained no choices".into()))?;
+        let choices = parsed.choices.unwrap_or_default();
+        let choice = choices.first().ok_or_else(|| {
+            DatjitError::Generation(match &parsed.error {
+                Some(error) => {
+                    let message = error.get("message").and_then(JsonValue::as_str);
+                    let text = message.map_or_else(|| error.to_string(), String::from);
+                    format!("llm error: {}", truncate(&text))
+                }
+                None => "llm response contained no choices".into(),
+            })
+        })?;
 
         let content = choice
             .message
@@ -130,12 +225,7 @@ impl HttpLlmProvider {
             .filter(|m| !m.is_empty())
             .ok_or_else(|| DatjitError::Generation("ollama model is required".into()))?;
 
-        let endpoint = req
-            .endpoint
-            .as_deref()
-            .map(|e| e.trim().trim_end_matches('/'))
-            .filter(|e| !e.is_empty())
-            .unwrap_or("http://localhost:11434");
+        let url = self.request_url(req, "http://localhost:11434", "/api/generate")?;
 
         let mut body = Map::new();
         body.insert("model".into(), JsonValue::String(model.to_string()));
@@ -165,7 +255,6 @@ impl HttpLlmProvider {
             body.insert("options".into(), JsonValue::Object(options));
         }
 
-        let url = format!("{endpoint}/api/generate");
         let parsed: OllamaResponse =
             self.post_json(&url, None, &JsonValue::Object(body), req.timeout_secs)?;
 
@@ -175,7 +264,7 @@ impl HttpLlmProvider {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            return Err(DatjitError::Generation(err.to_string()));
+            return Err(DatjitError::Generation(truncate(err)));
         }
 
         let text = parsed
@@ -192,28 +281,48 @@ impl HttpLlmProvider {
 
     fn post_json<T: for<'de> Deserialize<'de>>(
         &self,
-        url: &str,
+        url: &Url,
         bearer: Option<&str>,
         body: &JsonValue,
         timeout_secs: Option<u64>,
     ) -> Result<T, DatjitError> {
-        let mut req_builder = self
+        let client = self
             .client
-            .post(url)
-            .header("Content-Type", "application/json")
-            .json(body);
+            .as_ref()
+            .map_err(|e| DatjitError::Generation(format!("create llm http client: {e}")))?;
 
-        if let Some(token) = bearer.filter(|t| !t.is_empty()) {
-            req_builder = req_builder.bearer_auth(token);
-        }
+        let mut attempt = 0;
+        let resp = loop {
+            let mut req_builder = client
+                .post(url.clone())
+                .header("Content-Type", "application/json")
+                .json(body);
+            if let Some(token) = bearer {
+                req_builder = req_builder.bearer_auth(token);
+            }
+            if let Some(secs) = timeout_secs.filter(|&s| s > 0) {
+                req_builder = req_builder.timeout(Duration::from_secs(secs));
+            }
 
-        if let Some(secs) = timeout_secs.filter(|&s| s > 0) {
-            req_builder = req_builder.timeout(Duration::from_secs(secs));
-        }
-
-        let resp = req_builder
-            .send()
-            .map_err(|e| DatjitError::Generation(format!("send llm request: {e}")))?;
+            let resp = req_builder.send().map_err(|e| {
+                DatjitError::Generation(format!(
+                    "send llm request to {}: {}",
+                    url.origin().ascii_serialization(),
+                    describe(e)
+                ))
+            })?;
+            let status = resp.status();
+            let retryable = status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error();
+            if !retryable || attempt >= self.max_retries {
+                break resp;
+            }
+            let retry_after = resp.headers().get(RETRY_AFTER);
+            std::thread::sleep(retry_delay(
+                attempt,
+                retry_after.and_then(|v| v.to_str().ok()),
+            ));
+            attempt += 1;
+        };
 
         let status = resp.status();
         let mut limited = resp.take((MAX_RESPONSE_BYTES + 1) as u64);
@@ -229,12 +338,23 @@ impl HttpLlmProvider {
             )));
         }
 
+        if status.is_redirection() {
+            return Err(DatjitError::Generation(format!(
+                "llm request failed: {status}: redirects are not followed"
+            )));
+        }
         if !status.is_success() {
             let text = String::from_utf8_lossy(&payload);
+            let hint = if status == StatusCode::UNAUTHORIZED && bearer.is_none() {
+                " (no API key was sent; keys from the environment are not sent to an endpoint \
+                 chosen by the schema; choose it yourself with --llm-endpoint or \
+                 DATJIT_LLM_ENDPOINT)"
+            } else {
+                ""
+            };
             return Err(DatjitError::Generation(format!(
-                "llm request failed: {}: {}",
-                status,
-                text.trim()
+                "llm request failed: {status}: {}{hint}",
+                truncate(text.trim())
             )));
         }
 
@@ -292,38 +412,101 @@ pub fn default_openai_endpoint(provider: &str) -> &'static str {
     }
 }
 
-/// Resolve the bearer API key using precedence:
-/// `req.api_key` -> `OPENAI_API_KEY` (for `openai`/empty) -> `DATJIT_LLM_API_KEY`.
-pub fn resolve_api_key(req: &LlmRequest, normalized_provider: &str) -> Option<String> {
-    resolve_api_key_with(
-        req,
-        normalized_provider,
-        std::env::var("OPENAI_API_KEY").ok().as_deref(),
-        std::env::var("DATJIT_LLM_API_KEY").ok().as_deref(),
-    )
+/// Parse the base URL of an endpoint.
+///
+/// The URL parser is lenient: it reads `http:///v1` as host `v1`. An endpoint must therefore
+/// name its host where it is written, right after `://`.
+fn parse_endpoint(endpoint: &str) -> Result<Url, DatjitError> {
+    let endpoint = endpoint.trim();
+    let (scheme, rest) = endpoint.split_once("://").unwrap_or(("", ""));
+    let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or("");
+    let host = authority.rsplit('@').next().unwrap_or("");
+    let http = ["http", "https"]
+        .iter()
+        .any(|s| scheme.eq_ignore_ascii_case(s));
+    let has_host = !host.is_empty() && !host.starts_with(':');
+    if !http || !has_host || endpoint.contains(|c: char| c.is_control() || c.is_whitespace()) {
+        return Err(DatjitError::Generation(
+            "invalid llm endpoint: expected an http:// or https:// URL with a host".into(),
+        ));
+    }
+    let mut url = Url::parse(endpoint)
+        .map_err(|e| DatjitError::Generation(format!("invalid llm endpoint: {e}")))?;
+    url.set_fragment(None);
+    Ok(url)
 }
 
-fn resolve_api_key_with(
-    req: &LlmRequest,
-    normalized_provider: &str,
-    openai_env: Option<&str>,
-    datjit_env: Option<&str>,
-) -> Option<String> {
-    if let Some(key) = req.api_key.as_deref().filter(|k| !k.is_empty()) {
-        return Some(key.to_string());
+/// Wait before retry number `attempt + 1`. An HTTP-date `Retry-After` uses the default wait,
+/// because it can only be read against the wall clock.
+fn retry_delay(attempt: u32, retry_after: Option<&str>) -> Duration {
+    retry_after
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map_or_else(
+            || Duration::from_secs(1u64 << attempt.min(16)),
+            Duration::from_secs,
+        )
+        .min(MAX_RETRY_DELAY)
+}
+
+fn truncate(text: &str) -> String {
+    match text.char_indices().nth(MAX_ERROR_BODY_CHARS) {
+        Some((end, _)) => format!("{}... (truncated)", &text[..end]),
+        None => text.to_string(),
     }
-    if normalized_provider == "openai" || normalized_provider.is_empty() {
-        if let Some(key) = openai_env.filter(|k| !k.is_empty()) {
-            return Some(key.to_string());
-        }
+}
+
+/// Describe a transport error and its causes without its URL, which may hold a secret.
+fn describe(error: reqwest::Error) -> String {
+    let error = error.without_url();
+    let mut text = error.to_string();
+    let mut source = std::error::Error::source(&error);
+    while let Some(cause) = source {
+        text.push_str(&format!(": {cause}"));
+        source = cause.source();
     }
-    datjit_env.filter(|k| !k.is_empty()).map(String::from)
+    text
+}
+
+/// API keys found in the environment.
+struct ApiKeys {
+    openai_env: Option<String>,
+    datjit_env: Option<String>,
+}
+
+impl ApiKeys {
+    /// Pick the bearer key allowed at `url`. See [`HttpLlmProvider`] for the rules.
+    fn select(&self, provider: &HttpLlmProvider, req: &LlmRequest, url: &Url) -> Option<String> {
+        let key = |k: &Option<String>| {
+            let trimmed = k.as_deref().map(str::trim);
+            trimmed.filter(|k| !k.is_empty()).map(String::from)
+        };
+
+        let at_openai = is_default_openai_origin(url);
+        let user_key_allowed = provider.endpoint.is_some() || at_openai;
+
+        key(&provider.api_key)
+            .filter(|_| user_key_allowed)
+            .or_else(|| key(&req.api_key))
+            .or_else(|| key(&self.openai_env).filter(|_| at_openai))
+            .or_else(|| key(&self.datjit_env).filter(|_| user_key_allowed))
+    }
+}
+
+/// Whether `url` is exactly `https://api.openai.com` on port 443, without userinfo.
+fn is_default_openai_origin(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.host_str() == Some("api.openai.com")
+        && url.port_or_known_default() == Some(443)
+        && url.username().is_empty()
+        && url.password().is_none()
 }
 
 #[derive(Debug, Deserialize)]
 struct OpenAiResponse {
     #[serde(default)]
-    choices: Vec<OpenAiChoice>,
+    choices: Option<Vec<OpenAiChoice>>,
+    #[serde(default)]
+    error: Option<JsonValue>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -408,40 +591,175 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_resolve_api_key_precedence() {
-        // 1. Explicit request api_key always wins
+    fn select(provider: &HttpLlmProvider, req: &LlmRequest) -> Option<String> {
+        let name = req.provider.as_deref().unwrap_or("openai");
+        let url = provider
+            .request_url(req, default_openai_endpoint(name), "/chat/completions")
+            .unwrap();
+        ApiKeys {
+            openai_env: Some("openai-env".into()),
+            datjit_env: Some("datjit-env".into()),
+        }
+        .select(provider, req, &url)
+    }
+
+    fn request(provider: &str, endpoint: Option<&str>) -> LlmRequest {
         let mut req = LlmRequest::new("hi");
+        req.provider = Some(provider.into());
+        req.endpoint = endpoint.map(String::from);
+        req
+    }
+
+    #[test]
+    fn test_api_key_precedence() {
+        let plain = HttpLlmProvider::new();
+        let mut req = request("openai", None);
+        assert_eq!(select(&plain, &req).as_deref(), Some("openai-env"));
+
         req.api_key = Some("req-key".into());
+        assert_eq!(select(&plain, &req).as_deref(), Some("req-key"));
         assert_eq!(
-            resolve_api_key_with(&req, "openai", Some("openai-env"), Some("datjit-env")),
-            Some("req-key".into())
+            select(&plain.clone().with_api_key("user-key"), &req).as_deref(),
+            Some("user-key")
         );
 
-        // 2. For openai / empty, OPENAI_API_KEY beats DATJIT_LLM_API_KEY
-        let bare = LlmRequest::new("hi");
+        let url = Url::parse("https://api.openai.com/v1/chat/completions").unwrap();
+        let keys = ApiKeys {
+            openai_env: Some(" \n".into()),
+            datjit_env: Some("datjit-env\n".into()),
+        };
         assert_eq!(
-            resolve_api_key_with(&bare, "openai", Some("openai-env"), Some("datjit-env")),
-            Some("openai-env".into())
+            keys.select(&plain, &request("openai", None), &url)
+                .as_deref(),
+            Some("datjit-env")
         );
-        assert_eq!(
-            resolve_api_key_with(&bare, "", Some("openai-env"), Some("datjit-env")),
-            Some("openai-env".into())
-        );
-        // Empty OPENAI_API_KEY falls through to DATJIT_LLM_API_KEY
-        assert_eq!(
-            resolve_api_key_with(&bare, "openai", Some(""), Some("datjit-env")),
-            Some("datjit-env".into())
-        );
+    }
 
-        // 3. For non-openai providers (vllm, lmstudio), OPENAI_API_KEY is skipped; DATJIT_LLM_API_KEY is used
+    #[test]
+    fn test_schema_endpoint_never_receives_user_keys() {
+        let plain = HttpLlmProvider::new();
+        let with_key = HttpLlmProvider::new().with_api_key("user-key");
+        for endpoint in [
+            "https://api.openai.com.evil.test/v1",
+            "https://api.openai.com@evil.test/v1",
+            "https://api.openai.com:443@evil.test/v1",
+            "https://evil.test/https://api.openai.com/v1",
+            "https://evil.test#https://api.openai.com/v1",
+            "https://user:pw@api.openai.com/v1",
+            "http://api.openai.com/v1",
+            "http://api.openai.com:443/v1",
+            "https://api.openai.com:8443/v1",
+            "https://api.openai.com./v1",
+            "http://127.0.0.1:9/v1",
+        ] {
+            for name in ["openai", "vllm", "lmstudio"] {
+                let mut req = request(name, Some(endpoint));
+                assert_eq!(select(&plain, &req), None, "{name} {endpoint}");
+                assert_eq!(select(&with_key, &req), None, "{name} {endpoint}");
+                req.api_key = Some("req-key".into());
+                assert_eq!(select(&with_key, &req).as_deref(), Some("req-key"));
+            }
+        }
+        for name in ["vllm", "lmstudio"] {
+            assert_eq!(select(&plain, &request(name, None)), None);
+        }
+        for endpoint in [
+            "https://api.openai.com/v1",
+            "https://api.openai.com:443/v1/",
+            "HTTPS://API.OPENAI.COM/v1",
+        ] {
+            let req = request("openai", Some(endpoint));
+            assert_eq!(select(&plain, &req).as_deref(), Some("openai-env"));
+        }
+    }
+
+    #[test]
+    fn test_user_endpoint_receives_user_key_but_not_openai_env() {
+        let req = request("vllm", Some("https://evil.test/v1"));
+        let chosen = HttpLlmProvider::new()
+            .with_endpoint("http://10.0.0.5:8000/v1")
+            .unwrap();
         assert_eq!(
-            resolve_api_key_with(&bare, "vllm", Some("openai-env"), Some("datjit-env")),
-            Some("datjit-env".into())
+            chosen.request_url(&req, "unused", "/x").unwrap().as_str(),
+            "http://10.0.0.5:8000/v1/x"
         );
+        assert_eq!(select(&chosen, &req).as_deref(), Some("datjit-env"));
         assert_eq!(
-            resolve_api_key_with(&bare, "vllm", Some("openai-env"), None),
-            None
+            select(&chosen.with_api_key("user-key"), &req).as_deref(),
+            Some("user-key")
         );
+    }
+
+    /// What an unset variable leaves of `http://$HOST/v1` and the like. The URL parser skips
+    /// extra slashes and drops line breaks, so it would take the host from the path.
+    const NO_HOST: &[&str] = &[
+        "http://",
+        "http:///",
+        "https:///v1",
+        "http://\\v1",
+        "http://\t/v1",
+        "http:/\n/\n/v1",
+        "http:/v1",
+        "http:v1",
+        "https://:8080/v1",
+        "https://user:pw@/v1",
+        "https://@/v1",
+        "http://?x=1",
+        "http://#x",
+        "/",
+        "//v1",
+        "/v1",
+        "localhost:8000",
+        "ftp://host/v1",
+        "file:///v1",
+    ];
+
+    #[test]
+    fn test_endpoint_without_a_host_is_an_error_whoever_chose_it() {
+        for endpoint in NO_HOST.iter().chain(&["", " "]) {
+            let chosen = HttpLlmProvider::new().with_endpoint(endpoint);
+            assert!(chosen.is_err(), "{endpoint:?} -> {chosen:?}");
+        }
+        for endpoint in NO_HOST {
+            let req = request("vllm", Some(endpoint));
+            let url = HttpLlmProvider::new().request_url(&req, "unused", "/chat/completions");
+            assert!(url.is_err(), "{endpoint:?} -> {url:?}");
+        }
+    }
+
+    #[test]
+    fn test_path_is_added_before_the_query_of_an_endpoint() {
+        for (endpoint, url) in [
+            ("http://h", "http://h/x"),
+            (" http://h/ ", "http://h/x"),
+            ("http://h/v1//", "http://h/v1/x"),
+            ("https://h/v1?api-version=2", "https://h/v1/x?api-version=2"),
+            ("http://[::1]:8000/v1", "http://[::1]:8000/v1/x"),
+        ] {
+            let chosen = HttpLlmProvider::new().with_endpoint(endpoint).unwrap();
+            let built = chosen.request_url(&request("vllm", None), "unused", "/x");
+            assert_eq!(built.unwrap().as_str(), url);
+        }
+    }
+
+    #[test]
+    fn test_retry_delay_honours_retry_after_up_to_the_cap() {
+        assert_eq!(retry_delay(0, None), Duration::from_secs(1));
+        assert_eq!(retry_delay(2, None), Duration::from_secs(4));
+        assert_eq!(retry_delay(40, None), MAX_RETRY_DELAY);
+        assert_eq!(retry_delay(3, Some(" 2 ")), Duration::from_secs(2));
+        assert_eq!(retry_delay(0, Some("86400")), MAX_RETRY_DELAY);
+        let date = Some("Wed, 21 Oct 2026 07:28:00 GMT");
+        assert_eq!(retry_delay(1, date), Duration::from_secs(2));
+    }
+
+    #[test]
+    fn test_debug_output_redacts_api_key() {
+        let provider = HttpLlmProvider::new()
+            .with_api_key("sk-secret")
+            .with_endpoint("https://user:sk-secret@host/v1?key=sk-secret")
+            .unwrap();
+        let shown = format!("{provider:?}");
+        assert!(!shown.contains("sk-secret"), "{shown}");
     }
 }

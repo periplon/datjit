@@ -1,8 +1,11 @@
 //! Formal verification of full structural schema diff algebra: reflexivity, exact
 //! breaking-change biconditional, additive monotonicity, and exact multiset rule diffing.
 //!
-//! Models FULL `crates/datjit-core/src/introspect.rs::diff_schema_summaries` across all 13
-//! change kinds:
+//! Models `crates/datjit-core/src/introspect.rs::diff_schema_summaries`: domain, entities,
+//! enums, volumes and rules in `diff_schema_summaries` below, and its composition with the
+//! `types:` section and with metadata in `diff_summaries_with_types_and_metadata`.
+//!
+//! Change kinds:
 //! - `domain-changed` (breaking)
 //! - `entity-removed` (breaking), `entity-added` (non-breaking)
 //! - `field-removed` (breaking), `field-added` (non-breaking), `field-type-changed` (breaking),
@@ -11,6 +14,14 @@
 //!   (single change per differing enum; breaking iff at least one old variant was removed)
 //! - `volume-changed` (non-breaking)
 //! - `rule-removed` (breaking), `rule-added` (non-breaking) with exact multiset difference
+//! - metadata: `version-changed`, `locale-changed`, `entity-meta-changed`, `indexes-changed`,
+//!   `enum-weights-changed` (all non-breaking), modelled as one `MetadataChanged` kind
+//!
+//! Abstractions: names, types, decorators, rules and metadata are opaque `u64` digests, so
+//! nothing here covers how `render.rs` turns them into text. A `types:` section is modelled as
+//! a `SchemaModel` with entities only, because production runs `diff_entities` on both. The
+//! metadata pass receives the old and new digest of every item present on both sides; matching
+//! those items by name is not modelled. Changes are emitted in a different order.
 //!
 //! Proven properties:
 //! 1. **Reflexivity**: `schemas_equal(prev, next) ==> changes.len() == 0 && !diff_is_breaking(changes)`.
@@ -24,6 +35,9 @@
 //!    - `count_added(changes, r) == max(0, mult(next.rules, r) - mult(prev.rules, r))`
 //!    - **Conservation**: `count_added - count_removed == mult(next.rules, r) - mult(prev.rules, r)`
 //!    - **Mutual exclusion**: `!(count_removed(changes, r) > 0 && count_added(changes, r) > 0)`
+//! 4. **Composition**: with types and metadata included, equal summaries still give an empty
+//!    diff, the diff is breaking iff the schema or its types are not a pure extension, and a
+//!    metadata difference is always reported but never breaking.
 
 use vstd::prelude::*;
 
@@ -50,7 +64,7 @@ pub struct EnumSig {
     pub variants: Vec<u64>,
 }
 
-/// Complete schema summary mirroring `introspect.rs::SchemaSummary`.
+/// Schema summary without metadata, mirroring `introspect.rs::SchemaSummary`.
 pub struct SchemaModel {
     pub domain: u64,
     pub entities: Vec<EntitySig>,
@@ -58,7 +72,7 @@ pub struct SchemaModel {
     pub rules: Vec<u64>,
 }
 
-/// Classification of all 13 schema diff entry kinds in `introspect.rs::diff_schema_summaries`.
+/// Classification of the diff entry kinds in `introspect.rs::diff_schema_summaries`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ChangeKind {
     DomainChanged,
@@ -74,6 +88,7 @@ pub enum ChangeKind {
     VolumeChanged,
     RuleRemoved,
     RuleAdded,
+    MetadataChanged,
 }
 
 /// A structural schema change with its breaking flag.
@@ -591,7 +606,7 @@ fn push_change(changes: &mut Vec<Change>, c: Change)
     }
 }
 
-/// Verified multiset rule diff mirroring `introspect.rs::diff_rules` lines 579-624.
+/// Verified multiset rule diff mirroring `introspect.rs::diff_rules`.
 ///
 /// Proves ALL FOUR exact multiset laws for every rule `r: u64`:
 /// 1. `count_removed(final(changes), r) == max(0, mult(prev_rules, r) - mult(next_rules, r))`
@@ -1000,7 +1015,7 @@ pub fn diff_schema_summaries(prev: &SchemaModel, next: &SchemaModel) -> (changes
                                     assert(has_field_with_type(ne, pf.name_id, pf.type_id));
                                 }
                             }
-                            // Non-breaking field decorator change (`introspect.rs:492-503`).
+                            // Non-breaking field decorator change.
                             if nf.decorators_hash != pf.decorators_hash {
                                 proof {
                                     if eq {
@@ -1115,7 +1130,7 @@ pub fn diff_schema_summaries(prev: &SchemaModel, next: &SchemaModel) -> (changes
                     }
                     nfi = nfi + 1;
                 }
-                // Non-breaking volume change (`introspect.rs:557-577`).
+                // Non-breaking volume change.
                 if pe.volume_id != ne.volume_id {
                     push_change(&mut changes, Change {
                         kind: ChangeKind::VolumeChanged,
@@ -1279,6 +1294,107 @@ pub fn diff_reflexive(s: &SchemaModel) -> (changes: Vec<Change>)
         !diff_is_breaking(changes@),
 {
     diff_schema_summaries(s, s)
+}
+
+/// Old and new digest of one piece of metadata present in both summaries.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct MetadataPair {
+    pub item_id: u64,
+    pub old: u64,
+    pub new: u64,
+}
+
+/// Every piece of metadata is the same on both sides.
+pub open spec fn metadata_equal(pairs: Seq<MetadataPair>) -> bool {
+    forall|i: int| 0 <= i < pairs.len() ==> (#[trigger] pairs[i]).old == pairs[i].new
+}
+
+/// Metadata diff mirroring the `introspect.rs::diff_metadata` calls: reports every
+/// difference, reports nothing else, and is never breaking.
+pub fn diff_metadata(pairs: &Vec<MetadataPair>) -> (changes: Vec<Change>)
+    ensures
+        metadata_equal(pairs@) <==> changes@.len() == 0,
+        !diff_is_breaking(changes@),
+{
+    let mut changes: Vec<Change> = Vec::new();
+    let mut i: usize = 0;
+    while i < pairs.len()
+        invariant
+            0 <= i <= pairs@.len(),
+            changes@.len() == 0 <==>
+                (forall|k: int| 0 <= k < i ==> (#[trigger] pairs@[k]).old == pairs@[k].new),
+            !diff_is_breaking(changes@),
+        decreases pairs@.len() - i,
+    {
+        let pair = pairs[i];
+        if pair.old != pair.new {
+            push_change(&mut changes, Change {
+                kind: ChangeKind::MetadataChanged,
+                target_id: pair.item_id,
+                sub_id: 0,
+                breaking: false,
+            });
+            assert(pairs@[i as int].old != pairs@[i as int].new);
+        }
+        i = i + 1;
+    }
+    changes
+}
+
+/// Joining two diffs is breaking iff one of them is.
+pub proof fn lemma_breaking_of_concat(a: Seq<Change>, b: Seq<Change>)
+    ensures
+        diff_is_breaking(a + b) <==> (diff_is_breaking(a) || diff_is_breaking(b)),
+{
+    let joined = a + b;
+    if diff_is_breaking(a) {
+        let i = choose|i: int| 0 <= i < a.len() && (#[trigger] a[i]).breaking;
+        assert(joined[i] == a[i]);
+    }
+    if diff_is_breaking(b) {
+        let i = choose|i: int| 0 <= i < b.len() && (#[trigger] b[i]).breaking;
+        assert(joined[a.len() + i] == b[i]);
+    }
+    if diff_is_breaking(joined) {
+        let i = choose|i: int| 0 <= i < joined.len() && (#[trigger] joined[i]).breaking;
+        if i < a.len() {
+            assert(a[i].breaking);
+        } else {
+            assert(b[i - a.len()].breaking);
+        }
+    }
+}
+
+/// The complete diff: the schema, its reusable types (compared like entities) and metadata.
+pub fn diff_summaries_with_types_and_metadata(
+    prev: &SchemaModel,
+    next: &SchemaModel,
+    prev_types: &SchemaModel,
+    next_types: &SchemaModel,
+    metadata: &Vec<MetadataPair>,
+) -> (changes: Vec<Change>)
+    requires
+        schema_well_formed(prev),
+        schema_well_formed(next),
+        schema_well_formed(prev_types),
+        schema_well_formed(next_types),
+    ensures
+        (schemas_equal(prev, next) && schemas_equal(prev_types, next_types)
+            && metadata_equal(metadata@)) ==> changes@.len() == 0,
+        !metadata_equal(metadata@) ==> changes@.len() > 0,
+        diff_is_breaking(changes@) <==> !(is_pure_extension_full(prev, next)
+            && is_pure_extension_full(prev_types, next_types)),
+{
+    let mut changes = diff_schema_summaries(prev, next);
+    let mut type_changes = diff_schema_summaries(prev_types, next_types);
+    let mut metadata_changes = diff_metadata(metadata);
+    proof {
+        lemma_breaking_of_concat(changes@, type_changes@);
+        lemma_breaking_of_concat(changes@ + type_changes@, metadata_changes@);
+    }
+    changes.append(&mut type_changes);
+    changes.append(&mut metadata_changes);
+    changes
 }
 
 } // verus!

@@ -5,27 +5,33 @@
 //! - Eligible fields with a non-empty boundary table consume **exactly 2 draws**
 //!   (`u = rng.gen::<f64>()`, `idx = rng.gen_range(0..table.len())`) and substitute
 //!   `table[idx]` iff `u < 0.5`.
-//! - Declared `@len` does NOT constrain substituted boundary strings; numeric and
-//!   temporal boundary tables DO honor declared `@range` bounds.
+//! - Declared `@len` does NOT constrain substituted boundary strings. The declared type does:
+//!   strings are cut to `string(n)`, numbers fit `int(bits)`, `float(32)` and `decimal(p, s)`,
+//!   and semantic types take the table of the kind of value they hold.
+//! - Numeric and temporal tables honor `@range`, literal `@min`/`@max` and `@multiple_of`,
+//!   also when a list field declares them for its elements.
 
 use std::collections::HashSet;
 use std::str::FromStr;
 
-use chrono::{DateTime, Duration, TimeZone, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, Utc};
 use rand::Rng;
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
-use datjit_core::model::decorator::{Decorator, RangeValue};
+use datjit_core::model::decorator::Decorator;
 use datjit_core::model::entity::{Entity, Field};
 use datjit_core::ports::GenerationProfile;
 use datjit_core::stateful::is_stateful;
 use datjit_core::types::{CompoundType, PrimitiveType, TypeExpr};
 use datjit_core::value::Value;
 
-use crate::decorator_apply::parse_time_bound;
-use crate::passes::{float_to_i64_saturating, format_datetime_rfc3339_utc, type_has_reference};
-use crate::primitive_gen::{scale_decimal_bound, to_exact_scale};
+use crate::interval::{
+    day_to_value, decimal_limit, decimal_shape, declared_float_interval, declared_interval,
+    int_limits, second_to_datetime, semantic_number, FloatInterval, Interval, SemanticNumber, Unit,
+};
+use crate::passes::{format_datetime_rfc3339_utc, type_has_reference};
+use crate::primitive_gen::to_exact_scale;
 
 /// Curated edge-profile boundary strings (9 entries).
 pub fn edge_strings() -> Vec<String> {
@@ -95,7 +101,7 @@ pub fn apply_profile_substitution(
 
 /// Static per-field eligibility check for profile boundary substitution.
 ///
-/// Excludes: `@primary`, `@id`, `@auto`, `@unique`, `@pattern`, `@derived`, `@compute`,
+/// Excludes: `@primary`, `@id`, `@auto`, `@unique`, `@pattern`, `@values`, `@derived`, `@compute`,
 /// `@default_chain`, `@profile(realistic)` / bare `@profile`, polymorphic refs &
 /// discriminators, any type containing a `Reference`, stateful fields, and
 /// coherence-group members.
@@ -112,7 +118,7 @@ pub fn profile_eligible(entity: Option<&Entity>, field: &Field) -> bool {
     if field
         .decorators
         .iter()
-        .any(|d| matches!(d, Decorator::Pattern(_)))
+        .any(|d| matches!(d, Decorator::Pattern(_) | Decorator::Values(_)))
     {
         return false;
     }
@@ -151,7 +157,8 @@ pub fn profile_pinned_realistic(decorators: &[Decorator]) -> bool {
 /// Build the static boundary value table for `ty` under `profile`.
 ///
 /// Returns an empty `Vec` for inert types (`Bool`, `Bytes`, `Time`, `Duration`, `Json`,
-/// `Any`, `Enum`, `Named`, `Map`, `Tuple`, `Union`, `Reference`), causing zero RNG draws.
+/// `Any`, `Enum`, `Named`, `Map`, `Tuple`, `Union`, `Reference`, `geo.point`, lists with a
+/// `@count`), causing zero RNG draws.
 pub fn profile_table(
     profile: GenerationProfile,
     ty: &TypeExpr,
@@ -160,9 +167,40 @@ pub fn profile_table(
 ) -> Vec<Value> {
     match ty {
         TypeExpr::Primitive(prim) => primitive_profile_table(profile, prim, decorators, now),
-        TypeExpr::Semantic(_) => string_profile_table(profile),
+        TypeExpr::Semantic(st) => match st.full_name().as_str() {
+            "geo.point" => Vec::new(),
+            _ => match semantic_number(st) {
+                Some(SemanticNumber::Age) => int_profile_table(None, decorators, now),
+                Some(SemanticNumber::BirthDate) => date_profile_table(decorators, now),
+                Some(SemanticNumber::Money { dp }) => {
+                    let table = [0.0, -0.0, f64::MAX, f64::from_bits(1)];
+                    grid_float_table(&table, dp, decorators, now)
+                }
+                Some(SemanticNumber::Latitude) => coordinate_profile_table(90.0, decorators, now),
+                Some(SemanticNumber::Longitude) => coordinate_profile_table(180.0, decorators, now),
+                None => string_profile_table(profile, None, decorators),
+            },
+        },
+        TypeExpr::Compound(CompoundType::List(_))
+            if decorators.iter().any(|d| matches!(d, Decorator::Count(_))) =>
+        {
+            Vec::new()
+        }
         TypeExpr::Compound(CompoundType::List(elem_ty)) => {
-            let elems = profile_table(profile, elem_ty, &[], now);
+            let bounds: Vec<Decorator> = decorators
+                .iter()
+                .filter(|d| {
+                    matches!(
+                        d,
+                        Decorator::Range { .. }
+                            | Decorator::Min { .. }
+                            | Decorator::Max { .. }
+                            | Decorator::MultipleOf(_)
+                    )
+                })
+                .cloned()
+                .collect();
+            let elems = profile_table(profile, elem_ty, &bounds, now);
             let mut out = Vec::with_capacity(elems.len() + 1);
             out.push(Value::List(Vec::new()));
             for elem in elems {
@@ -188,11 +226,13 @@ fn primitive_profile_table(
     now: DateTime<Utc>,
 ) -> Vec<Value> {
     match prim {
-        PrimitiveType::String(_) => string_profile_table(profile),
-        PrimitiveType::Int(_) => int_profile_table(decorators),
-        PrimitiveType::Float(_) => float_profile_table(decorators),
-        PrimitiveType::Decimal(_, scale) => {
-            decimal_profile_table(u32::from(*scale).min(28), decorators)
+        PrimitiveType::String(max_len) => string_profile_table(profile, *max_len, decorators),
+        PrimitiveType::Int(bits) => int_profile_table(*bits, decorators, now),
+        PrimitiveType::Float(Some(32)) => float_profile_table(f64::from(f32::MAX), decorators),
+        PrimitiveType::Float(_) => float_profile_table(f64::MAX, decorators),
+        PrimitiveType::Decimal(precision, scale) => {
+            let (precision, scale) = decimal_shape(*precision, *scale);
+            decimal_profile_table(precision, scale, decorators, now)
         }
         PrimitiveType::Date => date_profile_table(decorators, now),
         PrimitiveType::DateTime => datetime_profile_table(decorators, now),
@@ -207,355 +247,199 @@ fn primitive_profile_table(
     }
 }
 
-fn string_profile_table(profile: GenerationProfile) -> Vec<Value> {
+fn string_profile_table(
+    profile: GenerationProfile,
+    max_len: Option<usize>,
+    decorators: &[Decorator],
+) -> Vec<Value> {
     let src = match profile {
         GenerationProfile::Hostile => hostile_strings(),
         GenerationProfile::Edge | GenerationProfile::Realistic => edge_strings(),
     };
-    src.into_iter().map(Value::String).collect()
-}
-
-fn int_profile_table(decorators: &[Decorator]) -> Vec<Value> {
-    let candidates: Vec<i64> = if let Some((lo, hi)) = int_range_bounds(decorators) {
-        let mut cands = Vec::with_capacity(5);
-        for c in [0i64, 1, -1] {
-            if c >= lo && c <= hi {
-                cands.push(c);
-            }
-        }
-        cands.push(lo);
-        cands.push(hi);
-        cands
-    } else {
-        vec![0, 1, -1, i64::MAX, i64::MIN]
-    };
-
+    let not_empty = decorators.iter().any(|d| matches!(d, Decorator::NotEmpty));
     let mut seen = HashSet::new();
-    let mut out = Vec::with_capacity(candidates.len());
-    for c in candidates {
-        if seen.insert(c) {
-            out.push(Value::Int(c));
-        }
-    }
-    out
+    src.into_iter()
+        .map(|s| match max_len {
+            Some(max) => s.chars().take(max).collect(),
+            None => s,
+        })
+        .filter(|s: &String| !(not_empty && s.is_empty()))
+        .filter(|s| seen.insert(s.clone()))
+        .map(Value::String)
+        .collect()
 }
 
-fn float_profile_table(decorators: &[Decorator]) -> Vec<Value> {
-    let candidates: Vec<f64> = if let Some((lo, hi)) = float_range_bounds(decorators) {
-        let mut cands = Vec::with_capacity(4);
-        for c in [0.0f64, -0.0f64] {
-            if c >= lo && c <= hi {
-                cands.push(c);
-            }
-        }
-        cands.push(lo);
-        cands.push(hi);
-        cands
+fn multiple_of_step(decorators: &[Decorator]) -> Option<Decimal> {
+    decorators.iter().find_map(|d| match d {
+        Decorator::MultipleOf(s) if s.is_finite() => Decimal::from_str(&s.to_string())
+            .ok()
+            .filter(|step| !step.is_zero()),
+        _ => None,
+    })
+}
+
+fn is_multiple(value: Decimal, step: Option<Decimal>) -> bool {
+    step.is_none_or(|step| value.checked_rem(step).is_some_and(|rem| rem.is_zero()))
+}
+
+/// The literal bounds of the field in steps of `unit`: unbounded without any, and `None` if
+/// they are empty or do not fit the type.
+fn bounds(decorators: &[Decorator], unit: Unit, now: DateTime<Utc>) -> Option<Interval> {
+    declared_interval("", decorators, unit, now)
+        .ok()
+        .filter(|interval| !interval.is_empty())
+}
+
+fn int_profile_table(bits: Option<u8>, decorators: &[Decorator], now: DateTime<Utc>) -> Vec<Value> {
+    let (type_lo, type_hi) = int_limits(bits);
+    let Some(bounds) = bounds(decorators, Unit::Scaled(0), now) else {
+        return Vec::new();
+    };
+    let ends = [bounds.lo, bounds.hi].into_iter().flatten();
+    let ends = ends.filter_map(|end| i64::try_from(end).ok());
+    let candidates = if bounds == Interval::default() {
+        vec![0, 1, -1, type_hi, type_lo]
     } else {
-        vec![0.0, -0.0, f64::MAX, f64::from_bits(1)]
+        [0, 1, -1].into_iter().chain(ends).collect()
     };
 
+    let step = multiple_of_step(decorators);
+    let mut seen = HashSet::new();
+    candidates
+        .into_iter()
+        .filter(|&c| bounds.clamp(i128::from(c)) == i128::from(c))
+        .filter(|&c| (type_lo..=type_hi).contains(&c) && is_multiple(Decimal::from(c), step))
+        .filter(|&c| seen.insert(c))
+        .map(Value::Int)
+        .collect()
+}
+
+/// Table of a coordinate in `[-limit, limit]`, in steps of `10^-6`.
+fn coordinate_profile_table(
+    limit: f64,
+    decorators: &[Decorator],
+    now: DateTime<Utc>,
+) -> Vec<Value> {
+    grid_float_table(&[0.0, -0.0, -limit, limit], 6, decorators, now)
+}
+
+/// `table`, or with bounds its values within them and their ends in steps of `10^-dp`.
+fn grid_float_table(
+    table: &[f64],
+    dp: u32,
+    decorators: &[Decorator],
+    now: DateTime<Utc>,
+) -> Vec<Value> {
+    let Some(bounds) = bounds(decorators, Unit::Scaled(dp), now) else {
+        return Vec::new();
+    };
+    if bounds == Interval::default() {
+        return distinct_floats(table.to_vec(), decorators);
+    }
+    let unit = 10f64.powi(dp as i32);
+    let end = |end: Option<i128>| end.map(|step| step as f64 / unit);
+    bounded_floats(end(bounds.lo), end(bounds.hi), decorators)
+}
+
+fn float_profile_table(max: f64, decorators: &[Decorator]) -> Vec<Value> {
+    match declared_float_interval("", decorators) {
+        Ok(FloatInterval { lo: None, hi: None }) => {
+            distinct_floats(vec![0.0, -0.0, max, f64::from_bits(1)], decorators)
+        }
+        Ok(FloatInterval { lo, hi }) => bounded_floats(lo, hi, decorators),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn bounded_floats(lo: Option<f64>, hi: Option<f64>, decorators: &[Decorator]) -> Vec<Value> {
+    let zeros = [0.0f64, -0.0f64]
+        .into_iter()
+        .filter(|&zero| FloatInterval { lo, hi }.contains(zero));
+    distinct_floats(zeros.chain(lo).chain(hi).collect(), decorators)
+}
+
+/// The multiples of `@multiple_of` in `candidates`, each once.
+fn distinct_floats(candidates: Vec<f64>, decorators: &[Decorator]) -> Vec<Value> {
     // Deduplicate by bit pattern so +0.0 and -0.0 stay distinct.
+    let step = multiple_of_step(decorators);
     let mut seen = HashSet::new();
-    let mut out = Vec::with_capacity(candidates.len());
-    for c in candidates {
-        if seen.insert(c.to_bits()) {
-            out.push(Value::Float(c));
-        }
-    }
-    out
+    candidates
+        .into_iter()
+        .filter(|c| {
+            step.is_none()
+                || Decimal::from_str(&c.to_string()).is_ok_and(|value| is_multiple(value, step))
+        })
+        .filter(|c| seen.insert(c.to_bits()))
+        .map(Value::Float)
+        .collect()
 }
 
-fn decimal_profile_table(scale: u32, decorators: &[Decorator]) -> Vec<Value> {
-    let scale = scale.min(28);
+fn decimal_profile_table(
+    precision: u32,
+    scale: u32,
+    decorators: &[Decorator],
+    now: DateTime<Utc>,
+) -> Vec<Value> {
     let step = Decimal::new(1, scale);
-    let candidates: Vec<Decimal> = if let Some((lo, hi)) = decimal_range_bounds(scale, decorators) {
-        let mut cands = Vec::with_capacity(3);
-        let zero = to_exact_scale(Decimal::ZERO, scale);
-        if zero >= lo && zero <= hi {
-            cands.push(zero);
-        }
-        cands.push(lo);
-        cands.push(hi);
-        cands
+    let Ok(limit) = Decimal::try_from_i128_with_scale(decimal_limit(precision), scale) else {
+        return Vec::new();
+    };
+    let zero = to_exact_scale(Decimal::ZERO, scale);
+    let Some(bounds) = bounds(decorators, Unit::Scaled(scale), now) else {
+        return Vec::new();
+    };
+    let candidates: Vec<Decimal> = if bounds == Interval::default() {
+        vec![zero, step, limit, -limit]
     } else {
-        vec![
-            to_exact_scale(Decimal::ZERO, scale),
-            step,
-            Decimal::MAX,
-            Decimal::MIN,
-        ]
+        let ends = [bounds.lo, bounds.hi].into_iter().flatten();
+        let zero = (bounds.clamp(0) == 0).then_some(zero);
+        zero.into_iter()
+            .chain(ends.filter_map(|end| Decimal::try_from_i128_with_scale(end, scale).ok()))
+            .collect()
     };
 
+    let multiple = multiple_of_step(decorators);
     let mut seen = HashSet::new();
-    let mut out = Vec::with_capacity(candidates.len());
-    for c in candidates {
-        if seen.insert(c) {
-            out.push(Value::Decimal(c));
-        }
-    }
-    out
+    candidates
+        .into_iter()
+        .filter(|&c| c.abs() <= limit && is_multiple(c, multiple))
+        .filter(|&c| seen.insert(c))
+        .map(Value::Decimal)
+        .collect()
 }
 
 fn date_profile_table(decorators: &[Decorator], now: DateTime<Utc>) -> Vec<Value> {
-    let epoch = Utc.with_ymd_and_hms(1970, 1, 1, 0, 0, 0).single();
-    let early = Utc.with_ymd_and_hms(1900, 1, 1, 0, 0, 0).single();
-    let late = Utc.with_ymd_and_hms(2100, 12, 31, 0, 0, 0).single();
-    let defaults: Vec<_> = [epoch, early, late]
-        .into_iter()
-        .flatten()
-        .map(|dt| dt.date_naive())
-        .collect();
-
-    let dates = if let Some(b) = time_range_bounds(decorators, now) {
-        let one_day = Duration::try_days(1);
-        let eff_lo = if b.lo_exclusive {
-            one_day
-                .and_then(|d| b.lo.date_naive().checked_add_signed(d))
-                .unwrap_or_else(|| b.lo.date_naive())
-        } else {
-            b.lo.date_naive()
-        };
-        let eff_hi = if b.hi_exclusive {
-            one_day
-                .and_then(|d| b.hi.date_naive().checked_sub_signed(d))
-                .unwrap_or_else(|| b.hi.date_naive())
-        } else {
-            b.hi.date_naive()
-        };
-        if eff_lo <= eff_hi {
-            let mut out = vec![eff_lo, eff_hi];
-            for c in &defaults {
-                if *c >= eff_lo && *c <= eff_hi {
-                    out.push(*c);
-                }
-            }
-            out
-        } else {
-            defaults
-        }
-    } else {
-        defaults
-    };
-
-    let mut seen = HashSet::new();
-    let mut out = Vec::with_capacity(dates.len());
-    for d in dates {
-        if seen.insert(d) {
-            out.push(Value::Date(d.format("%Y-%m-%d").to_string()));
-        }
-    }
-    out
+    let table = temporal_table(decorators, Unit::Day, now);
+    table.into_iter().filter_map(day_to_value).collect()
 }
 
 fn datetime_profile_table(decorators: &[Decorator], now: DateTime<Utc>) -> Vec<Value> {
-    let epoch = Utc.with_ymd_and_hms(1970, 1, 1, 0, 0, 0).single();
-    let early = Utc.with_ymd_and_hms(1900, 1, 1, 0, 0, 0).single();
-    let late = Utc.with_ymd_and_hms(2100, 12, 31, 0, 0, 0).single();
-    let defaults: Vec<DateTime<Utc>> = [epoch, early, late].into_iter().flatten().collect();
+    temporal_table(decorators, Unit::Second, now)
+        .into_iter()
+        .filter_map(second_to_datetime)
+        .map(|dt| Value::DateTime(format_datetime_rfc3339_utc(dt)))
+        .collect()
+}
 
-    let dts = if let Some(b) = time_range_bounds(decorators, now) {
-        let mut hi_dt = b.hi;
-        if b.hi_date_only {
-            if let Some(end_of_day) = Duration::try_seconds(86_399) {
-                hi_dt = hi_dt.checked_add_signed(end_of_day).unwrap_or(hi_dt);
-            }
-        }
-        let one_ns = Duration::nanoseconds(1);
-        let eff_lo = if b.lo_exclusive {
-            b.lo.checked_add_signed(one_ns).unwrap_or(b.lo)
-        } else {
-            b.lo
-        };
-        let eff_hi = if b.hi_exclusive {
-            hi_dt.checked_sub_signed(one_ns).unwrap_or(hi_dt)
-        } else {
-            hi_dt
-        };
-        if eff_lo <= eff_hi {
-            let mut out = vec![eff_lo, eff_hi];
-            for c in &defaults {
-                if *c >= eff_lo && *c <= eff_hi {
-                    out.push(*c);
-                }
-            }
-            out
-        } else {
-            defaults
-        }
-    } else {
-        defaults
+/// The ends of the bounds and those of three notable days that lie within them, in steps of
+/// `unit`.
+fn temporal_table(decorators: &[Decorator], unit: Unit, now: DateTime<Utc>) -> Vec<i128> {
+    let Some(bounds) = bounds(decorators, unit, now) else {
+        return Vec::new();
     };
-
+    let days = [(1970, 1, 1), (1900, 1, 1), (2100, 12, 31)];
+    let days = days
+        .into_iter()
+        .filter_map(|(year, month, day)| NaiveDate::from_ymd_opt(year, month, day))
+        .map(|date| match unit {
+            Unit::Second => i128::from(date.and_time(NaiveTime::MIN).and_utc().timestamp()),
+            _ => i128::from(date.num_days_from_ce()),
+        });
+    let ends = [bounds.lo, bounds.hi].into_iter().flatten();
     let mut seen = HashSet::new();
-    let mut out = Vec::with_capacity(dts.len());
-    for dt in dts {
-        if seen.insert(dt) {
-            out.push(Value::DateTime(format_datetime_rfc3339_utc(dt)));
-        }
-    }
-    out
-}
-
-fn int_range_bounds(decorators: &[Decorator]) -> Option<(i64, i64)> {
-    for dec in decorators {
-        if let Decorator::Range {
-            lo,
-            hi,
-            lo_exclusive,
-            hi_exclusive,
-        } = dec
-        {
-            let eff_lo = match lo {
-                RangeValue::Int(n) => {
-                    if *lo_exclusive {
-                        n.saturating_add(1)
-                    } else {
-                        *n
-                    }
-                }
-                RangeValue::Float(f) if f.is_finite() => {
-                    if *lo_exclusive {
-                        float_to_i64_saturating(f.floor()).saturating_add(1)
-                    } else {
-                        float_to_i64_saturating(f.ceil())
-                    }
-                }
-                _ => continue,
-            };
-            let eff_hi = match hi {
-                RangeValue::Int(n) => {
-                    if *hi_exclusive {
-                        n.saturating_sub(1)
-                    } else {
-                        *n
-                    }
-                }
-                RangeValue::Float(f) if f.is_finite() => {
-                    if *hi_exclusive {
-                        float_to_i64_saturating(f.ceil()).saturating_sub(1)
-                    } else {
-                        float_to_i64_saturating(f.floor())
-                    }
-                }
-                _ => continue,
-            };
-            if eff_lo <= eff_hi {
-                return Some((eff_lo, eff_hi));
-            }
-        }
-    }
-    None
-}
-
-fn float_range_bounds(decorators: &[Decorator]) -> Option<(f64, f64)> {
-    for dec in decorators {
-        if let Decorator::Range {
-            lo,
-            hi,
-            lo_exclusive,
-            hi_exclusive,
-        } = dec
-        {
-            let lo_f = match lo {
-                RangeValue::Int(n) => *n as f64,
-                RangeValue::Float(f) if f.is_finite() => *f,
-                _ => continue,
-            };
-            let hi_f = match hi {
-                RangeValue::Int(n) => *n as f64,
-                RangeValue::Float(f) if f.is_finite() => *f,
-                _ => continue,
-            };
-            let eps = ((hi_f - lo_f).abs() * 1e-9).max(1e-10);
-            let eff_lo = if *lo_exclusive { lo_f + eps } else { lo_f };
-            let eff_hi = if *hi_exclusive { hi_f - eps } else { hi_f };
-            if eff_lo <= eff_hi {
-                return Some((eff_lo, eff_hi));
-            }
-        }
-    }
-    None
-}
-
-fn decimal_range_bounds(scale: u32, decorators: &[Decorator]) -> Option<(Decimal, Decimal)> {
-    let scale = scale.min(28);
-    let step = Decimal::new(1, scale);
-    for dec in decorators {
-        if let Decorator::Range {
-            lo,
-            hi,
-            lo_exclusive,
-            hi_exclusive,
-        } = dec
-        {
-            let lo_d = match lo {
-                RangeValue::Int(n) => Decimal::from(*n),
-                RangeValue::Float(f) if f.is_finite() => Decimal::from_str(&format!("{f}")).ok()?,
-                _ => continue,
-            };
-            let hi_d = match hi {
-                RangeValue::Int(n) => Decimal::from(*n),
-                RangeValue::Float(f) if f.is_finite() => Decimal::from_str(&format!("{f}")).ok()?,
-                _ => continue,
-            };
-            let lo_scaled = scale_decimal_bound(lo_d, scale, true);
-            let eff_lo = if *lo_exclusive {
-                if lo_scaled > lo_d {
-                    lo_scaled
-                } else {
-                    lo_scaled.checked_add(step)?
-                }
-            } else {
-                lo_scaled
-            };
-            let hi_scaled = scale_decimal_bound(hi_d, scale, false);
-            let eff_hi = if *hi_exclusive {
-                if hi_scaled < hi_d {
-                    hi_scaled
-                } else {
-                    hi_scaled.checked_sub(step)?
-                }
-            } else {
-                hi_scaled
-            };
-            if eff_lo <= eff_hi {
-                return Some((eff_lo, eff_hi));
-            }
-        }
-    }
-    None
-}
-
-struct TimeRangeBounds {
-    lo: DateTime<Utc>,
-    hi: DateTime<Utc>,
-    hi_date_only: bool,
-    lo_exclusive: bool,
-    hi_exclusive: bool,
-}
-
-fn time_range_bounds(decorators: &[Decorator], now: DateTime<Utc>) -> Option<TimeRangeBounds> {
-    for dec in decorators {
-        if let Decorator::Range {
-            lo,
-            hi,
-            lo_exclusive,
-            hi_exclusive,
-        } = dec
-        {
-            let (lo_dt, _) = parse_time_bound(lo, now, None)?;
-            let (hi_dt, hi_date_only) = parse_time_bound(hi, now, None)?;
-            return Some(TimeRangeBounds {
-                lo: lo_dt,
-                hi: hi_dt,
-                hi_date_only,
-                lo_exclusive: *lo_exclusive,
-                hi_exclusive: *hi_exclusive,
-            });
-        }
-    }
-    None
+    ends.chain(days)
+        .filter(|&step| bounds.clamp(step) == step && seen.insert(step))
+        .collect()
 }
 
 #[cfg(test)]
@@ -564,6 +448,7 @@ mod tests {
     use datjit_core::ports::{Clock, FixedClock};
     use datjit_core::types::{CompoundType, PrimitiveType, ReferenceType, SemanticType, TypeExpr};
 
+    use crate::decorator_apply::coerce_to_type;
     use crate::rng::SeededRng;
 
     use super::*;
@@ -828,24 +713,25 @@ mod tests {
     fn test_profile_exclusive_float_int_bounds_and_decimal_scale_clamp_and_datetime_eod() {
         let now = FixedClock::default().now();
 
+        let int_table = |decorators: &[Decorator]| int_profile_table(None, decorators, now);
         // Exclusive float bounds on int: 1.5 < x < 3.5 -> [2, 3], 2.0 < x < 5.0 -> [3, 4]
         assert_eq!(
-            int_range_bounds(&[Decorator::Range {
+            int_table(&[Decorator::Range {
                 lo: RangeValue::Float(1.5),
                 hi: RangeValue::Float(3.5),
                 lo_exclusive: true,
                 hi_exclusive: true,
             }]),
-            Some((2, 3))
+            vec![Value::Int(2), Value::Int(3)]
         );
         assert_eq!(
-            int_range_bounds(&[Decorator::Range {
+            int_table(&[Decorator::Range {
                 lo: RangeValue::Float(2.0),
                 hi: RangeValue::Float(5.0),
                 lo_exclusive: true,
                 hi_exclusive: true,
             }]),
-            Some((3, 4))
+            vec![Value::Int(3), Value::Int(4)]
         );
 
         // Decimal scale > 28 clamped to 28 without panic
@@ -896,5 +782,43 @@ mod tests {
                 Value::DateTime("2025-12-31T23:59:59Z".into()),
             ]
         );
+    }
+
+    #[test]
+    fn test_decimal_boundaries_fit_the_declared_type() {
+        for precision in 1..=38u8 {
+            for scale in 0..=precision {
+                let ty = TypeExpr::Primitive(PrimitiveType::Decimal(precision, scale));
+                let table = profile_table(
+                    GenerationProfile::Edge,
+                    &ty,
+                    &[],
+                    FixedClock::default().now(),
+                );
+                let integer_digits = usize::from(precision - scale);
+                for value in &table {
+                    let Value::Decimal(d) = value else {
+                        panic!("{value:?} is not a decimal");
+                    };
+                    let text = d.abs().trunc().to_string();
+                    let digits = text.trim_start_matches('0').len();
+                    assert!(
+                        digits <= integer_digits,
+                        "decimal({precision},{scale}): {d}"
+                    );
+                    assert_eq!(d.scale(), u32::from(scale).min(28));
+                    assert_eq!(
+                        coerce_to_type(
+                            value.clone(),
+                            &ty,
+                            &datjit_core::model::DdlDocument::new("t")
+                        )
+                        .unwrap(),
+                        *value
+                    );
+                }
+                assert!(table.len() >= 3, "decimal({precision},{scale}): {table:?}");
+            }
+        }
     }
 }

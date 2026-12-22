@@ -1,6 +1,8 @@
 //! Formal verification of Kahn's topological sort and cycle-witness soundness.
 //!
-//! Models `crates/datjit-core/src/plan.rs::topological_sort`.
+//! Models `crates/datjit-core/src/plan.rs::topological_sort` on an abstract dependency
+//! matrix. How the edges are found (`type_refs`, `entity_dependencies`), the cycle that
+//! `find_cycles` reports, and `field_order` with its optional edges are not modelled.
 //!
 //! Scheduling note: production `plan.rs::topological_sort` maintains a FIFO `VecDeque`
 //! populated in rank-sorted ready batches, whereas `kahn_toposort` below selects the

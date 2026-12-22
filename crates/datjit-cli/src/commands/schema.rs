@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::{self, Write};
+use std::io::Write;
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
@@ -10,6 +10,7 @@ use datjit::{
 };
 
 use crate::error::{CliExit, CliResult};
+use crate::output;
 
 #[derive(Args)]
 pub struct SchemaArgs {
@@ -99,8 +100,7 @@ fn run_export(args: SchemaExportArgs) -> CliResult {
 
     match args.output.as_deref() {
         None | Some("") | Some("-") => {
-            let stdout = io::stdout();
-            let mut handle = stdout.lock();
+            let mut handle = output::stdout();
             handle.write_all(encoded.as_bytes())?;
             handle.flush()?;
         }
@@ -140,8 +140,7 @@ fn run_diff(args: SchemaDiffArgs) -> CliResult {
         format_diff_text(&diff)
     };
 
-    let stdout = io::stdout();
-    let mut handle = stdout.lock();
+    let mut handle = output::stdout();
     handle.write_all(rendered.as_bytes())?;
     handle.flush()?;
 
@@ -172,8 +171,7 @@ fn run_deps(args: SchemaDepsArgs) -> CliResult {
         _ => format_deps_text(&graph),
     };
 
-    let stdout = io::stdout();
-    let mut handle = stdout.lock();
+    let mut handle = output::stdout();
     handle.write_all(rendered.as_bytes())?;
     handle.flush()?;
     Ok(())

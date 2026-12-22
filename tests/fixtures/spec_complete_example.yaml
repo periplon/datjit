@@ -1,0 +1,111 @@
+domain: project_management
+version: 0.1.0
+seed: 42
+locale: en-US
+
+volume:
+  Organization: 3
+  User: 18
+  Project: 6
+  Label: 9
+  Task: 24
+  Comment: 30
+
+enums:
+  Priority: [critical, high, medium, low]
+  TaskStatus: [backlog, todo, in_progress, review, done, cancelled]
+
+types:
+  Billing:
+    currency: enum(USD, EUR, GBP) @dist(60, 30, 10)
+    seats: int @range(10..250) @multiple_of(5)
+
+entities:
+  Organization:
+    _meta: "@timestamps"
+    id: uuid @primary
+    name: company.name @unique
+    slug: slug @derived(slug(name)) @unique
+    plan: enum(free, team, business, enterprise) @dist(40, 30, 20, 10)
+    billing: Billing
+    members: "[User] @count(2..12)"
+    member_count: int @derived(count(members))
+
+  User:
+    _meta: "@timestamps @soft_delete"
+    id: uuid @primary
+    org: ->Organization
+    name: person.full
+    email: email @unique @from(name)
+    avatar: url.avatar? @null_rate(0.3)
+    role: enum(admin, manager, member, viewer) @dist(5, 15, 70, 10)
+    last_login: datetime? @range(now-90d..now) @null_rate(0.1)
+
+  Project:
+    _meta: "@timestamps @soft_delete"
+    id: uuid @primary
+    org: ->Organization
+    name: string @len(3..60) @searchable
+    key: string @pattern("{AAA}") @unique @immutable
+    description: text.paragraph? @null_rate(0.2)
+    lead: ->User @filterable
+    status: enum(planning, active, paused, completed, archived) @dist(10, 50, 10, 20, 10)
+    start_date: date @range(now-1y..now+3m)
+    target_date: date? @after(start_date) @within(1y, start_date) @null_rate(0.2)
+    tasks: "[Task] @count(2..8)"
+    task_count: int @derived(count(tasks))
+    planned_hours: float @derived(round(sum(tasks.estimate_hours), 2))
+
+  Task:
+    _meta: "@timestamps"
+    id: uuid @primary
+    project: ->Project
+    key: string @derived(concat(project.key, "-", seq)) @unique
+    title: string @len(5..120) @searchable
+    description: text.paragraph? @null_rate(0.4)
+    status: TaskStatus @dist(10, 15, 20, 15, 35, 5)
+    priority: Priority @dist(5, 15, 50, 30)
+    assignee: ->User? @null_rate(0.15)
+    reporter: ->User
+    estimate_hours: float @range(0.5..40) @dist(lognormal, μ=1.5, σ=0.8)
+    actual_hours: float @range(0.5..60) @correlated(estimate_hours, r=0.8)
+    due_date: date? @after(project.start_date) @before(project.target_date) @null_rate(0.4)
+    parent: ->self? @null_rate(0.7)
+    labels: <->Label @count(0..4)
+    comments: "[Comment] @count(0..6)"
+
+  Label:
+    id: uuid @primary
+    project: ->Project
+    name: string @values(bug, feature, improvement, docs, tech-debt, ux, perf)
+    color: color.hex
+
+  Comment:
+    _meta: "@timestamps"
+    id: uuid @primary
+    task: ->Task
+    author: ->User
+    body: text.paragraph @len(10..500)
+    edited: bool @dist(10, 90)
+
+rules:
+  - Project.lead.org == Project.org @strict
+  - Task.assignee == null or Task.assignee.org == Task.project.org @strict
+  - Task.reporter.org == Task.project.org @strict
+  - Comment.author.org == Comment.task.project.org @strict
+  - if Task.status == "done" then Task.assignee != null @strict
+  - if Task.due_date != null then Task.due_date >= Task.project.start_date
+  - if Project.target_date != null then days_between(Project.start_date, Project.target_date) <= 365
+  - Task.updated_at >= Task.created_at
+  - Comment.created_at >= Comment.task.created_at
+
+tools:
+  Task:
+    list:
+      filters: [project, status, priority, assignee, labels, due_date]
+      sorts: [created_at, updated_at, priority, due_date]
+      page_size: 50
+    update:
+      mutable: [title, description, status, priority, assignee, estimate_hours, due_date, parent]
+  Comment:
+    delete: disabled

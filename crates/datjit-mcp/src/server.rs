@@ -1,21 +1,28 @@
 //! Stdio JSON-RPC 2.0 MCP server dispatch loop.
 
+use std::collections::BTreeMap;
 use std::io::{self, BufRead, Write};
+use std::sync::Arc;
 
-use datjit::{DatjitRuntime, DatjitService};
+use datjit::{CollectingWarningSink, DatjitRuntime, DatjitService};
 use serde::Deserialize;
+use serde_json::value::RawValue;
 use serde_json::{json, Map, Value};
 
 use crate::rpc::{
     is_batch_array, write_response, CappedLineReader, LineRead, RpcRequest, RpcResponse,
     CODE_INVALID_PARAMS, CODE_INVALID_REQUEST, CODE_METHOD_NOT_FOUND, CODE_PARSE,
 };
-use crate::tool::{ToolContext, ToolRegistry};
+use crate::tool::{McpTool, ToolContext, ToolError, ToolRegistry};
 
 /// MCP protocol versions negotiated during `initialize`.
-pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2025-03-26", "2024-11-05", "2025-06-18"];
+pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 /// Fallback protocol version returned when the client requests an unknown version.
-pub const DEFAULT_PROTOCOL_VERSION: &str = "2025-03-26";
+pub const DEFAULT_PROTOCOL_VERSION: &str = "2025-06-18";
+/// The only supported protocol version with JSON-RPC batches (added in it, removed after it).
+const BATCH_PROTOCOL_VERSION: &str = "2025-03-26";
+/// Warnings listed individually in one tool result.
+const MAX_REPORTED_WARNINGS: usize = 50;
 
 /// Configuration for [`serve`].
 #[derive(Debug, Clone)]
@@ -45,6 +52,9 @@ pub fn serve<R: BufRead, W: Write>(
 }
 
 /// Run the MCP stdio server with a custom [`ToolRegistry`] (Open/Closed Principle).
+///
+/// Generation warnings are returned to the client with the tool result rather than sent to
+/// a warning sink configured on `svc`.
 pub fn serve_with_registry<R: BufRead, W: Write>(
     reader: R,
     mut writer: W,
@@ -52,7 +62,13 @@ pub fn serve_with_registry<R: BufRead, W: Write>(
     registry: &ToolRegistry,
     opts: McpOptions,
 ) -> io::Result<()> {
-    let runtime = DatjitRuntime::new(svc.clone());
+    let mut session = Session {
+        svc,
+        runtime: DatjitRuntime::new(svc.clone()),
+        registry,
+        opts,
+        protocol: None,
+    };
     let mut lines = CappedLineReader::new(reader);
 
     loop {
@@ -66,7 +82,9 @@ pub fn serve_with_registry<R: BufRead, W: Write>(
                 if line.iter().all(|b| b.is_ascii_whitespace()) {
                     continue;
                 }
-                if let Some(resp) = handle_line(&line, svc, &runtime, registry, &opts) {
+                if is_batch_array(&line) {
+                    session.handle_batch(&line, &mut writer)?;
+                } else if let Some(resp) = session.handle_message(&line, false) {
                     write_response(&mut writer, &resp)?;
                 }
             }
@@ -74,102 +92,178 @@ pub fn serve_with_registry<R: BufRead, W: Write>(
     }
 }
 
-fn handle_line(
-    line: &[u8],
-    svc: &DatjitService,
-    runtime: &DatjitRuntime,
-    registry: &ToolRegistry,
-    opts: &McpOptions,
-) -> Option<RpcResponse> {
-    if is_batch_array(line) {
-        return Some(RpcResponse::err(
-            None,
-            CODE_INVALID_REQUEST,
-            "batch requests are not supported",
-        ));
+struct Session<'a> {
+    svc: &'a DatjitService,
+    runtime: DatjitRuntime,
+    registry: &'a ToolRegistry,
+    opts: McpOptions,
+    /// Version negotiated by `initialize`.
+    protocol: Option<&'static str>,
+}
+
+impl Session<'_> {
+    /// Answer a batch array. Responses are written as they are produced, so a batch never
+    /// holds more than one of them in memory.
+    fn handle_batch<W: Write>(&mut self, line: &[u8], writer: &mut W) -> io::Result<()> {
+        if self.protocol != Some(BATCH_PROTOCOL_VERSION) {
+            let resp = RpcResponse::err(
+                None,
+                CODE_INVALID_REQUEST,
+                format!("batch requests require protocol version {BATCH_PROTOCOL_VERSION}"),
+            );
+            return write_response(writer, &resp);
+        }
+        let messages: Vec<Box<RawValue>> = serde_json::from_slice(line)?;
+        if messages.is_empty() {
+            let resp = RpcResponse::err(None, CODE_INVALID_REQUEST, "empty batch");
+            return write_response(writer, &resp);
+        }
+
+        let mut open = false;
+        for message in &messages {
+            let Some(resp) = self.handle_message(message.get().as_bytes(), true) else {
+                continue;
+            };
+            writer.write_all(if open { b"," } else { b"[" })?;
+            open = true;
+            writer.write_all(&serde_json::to_vec(&resp)?)?;
+        }
+        if open {
+            writer.write_all(b"]\n")?;
+            writer.flush()?;
+        }
+        Ok(())
     }
 
-    let req: RpcRequest = match serde_json::from_slice(line) {
-        Ok(r) => r,
-        Err(err) => {
-            // Distinguish malformed JSON objects from valid non-object JSON primitives.
-            match serde_json::from_slice::<Value>(line) {
-                Ok(Value::Object(_)) => {
-                    return Some(RpcResponse::err(
-                        None,
+    fn handle_message(&mut self, raw: &[u8], in_batch: bool) -> Option<RpcResponse> {
+        let req: RpcRequest = match serde_json::from_slice(raw) {
+            Ok(r) => r,
+            Err(err) => {
+                // Distinguish malformed JSON objects from valid non-object JSON primitives.
+                let resp = match serde_json::from_slice::<Value>(raw) {
+                    Ok(Value::Object(_)) => RpcResponse::err(
+                        recover_id(raw).as_deref(),
                         CODE_INVALID_REQUEST,
                         "invalid request envelope",
-                    ));
-                }
-                Ok(_) => {
-                    return Some(RpcResponse::err(
+                    ),
+                    Ok(_) => RpcResponse::err(
                         None,
                         CODE_INVALID_REQUEST,
                         "request must be a JSON object",
-                    ));
-                }
-                Err(_) => {
-                    return Some(RpcResponse::err(
-                        None,
-                        CODE_PARSE,
-                        format!("parse error: {err}"),
-                    ));
-                }
+                    ),
+                    Err(_) => RpcResponse::err(None, CODE_PARSE, format!("parse error: {err}")),
+                };
+                return Some(resp);
             }
-        }
-    };
+        };
 
-    if req.jsonrpc != "2.0" {
-        return Some(RpcResponse::err(
-            req.id.as_deref(),
-            CODE_INVALID_REQUEST,
-            "jsonrpc must be \"2.0\"",
-        ));
+        let id = req.id.as_deref();
+        if id.is_some_and(|id| !is_valid_id(id)) {
+            return Some(RpcResponse::err(
+                None,
+                CODE_INVALID_REQUEST,
+                "id must be a string, a number, or null",
+            ));
+        }
+        if req.jsonrpc != "2.0" {
+            return Some(RpcResponse::err(
+                id,
+                CODE_INVALID_REQUEST,
+                "jsonrpc must be \"2.0\"",
+            ));
+        }
+        if req.method.is_empty() {
+            return Some(RpcResponse::err(id, CODE_INVALID_REQUEST, "missing method"));
+        }
+        if in_batch && req.method == "initialize" && !req.is_notification() {
+            return Some(RpcResponse::err(
+                id,
+                CODE_INVALID_REQUEST,
+                "initialize must not be part of a batch",
+            ));
+        }
+
+        self.dispatch(&req)
     }
 
-    dispatch(&req, svc, runtime, registry, opts)
+    fn dispatch(&mut self, req: &RpcRequest) -> Option<RpcResponse> {
+        // Notifications never receive a response; every method is free of side effects
+        // without one, so skipping execution is observably identical.
+        if req.is_notification() {
+            return None;
+        }
+        let id = req.id.as_deref();
+        Some(match req.method.as_str() {
+            "initialize" => {
+                let version = negotiate_version(req);
+                self.protocol = Some(version);
+                initialize_result(id, version, &self.opts)
+            }
+            "ping" => RpcResponse::ok(id, json!({})),
+            "tools/list" => RpcResponse::ok(id, json!({ "tools": self.registry.list() })),
+            "tools/call" => self.handle_tools_call(req),
+            other => RpcResponse::err(
+                id,
+                CODE_METHOD_NOT_FOUND,
+                format!("method not found: {other}"),
+            ),
+        })
+    }
+
+    fn handle_tools_call(&self, req: &RpcRequest) -> RpcResponse {
+        let id = req.id.as_deref();
+        let invalid = |message: String| RpcResponse::err(id, CODE_INVALID_PARAMS, message);
+
+        let params = match req.params.as_deref() {
+            None => ToolCallParams {
+                name: String::new(),
+                arguments: None,
+            },
+            Some(raw) => match serde_json::from_str::<ToolCallParams>(raw.get()) {
+                Ok(p) => p,
+                Err(err) => return invalid(format!("invalid params: {err}")),
+            },
+        };
+
+        let empty_map = Map::new();
+        let args_map = match &params.arguments {
+            None | Some(Value::Null) => &empty_map,
+            Some(Value::Object(map)) => map,
+            Some(_) => return invalid("invalid params: arguments must be an object".into()),
+        };
+
+        if params.name.is_empty() {
+            return invalid("tools/call: missing tool name".into());
+        }
+        let Some(tool) = self.registry.get(&params.name) else {
+            return invalid(format!("unknown tool: {}", params.name));
+        };
+
+        let warnings = Arc::new(CollectingWarningSink::new());
+        let service = self.svc.with_warning_sink(warnings.clone());
+        let ctx = ToolContext {
+            service: &service,
+            runtime: &self.runtime,
+            warnings: &warnings,
+        };
+        let outcome =
+            check_argument_names(tool.as_ref(), args_map).and_then(|()| tool.call(&ctx, args_map));
+        match outcome {
+            Ok(text) => tool_result(id, text, &warnings.warnings(), false),
+            Err(tool_err) => tool_result(id, tool_err.0, &warnings.warnings(), true),
+        }
+    }
 }
 
-fn dispatch(
-    req: &RpcRequest,
-    svc: &DatjitService,
-    runtime: &DatjitRuntime,
-    registry: &ToolRegistry,
-    opts: &McpOptions,
-) -> Option<RpcResponse> {
-    match req.method.as_str() {
-        "initialize" => handle_initialize(req, opts),
-        "notifications/initialized" | "notifications/cancelled" => None,
-        "ping" => {
-            if req.is_notification() {
-                None
-            } else {
-                Some(RpcResponse::ok(req.id.as_deref(), json!({})))
-            }
-        }
-        "tools/list" => {
-            if req.is_notification() {
-                None
-            } else {
-                Some(RpcResponse::ok(
-                    req.id.as_deref(),
-                    json!({ "tools": registry.list() }),
-                ))
-            }
-        }
-        "tools/call" => handle_tools_call(req, svc, runtime, registry),
-        other => {
-            if req.is_notification() {
-                None
-            } else {
-                Some(RpcResponse::err(
-                    req.id.as_deref(),
-                    CODE_METHOD_NOT_FOUND,
-                    format!("method not found: {other}"),
-                ))
-            }
-        }
-    }
+/// JSON-RPC ids are strings, numbers, or `null`.
+fn is_valid_id(id: &RawValue) -> bool {
+    !matches!(id.get().as_bytes().first(), Some(b'{' | b'[' | b't' | b'f'))
+}
+
+/// Usable `id` of an object that is not a valid request envelope.
+fn recover_id(raw: &[u8]) -> Option<Box<RawValue>> {
+    let mut members: BTreeMap<String, Box<RawValue>> = serde_json::from_slice(raw).ok()?;
+    members.remove("id").filter(|id| is_valid_id(id))
 }
 
 #[derive(Deserialize)]
@@ -178,25 +272,25 @@ struct InitializeParams {
     protocol_version: String,
 }
 
-fn handle_initialize(req: &RpcRequest, opts: &McpOptions) -> Option<RpcResponse> {
-    if req.is_notification() {
-        return None;
-    }
+fn negotiate_version(req: &RpcRequest) -> &'static str {
+    let requested = req
+        .params
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<InitializeParams>(raw.get()).ok());
+    SUPPORTED_PROTOCOL_VERSIONS
+        .iter()
+        .copied()
+        .find(|v| requested.as_ref().is_some_and(|r| r.protocol_version == *v))
+        .unwrap_or(DEFAULT_PROTOCOL_VERSION)
+}
 
-    let mut version = DEFAULT_PROTOCOL_VERSION;
-    if let Some(raw_params) = req.params.as_deref() {
-        if let Ok(parsed) = serde_json::from_str::<InitializeParams>(raw_params.get()) {
-            if let Some(&matched) = SUPPORTED_PROTOCOL_VERSIONS
-                .iter()
-                .find(|&&v| v == parsed.protocol_version)
-            {
-                version = matched;
-            }
-        }
-    }
-
-    Some(RpcResponse::ok(
-        req.id.as_deref(),
+fn initialize_result(
+    id: Option<&RawValue>,
+    version: &'static str,
+    opts: &McpOptions,
+) -> RpcResponse {
+    RpcResponse::ok(
+        id,
         json!({
             "protocolVersion": version,
             "capabilities": { "tools": {} },
@@ -205,7 +299,7 @@ fn handle_initialize(req: &RpcRequest, opts: &McpOptions) -> Option<RpcResponse>
                 "version": opts.version,
             }
         }),
-    ))
+    )
 }
 
 #[derive(Deserialize)]
@@ -216,87 +310,49 @@ struct ToolCallParams {
     arguments: Option<Value>,
 }
 
-fn handle_tools_call(
-    req: &RpcRequest,
-    svc: &DatjitService,
-    runtime: &DatjitRuntime,
-    registry: &ToolRegistry,
-) -> Option<RpcResponse> {
-    // Notifications never receive a response; tools are pure, so skipping execution
-    // is observably identical to running and discarding.
-    if req.is_notification() {
-        return None;
+/// Reject arguments a closed (`"additionalProperties": false`) input schema does not list.
+fn check_argument_names(tool: &dyn McpTool, args: &Map<String, Value>) -> Result<(), ToolError> {
+    let schema = tool.input_schema();
+    if schema["additionalProperties"] != Value::Bool(false) {
+        return Ok(());
     }
-
-    let params = match req.params.as_deref() {
-        None => ToolCallParams {
-            name: String::new(),
-            arguments: None,
-        },
-        Some(raw) => match serde_json::from_str::<ToolCallParams>(raw.get()) {
-            Ok(p) => p,
-            Err(err) => {
-                return Some(RpcResponse::err(
-                    req.id.as_deref(),
-                    CODE_INVALID_PARAMS,
-                    format!("invalid params: {err}"),
-                ));
-            }
-        },
+    let known = schema["properties"].as_object();
+    let is_known = |name: &str| known.is_some_and(|k| k.contains_key(name));
+    let Some(unknown) = args.keys().find(|name| !is_known(name)) else {
+        return Ok(());
     };
-
-    let empty_map = Map::new();
-    let args_map = match &params.arguments {
-        None | Some(Value::Null) => &empty_map,
-        Some(Value::Object(map)) => map,
-        Some(_) => {
-            return Some(RpcResponse::err(
-                req.id.as_deref(),
-                CODE_INVALID_PARAMS,
-                "invalid params: arguments must be an object",
-            ));
-        }
-    };
-
-    if params.name.is_empty() {
-        return Some(RpcResponse::err(
-            req.id.as_deref(),
-            CODE_INVALID_PARAMS,
-            "tools/call: missing tool name",
-        ));
-    }
-
-    let Some(tool) = registry.get(&params.name) else {
-        return Some(RpcResponse::err(
-            req.id.as_deref(),
-            CODE_METHOD_NOT_FOUND,
-            format!("unknown tool: {}", params.name),
-        ));
-    };
-
-    let ctx = ToolContext {
-        service: svc,
-        runtime,
-    };
-
-    match tool.call(&ctx, args_map) {
-        Ok(text) => Some(tool_result(req.id.as_deref(), text, false)),
-        Err(tool_err) => Some(tool_result(req.id.as_deref(), tool_err.0, true)),
-    }
+    let accepted: Vec<&str> = known
+        .into_iter()
+        .flat_map(|k| k.keys().map(String::as_str))
+        .collect();
+    Err(ToolError::new(format!(
+        "unknown argument {unknown:?} (accepted: {})",
+        accepted.join(", ")
+    )))
 }
 
 fn tool_result(
-    id: Option<&serde_json::value::RawValue>,
+    id: Option<&RawValue>,
     text: String,
+    warnings: &[String],
     is_error: bool,
 ) -> RpcResponse {
-    RpcResponse::ok(
-        id,
-        json!({
-            "content": [{ "type": "text", "text": text }],
-            "isError": is_error,
-        }),
-    )
+    let mut content = vec![json!({ "type": "text", "text": text })];
+    if !warnings.is_empty() {
+        let mut note: Vec<String> = warnings
+            .iter()
+            .take(MAX_REPORTED_WARNINGS)
+            .map(|w| format!("warning: {w}"))
+            .collect();
+        if warnings.len() > MAX_REPORTED_WARNINGS {
+            note.push(format!(
+                "... and {} more warnings",
+                warnings.len() - MAX_REPORTED_WARNINGS
+            ));
+        }
+        content.push(json!({ "type": "text", "text": note.join("\n") }));
+    }
+    RpcResponse::ok(id, json!({ "content": content, "isError": is_error }))
 }
 
 #[cfg(test)]
@@ -408,7 +464,7 @@ entities:
 
         assert_eq!(resps[3]["error"]["code"], CODE_METHOD_NOT_FOUND);
         assert_eq!(resps[4]["error"]["code"], CODE_INVALID_PARAMS);
-        assert_eq!(resps[5]["error"]["code"], CODE_METHOD_NOT_FOUND);
+        assert_eq!(resps[5]["error"]["code"], CODE_INVALID_PARAMS);
 
         assert_eq!(resps[6]["error"]["code"], CODE_PARSE);
         assert_eq!(resps[6]["id"], Value::Null);
@@ -770,5 +826,206 @@ entities:
         );
         assert_eq!(resps[10]["error"]["code"], CODE_INVALID_REQUEST);
         assert_eq!(resps[10]["error"]["message"], "invalid request envelope");
+    }
+
+    fn call(id: i64, tool: &str, arguments: Value) -> String {
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": { "name": tool, "arguments": arguments }
+        })
+        .to_string()
+    }
+
+    fn init(version: &str) -> String {
+        json!({
+            "jsonrpc": "2.0",
+            "id": 0,
+            "method": "initialize",
+            "params": { "protocolVersion": version }
+        })
+        .to_string()
+    }
+
+    fn text(resp: &Value) -> &str {
+        resp["result"]["content"][0]["text"].as_str().expect("text")
+    }
+
+    #[test]
+    fn batches_follow_the_negotiated_version() {
+        let ping_batch = r#"[{"jsonrpc":"2.0","id":1,"method":"ping"},{"jsonrpc":"2.0","method":"ping"},7,{"jsonrpc":"2.0","id":2,"method":"initialize"}]"#;
+        let resps = run_script(&[
+            init("2025-03-26"),
+            ping_batch.into(),
+            r#"[{"jsonrpc":"2.0","method":"ping"}]"#.into(),
+            "[]".into(),
+            r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#.into(),
+        ]);
+        assert_eq!(resps.len(), 4, "all-notification batch must be silent");
+        let batch = resps[1].as_array().expect("array response");
+        assert_eq!(batch.len(), 3);
+        assert_eq!(batch[0]["id"], 1);
+        assert_eq!(batch[0]["result"], json!({}));
+        assert_eq!(batch[1]["error"]["code"], CODE_INVALID_REQUEST);
+        assert_eq!(batch[2]["id"], 2);
+        assert_eq!(batch[2]["error"]["code"], CODE_INVALID_REQUEST);
+        assert_eq!(resps[2]["error"]["code"], CODE_INVALID_REQUEST);
+        assert_eq!(resps[3]["id"], 3);
+
+        for version in ["2024-11-05", "2025-06-18"] {
+            let resps = run_script(&[init(version), ping_batch.into()]);
+            assert_eq!(resps[0]["result"]["protocolVersion"], version);
+            assert_eq!(resps[1]["error"]["code"], CODE_INVALID_REQUEST);
+        }
+    }
+
+    #[test]
+    fn every_request_with_an_id_is_answered_with_that_id() {
+        let resps = run_script(&[
+            r#"{"jsonrpc":2,"id":7,"method":"ping"}"#.into(),
+            r#"{"jsonrpc":"2.0","id":"a"}"#.into(),
+            r#"{"jsonrpc":"2.0","id":8,"method":"notifications/initialized"}"#.into(),
+            r#"{"jsonrpc":"2.0","id":{"x":1},"method":"ping"}"#.into(),
+        ]);
+        assert_eq!(resps.len(), 4);
+        assert_eq!(resps[0]["id"], 7);
+        assert_eq!(resps[0]["error"]["code"], CODE_INVALID_REQUEST);
+        assert_eq!(resps[1]["id"], "a");
+        assert_eq!(resps[1]["error"]["code"], CODE_INVALID_REQUEST);
+        assert_eq!(resps[2]["id"], 8);
+        assert_eq!(resps[2]["error"]["code"], CODE_METHOD_NOT_FOUND);
+        assert_eq!(resps[3]["id"], Value::Null);
+        assert_eq!(resps[3]["error"]["code"], CODE_INVALID_REQUEST);
+    }
+
+    #[test]
+    fn unknown_arguments_and_volume_names_are_tool_errors() {
+        let resps = run_script(&[
+            call(1, "generate", json!({ "schema": VALID_SCHEMA, "sede": 1 })),
+            call(2, "sample", json!({ "semantic": "email", "n": 3 })),
+            call(
+                3,
+                "generate",
+                json!({ "schema": VALID_SCHEMA, "volumes": { "Usr": 1 } }),
+            ),
+        ]);
+        for (resp, expected) in resps.iter().zip(["\"sede\"", "\"n\"", "\"Usr\""]) {
+            assert_eq!(resp["result"]["isError"], true);
+            assert!(text(resp).contains(expected), "{resp}");
+        }
+    }
+
+    #[test]
+    fn integral_floats_and_unsigned_seeds_are_accepted() {
+        let resps = run_script(&[
+            call(1, "generate", json!({ "schema": VALID_SCHEMA, "seed": 42 })),
+            call(
+                2,
+                "generate",
+                json!({ "schema": VALID_SCHEMA, "seed": 42.0, "volumes": { "User": 2.0 } }),
+            ),
+            call(
+                3,
+                "generate",
+                json!({ "schema": VALID_SCHEMA, "seed": u64::MAX }),
+            ),
+            call(4, "sample", json!({ "semantic": "email", "count": 2.0 })),
+        ]);
+        assert!(
+            resps.iter().all(|r| r["result"]["isError"] == false),
+            "{resps:?}"
+        );
+        assert_eq!(text(&resps[0]), text(&resps[1]));
+    }
+
+    #[test]
+    fn rule_warnings_are_returned_per_call() {
+        let schema = "domain: w\nvolume: {U: 2}\nentities:\n  U:\n    id: uuid @primary\n    a: int @range(1..5)\nrules:\n  - \"U.a > 10 @warn\"\n";
+        let resps = run_script(&[
+            call(1, "generate", json!({ "schema": schema })),
+            call(2, "generate", json!({ "schema": VALID_SCHEMA })),
+        ]);
+        assert_eq!(resps[0]["result"]["isError"], false);
+        let content = resps[0]["result"]["content"].as_array().expect("content");
+        assert_eq!(content.len(), 2);
+        assert!(serde_json::from_str::<Value>(text(&resps[0])).is_ok());
+        assert!(content[1]["text"]
+            .as_str()
+            .expect("note")
+            .starts_with("warning: "));
+        assert_eq!(
+            resps[1]["result"]["content"].as_array().map(Vec::len),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn generate_returns_the_same_schema_warnings_as_validate() {
+        let schema = "domain: w\nvolume: {U: 1}\nentities:\n  U:\n    id: uuid @primary\n    a: int @sensitive\n";
+        let resps = run_script(&[
+            call(1, "validate", json!({ "schema": schema })),
+            call(2, "generate", json!({ "schema": schema })),
+        ]);
+        let note = |i: usize| resps[i]["result"]["content"][1]["text"].clone();
+        assert!(note(0).as_str().is_some_and(|n| n.contains("@sensitive")));
+        assert_eq!(note(0), note(1));
+    }
+
+    #[test]
+    fn oversized_expansion_is_refused_before_generating() {
+        let schema = "domain: d\nvolume: {E: 1}\nentities:\n  E:\n    id: uuid @primary\n    f: \"[int] @count(900000000000)\"\n";
+        let resps = run_script(&[call(1, "generate", json!({ "schema": schema }))]);
+        assert_eq!(resps[0]["result"]["isError"], true);
+        assert!(text(&resps[0]).contains("exceeds cap"), "{}", resps[0]);
+    }
+
+    #[test]
+    fn inferred_volumes_count_towards_the_row_cap() {
+        let schema = |count: u64| {
+            format!(
+                "domain: d\nvolume: {{A: 1000, B: ~}}\nentities:\n  A:\n    id: int @primary @auto\n    bs: \"[B] @count({count})\"\n  B:\n    id: int @primary @auto\n    a: ->A\n"
+            )
+        };
+        let resps = run_script(&[
+            call(1, "generate", json!({ "schema": schema(1000) })),
+            call(2, "generate", json!({ "schema": schema(u64::MAX / 2) })),
+            call(
+                3,
+                "generate",
+                json!({ "schema": schema(1000), "volumes": { "A": 2 } }),
+            ),
+        ]);
+        assert_eq!(resps[0]["result"]["isError"], true);
+        assert!(
+            text(&resps[0]).contains("requested volume 1001000 exceeds cap"),
+            "{}",
+            resps[0]
+        );
+        assert_eq!(resps[1]["result"]["isError"], true);
+        assert!(text(&resps[1]).contains("exceeds cap"), "{}", resps[1]);
+        assert_eq!(resps[2]["result"]["isError"], false, "{}", resps[2]);
+    }
+
+    #[test]
+    fn deeply_nested_schemas_are_tool_errors_and_the_server_survives() {
+        let nested_type = format!("{}int{}", "[".repeat(1_000), "]".repeat(1_000));
+        let nested_expr = format!("{}1{}", "(".repeat(20_000), ")".repeat(20_000));
+        let schema = |field: &str| {
+            format!("domain: d\nvolume: {{E: 1}}\nentities:\n  E:\n    id: uuid @primary\n    f: \"{field}\"\n")
+        };
+        let resps = run_script(&[
+            call(1, "generate", json!({ "schema": schema(&nested_type) })),
+            call(
+                2,
+                "generate",
+                json!({ "schema": schema(&format!("int @derived({nested_expr})")) }),
+            ),
+            json!({ "jsonrpc": "2.0", "id": 3, "method": "ping" }).to_string(),
+        ]);
+        assert_eq!(resps[0]["result"]["isError"], true);
+        assert_eq!(resps[1]["result"]["isError"], true);
+        assert_eq!(resps[2]["id"], 3);
+        assert!(resps[2].get("error").is_none(), "{}", resps[2]);
     }
 }

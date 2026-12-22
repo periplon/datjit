@@ -1,320 +1,141 @@
-//! Batch 10: Product catalog datasets.
-//!
-//! Downloads product data from public domain / open license sources:
-//! - Open Beauty Facts (ODbL): cosmetics and beauty products
-//! - Open Products Facts (ODbL): non-food consumer products
-//! - PubChem (Public Domain): chemical compound names
-
-use std::fs;
-use std::io::{BufRead, BufReader};
-use std::path::Path;
+//! Product catalogs of the Open Food Facts family and chemical compounds from PubChem.
 
 use datjit_core::error::DatjitError;
-use serde::{Deserialize, Serialize};
+use serde_json::{json, Value as Json};
 
-use crate::updater::{download_source, CorpusSource, CorpusUpdateReport};
+use crate::fetch::{corpus_error, lines, Fetcher, Header};
+use crate::updater::{without_empty, Source};
 
-// ---------------------------------------------------------------------------
-// Output structs
-// ---------------------------------------------------------------------------
+const MAX_FOOD_PRODUCTS: usize = 50_000;
+const MAX_OTHER_PRODUCTS: usize = 20_000;
+const MAX_COMPOUNDS: usize = 50_000;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BeautyProductEntry {
-    pub name: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub brand: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub category: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ConsumerProductEntry {
-    pub name: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub brand: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub category: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PubchemCompoundEntry {
-    pub cid: u64,
-    pub name: String,
-}
-
-// ---------------------------------------------------------------------------
-// Known sources
-// ---------------------------------------------------------------------------
-
-pub fn catalogs_known_sources() -> Vec<CorpusSource> {
-    vec![
-        CorpusSource {
-            name: "Open Beauty Facts".into(),
-            description: "Cosmetics and beauty products from Open Beauty Facts".into(),
-            url: "https://static.openbeautyfacts.org/data/en.openbeautyfacts.org.products.csv.gz"
-                .into(),
-            license: "ODbL".into(),
-            category: "ecommerce".into(),
+pub(crate) const SOURCES: &[Source] = &[
+    Source {
+        name: "Open Food Facts",
+        description: "Food products worldwide with name, brand, category, barcode",
+        url: "https://static.openfoodfacts.org/data/en.openfoodfacts.org.products.csv.gz",
+        license: "ODbL",
+        category: "food",
+        file: "shared/food_products.json",
+        min_rows: MAX_FOOD_PRODUCTS,
+        build: |fetch, url| {
+            let products = open_facts(fetch, url, MAX_FOOD_PRODUCTS)?;
+            Ok(products.into_iter().collect())
         },
-        CorpusSource {
-            name: "Open Products Facts".into(),
-            description: "Non-food consumer products from Open Products Facts".into(),
-            url:
-                "https://static.openproductsfacts.org/data/en.openproductsfacts.org.products.csv.gz"
-                    .into(),
-            license: "ODbL".into(),
-            category: "ecommerce".into(),
-        },
-        CorpusSource {
-            name: "PubChem Compounds".into(),
-            description: "Chemical compound names from NIH PubChem".into(),
-            url: "https://ftp.ncbi.nlm.nih.gov/pubchem/Compound/Extras/CID-Title.gz".into(),
-            license: "Public Domain".into(),
-            category: "science".into(),
-        },
-    ]
-}
+    },
+    Source {
+        name: "Open Beauty Facts",
+        description: "Cosmetics and beauty products from Open Beauty Facts",
+        url: "https://static.openbeautyfacts.org/data/en.openbeautyfacts.org.products.csv.gz",
+        license: "ODbL",
+        category: "ecommerce",
+        file: "shared/beauty_products.json",
+        min_rows: 10_000,
+        build: name_brand_category,
+    },
+    Source {
+        name: "Open Products Facts",
+        description: "Non-food consumer products from Open Products Facts",
+        url: "https://static.openproductsfacts.org/data/en.openproductsfacts.org.products.csv.gz",
+        license: "ODbL",
+        category: "ecommerce",
+        file: "shared/consumer_products.json",
+        min_rows: 5_000,
+        build: name_brand_category,
+    },
+    Source {
+        name: "PubChem Compounds",
+        description: "Chemical compound names from NIH PubChem",
+        url: "https://ftp.ncbi.nlm.nih.gov/pubchem/Compound/Extras/CID-Title.gz",
+        license: "Public Domain",
+        category: "science",
+        file: "shared/pubchem_compounds.json",
+        min_rows: MAX_COMPOUNDS,
+        build: compounds,
+    },
+];
 
-// ---------------------------------------------------------------------------
-// Orchestrator
-// ---------------------------------------------------------------------------
-
-pub fn download_catalogs_sources(
-    client: &reqwest::blocking::Client,
-    temp_shared: &Path,
-    _temp_locale: &Path,
-    report: &mut CorpusUpdateReport,
-    on_progress: &dyn Fn(&str),
-) {
-    download_source(
-        "Open Beauty Facts",
-        "shared/beauty_products.json",
-        || download_and_process_beauty_facts(client, temp_shared),
-        report,
-        on_progress,
-    );
-
-    download_source(
-        "Open Products Facts",
-        "shared/consumer_products.json",
-        || download_and_process_products_facts(client, temp_shared),
-        report,
-        on_progress,
-    );
-
-    download_source(
-        "PubChem Compounds",
-        "shared/pubchem_compounds.json",
-        || download_and_process_pubchem(client, temp_shared),
-        report,
-        on_progress,
-    );
-}
-
-// ---------------------------------------------------------------------------
-// Open Beauty Facts (streaming TSV.gz, same format as Open Food Facts)
-// ---------------------------------------------------------------------------
-
-fn download_and_process_beauty_facts(
-    client: &reqwest::blocking::Client,
-    dest_dir: &Path,
-) -> Result<u64, DatjitError> {
-    let entries = download_open_x_facts(
-        client,
-        "https://static.openbeautyfacts.org/data/en.openbeautyfacts.org.products.csv.gz",
-        "Open Beauty Facts",
-        20_000,
-    )?;
-
-    let beauty_entries: Vec<BeautyProductEntry> = entries
-        .into_iter()
-        .map(|(name, brand, category)| BeautyProductEntry {
-            name,
-            brand,
-            category,
-        })
-        .collect();
-
-    let json = serde_json::to_string_pretty(&beauty_entries)
-        .map_err(|e| DatjitError::Corpus(format!("JSON serialize: {e}")))?;
-    let path = dest_dir.join("beauty_products.json");
-    fs::write(&path, &json)
-        .map_err(|e| DatjitError::Corpus(format!("write beauty_products.json: {e}")))?;
-
-    Ok(json.len() as u64)
-}
-
-// ---------------------------------------------------------------------------
-// Open Products Facts (streaming TSV.gz, same format as Open Food Facts)
-// ---------------------------------------------------------------------------
-
-fn download_and_process_products_facts(
-    client: &reqwest::blocking::Client,
-    dest_dir: &Path,
-) -> Result<u64, DatjitError> {
-    let entries = download_open_x_facts(
-        client,
-        "https://static.openproductsfacts.org/data/en.openproductsfacts.org.products.csv.gz",
-        "Open Products Facts",
-        20_000,
-    )?;
-
-    let consumer_entries: Vec<ConsumerProductEntry> = entries
-        .into_iter()
-        .map(|(name, brand, category)| ConsumerProductEntry {
-            name,
-            brand,
-            category,
-        })
-        .collect();
-
-    let json = serde_json::to_string_pretty(&consumer_entries)
-        .map_err(|e| DatjitError::Corpus(format!("JSON serialize: {e}")))?;
-    let path = dest_dir.join("consumer_products.json");
-    fs::write(&path, &json)
-        .map_err(|e| DatjitError::Corpus(format!("write consumer_products.json: {e}")))?;
-
-    Ok(json.len() as u64)
-}
-
-/// Shared helper for Open *-* Facts datasets (all use the same TSV.gz format).
-/// Returns Vec of (name, brand, category) tuples.
-fn download_open_x_facts(
-    client: &reqwest::blocking::Client,
-    url: &str,
-    source_name: &str,
-    max_entries: usize,
-) -> Result<Vec<(String, String, String)>, DatjitError> {
-    let resp = client
-        .get(url)
-        .send()
-        .map_err(|e| DatjitError::Corpus(format!("download {source_name}: {e}")))?;
-
-    if !resp.status().is_success() {
-        return Err(DatjitError::Corpus(format!(
-            "HTTP {} for {source_name}",
-            resp.status()
-        )));
-    }
-
-    let decoder = flate2::read::GzDecoder::new(resp);
-    let mut rdr = csv::ReaderBuilder::new()
-        .has_headers(true)
-        .flexible(true)
-        .delimiter(b'\t')
-        .from_reader(decoder);
-
-    let headers = rdr
-        .headers()
-        .map_err(|e| DatjitError::Corpus(format!("{source_name} headers: {e}")))?
-        .clone();
-
-    let name_idx = headers.iter().position(|h| h == "product_name");
-    let brand_idx = headers.iter().position(|h| h == "brands");
-    let cat_idx = headers
+fn name_brand_category(fetch: &Fetcher, url: &str) -> Result<Json, DatjitError> {
+    let products = open_facts(fetch, url, MAX_OTHER_PRODUCTS)?;
+    Ok(products
         .iter()
-        .position(|h| h == "categories_en")
-        .or_else(|| headers.iter().position(|h| h == "categories"));
-
-    let name_idx = name_idx.ok_or_else(|| {
-        DatjitError::Corpus(format!("{source_name}: missing product_name column"))
-    })?;
-
-    let mut entries = Vec::new();
-
-    for result in rdr.records() {
-        if entries.len() >= max_entries {
-            break;
-        }
-        let record = match result {
-            Ok(r) => r,
-            Err(_) => continue,
-        };
-
-        let name = record.get(name_idx).unwrap_or("").trim().to_string();
-        if name.is_empty() || name.len() < 3 {
-            continue;
-        }
-        if !name.chars().any(|c| c.is_ascii_alphabetic()) {
-            continue;
-        }
-
-        let brand = brand_idx
-            .and_then(|i| record.get(i))
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        let category: String = cat_idx
-            .and_then(|i| record.get(i))
-            .unwrap_or("")
-            .trim()
-            .chars()
-            .take(100)
-            .collect();
-
-        entries.push((name, brand, category));
-    }
-
-    Ok(entries)
+        .map(|p| {
+            without_empty(json!({
+                "name": p["name"],
+                "brand": p["brand"],
+                "category": p["category"],
+            }))
+        })
+        .collect())
 }
 
-// ---------------------------------------------------------------------------
-// PubChem CID-Title (gzipped two-column tab-separated text)
-// ---------------------------------------------------------------------------
+/// The first `max` products with a name in Latin script. The export is tab-separated and
+/// does not quote, so quotation marks in it are ordinary characters.
+fn open_facts(fetch: &Fetcher, url: &str, max: usize) -> Result<Vec<Json>, DatjitError> {
+    let mut lines = lines(fetch.gunzip(url)?);
+    let header = lines
+        .next()
+        .ok_or_else(|| corpus_error("download is empty"))??;
+    let width = header.split('\t').count();
+    let header = Header::from_tsv(&header);
+    let name = header.need("product_name")?;
+    // Only the food export has the names as printed.
+    let brand = match header.get("brands") {
+        Some(brand) => Some(brand),
+        None => Some(header.need("brands_en")?),
+    };
+    let category = Some(header.need("categories_en")?);
+    let country = Some(header.need("countries_en")?);
+    let barcode = Some(header.need("code")?);
 
-fn download_and_process_pubchem(
-    client: &reqwest::blocking::Client,
-    dest_dir: &Path,
-) -> Result<u64, DatjitError> {
-    let resp = client
-        .get("https://ftp.ncbi.nlm.nih.gov/pubchem/Compound/Extras/CID-Title.gz")
-        .send()
-        .map_err(|e| DatjitError::Corpus(format!("download PubChem: {e}")))?;
-
-    if !resp.status().is_success() {
-        return Err(DatjitError::Corpus(format!(
-            "HTTP {} for PubChem",
-            resp.status()
-        )));
-    }
-
-    let decoder = flate2::read::GzDecoder::new(resp);
-    let reader = BufReader::new(decoder);
-
-    let mut entries: Vec<PubchemCompoundEntry> = Vec::new();
-    let max_entries = 50_000;
-
-    for line in reader.lines() {
-        if entries.len() >= max_entries {
-            break;
-        }
-        let line = match line {
-            Ok(l) => l,
-            Err(_) => continue,
-        };
-
-        let mut parts = line.splitn(2, '\t');
-        let cid: u64 = match parts.next().and_then(|s| s.parse().ok()) {
-            Some(id) => id,
-            None => continue,
-        };
-        let name = match parts.next() {
-            Some(n) => n.trim().to_string(),
-            None => continue,
-        };
-
-        if name.is_empty() || name.len() < 2 {
+    let mut rows = Vec::new();
+    for line in lines {
+        let line = line?;
+        let columns: Vec<&str> = line.split('\t').collect();
+        // Some texts contain a line break, which cuts their record in two.
+        if columns.len() != width {
             continue;
         }
-
-        entries.push(PubchemCompoundEntry { cid, name });
+        let column = |i: Option<usize>, max_chars: usize| -> String {
+            let text = i.and_then(|i| columns.get(i)).copied().unwrap_or("");
+            text.trim().chars().take(max_chars).collect()
+        };
+        let name = column(Some(name), usize::MAX);
+        if name.len() < 3 || !name.chars().any(|c| c.is_ascii_alphabetic()) {
+            continue;
+        }
+        rows.push(json!({
+            "name": name,
+            "brand": column(brand, usize::MAX),
+            "category": column(category, 100),
+            "country": column(country, 50),
+            "barcode": column(barcode, usize::MAX),
+        }));
+        if rows.len() == max {
+            break;
+        }
     }
+    Ok(rows)
+}
 
-    let json = serde_json::to_string_pretty(&entries)
-        .map_err(|e| DatjitError::Corpus(format!("JSON serialize: {e}")))?;
-    let path = dest_dir.join("pubchem_compounds.json");
-    fs::write(&path, &json)
-        .map_err(|e| DatjitError::Corpus(format!("write pubchem_compounds.json: {e}")))?;
-
-    Ok(json.len() as u64)
+/// Lines hold a compound id and a title, separated by a tab.
+fn compounds(fetch: &Fetcher, url: &str) -> Result<Json, DatjitError> {
+    let mut rows = Vec::new();
+    for line in lines(fetch.gunzip(url)?) {
+        let line = line?;
+        let Some((cid, name)) = line.split_once('\t') else {
+            continue;
+        };
+        let (Ok(cid), name) = (cid.parse::<u64>(), name.trim()) else {
+            continue;
+        };
+        if name.len() >= 2 {
+            rows.push(json!({"cid": cid, "name": name}));
+        }
+        if rows.len() == MAX_COMPOUNDS {
+            break;
+        }
+    }
+    Ok(rows.into())
 }

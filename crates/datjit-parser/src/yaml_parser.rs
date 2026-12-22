@@ -2,156 +2,121 @@ use indexmap::IndexMap;
 use serde_yaml::Value as YamlValue;
 
 use datjit_core::error::DatjitError;
-use datjit_core::expr;
-use datjit_core::model::decorator::{ComputeBranch, Expression, FieldPath};
+use datjit_core::expr::{normalize_if_then, parse_expr};
+use datjit_core::kinds::holds_text;
+use datjit_core::model::decorator::{ComputeBranch, FieldPath};
 use datjit_core::model::mcp_tool::{McpToolDef, McpToolKind};
 use datjit_core::model::rule::ViolationAction;
 use datjit_core::model::trigger::Trigger;
 use datjit_core::model::*;
 use datjit_core::normalize::normalize_document;
 use datjit_core::ports::DdlParser;
+use datjit_core::types::TypeExpr;
 
-use crate::decorator_parser::{parse_decorators, split_type_and_decorators_checked};
+use crate::block::{entries, scalar_text, Block};
+use crate::decorator_parser::{
+    parse_decorators, parse_text_field_decorators, split_type_and_decorators_checked,
+};
 use crate::index_parser::parse_indexes;
-use crate::type_parser::parse_type;
+use crate::type_parser::{parse_type, split_top_level};
+use crate::yaml_guard::check_yaml;
 
 pub struct YamlParser;
 
+const DOCUMENT_KEYS: &[&str] = &[
+    "domain",
+    "version",
+    "seed",
+    "locale",
+    "volume",
+    "generation",
+    "enums",
+    "types",
+    "entities",
+    "rules",
+    "tools",
+    "mcp_tools",
+    "x-*",
+];
+
 impl DdlParser for YamlParser {
     fn parse(&self, input: &str) -> Result<DdlDocument, DatjitError> {
+        check_yaml(input)?;
         let yaml: YamlValue =
             serde_yaml::from_str(input).map_err(|e| DatjitError::parse("yaml", e.to_string()))?;
+        if !yaml.is_mapping() {
+            return Err(DatjitError::parse("root", "expected YAML mapping at root"));
+        }
+        let root = Block::open(&yaml, "root", DOCUMENT_KEYS)?;
 
-        let mapping = yaml
-            .as_mapping()
-            .ok_or_else(|| DatjitError::parse("root", "expected YAML mapping at root"))?;
-
-        let domain = get_string(mapping, "domain")
-            .ok_or_else(|| DatjitError::parse("root", "missing required field: domain"))?;
+        let domain = root
+            .text("domain")?
+            .ok_or_else(|| root.error("missing required field: domain"))?;
 
         let mut doc = DdlDocument::new(domain);
-        doc.version = get_scalar_string(mapping, "version");
-        doc.seed = parse_seed_field(mapping, "seed", "root")?;
-        doc.locale = get_string(mapping, "locale").unwrap_or_else(|| "en-US".into());
-
-        // Parse volume
-        if let Some(vol) = mapping.get(yaml_key("volume")) {
-            doc.volume = parse_volume(vol)?;
+        doc.version = root.text("version")?;
+        doc.seed = parse_seed(&root)?;
+        if let Some(locale) = root.text("locale")? {
+            doc.locale = locale;
         }
-
-        // Parse generation config
-        if let Some(gen) = mapping.get(yaml_key("generation")) {
-            doc.generation = parse_generation_config(gen)?;
+        if let Some(volume) = root.get("volume") {
+            doc.volume = parse_volume(volume)?;
         }
-
-        // Propagate top-level seed to generation config
-        if doc.seed.is_some() && doc.generation.seed.is_none() {
+        if let Some(generation) = root.get("generation") {
+            doc.generation = parse_generation_config(generation)?;
+        }
+        if doc.generation.seed.is_none() {
             doc.generation.seed = doc.seed;
         }
-
-        // Parse enums
-        if let Some(enums) = mapping.get(yaml_key("enums")) {
+        if let Some(enums) = root.get("enums") {
             doc.enums = parse_enums(enums)?;
         }
-
-        // Parse types
-        if let Some(types) = mapping.get(yaml_key("types")) {
+        if let Some(types) = root.get("types") {
             doc.types = parse_types(types)?;
         }
-
-        // Parse entities
-        if let Some(entities) = mapping.get(yaml_key("entities")) {
+        if let Some(entities) = root.get("entities") {
             doc.entities = parse_entities(entities)?;
         }
-
-        // Parse rules
-        if let Some(rules) = mapping.get(yaml_key("rules")) {
-            doc.rules = parse_rules(rules)?;
+        if let Some(rules) = root.list("rules")? {
+            let parse = |rule| parse_rule(rule, &doc.entities);
+            doc.rules = rules.iter().map(parse).collect::<Result<_, _>>()?;
         }
-
-        // Parse tools
-        if let Some(tools) = mapping.get(yaml_key("tools")) {
+        if let Some(tools) = root.get("tools") {
             doc.tools = parse_tools(tools)?;
         }
-
-        // Parse mcp_tools
-        if let Some(mcp) = mapping.get(yaml_key("mcp_tools")) {
-            doc.mcp_tools = parse_mcp_tools(mcp)?;
+        if let Some(mcp_tools) = root.get("mcp_tools") {
+            doc.mcp_tools = parse_mcp_tools(mcp_tools)?;
         }
 
-        // Run idempotent normalization passes (polymorphic discriminators + inferred indexes)
+        // Idempotent passes: discriminators, reverse references, bare words, inferred indexes.
         normalize_document(&mut doc);
+        datjit_core::plan::check_type_use(&doc)?;
 
         Ok(doc)
     }
 }
 
-fn yaml_key(key: &str) -> YamlValue {
-    YamlValue::String(key.into())
-}
-
-fn get_string(mapping: &serde_yaml::Mapping, key: &str) -> Option<String> {
-    mapping
-        .get(yaml_key(key))
-        .and_then(|v| v.as_str())
-        .map(String::from)
-}
-
-/// Read a YAML scalar as a string, accepting string, integer, float, or bool scalars
-/// (e.g. `version: 1.0` -> `"1.0"` or `version: 1` -> `"1"`).
-fn get_scalar_string(mapping: &serde_yaml::Mapping, key: &str) -> Option<String> {
-    let val = mapping.get(yaml_key(key))?;
-    yaml_scalar_to_string(val)
-}
-
-fn yaml_scalar_to_string(val: &YamlValue) -> Option<String> {
-    match val {
-        YamlValue::String(s) => Some(s.clone()),
-        YamlValue::Number(n) => Some(n.to_string()),
-        YamlValue::Bool(b) => Some(b.to_string()),
-        _ => None,
-    }
-}
-
-fn parse_seed_field(
-    mapping: &serde_yaml::Mapping,
-    key: &str,
-    location: &str,
-) -> Result<Option<u64>, DatjitError> {
-    let Some(val) = mapping.get(yaml_key(key)) else {
+fn parse_seed(block: &Block) -> Result<Option<u64>, DatjitError> {
+    let Some(value) = block.get("seed") else {
         return Ok(None);
     };
-    if val.is_null() {
-        return Ok(None);
+    if let Some(seed) = value.as_u64() {
+        return Ok(Some(seed));
     }
-    if let Some(u) = val.as_u64() {
-        return Ok(Some(u));
+    if let Some(seed) = value.as_i64() {
+        return Ok(Some(seed as u64));
     }
-    if let Some(i) = val.as_i64() {
-        return Ok(Some(i as u64));
-    }
-    if let Some(s) = val.as_str() {
-        return datjit_core::util::parse_seed_str(s)
+    match value.as_str() {
+        Some(text) => datjit_core::util::parse_seed_str(text)
             .map(Some)
-            .map_err(|e| DatjitError::parse(location, e.to_string()));
+            .map_err(|e| block.error(e.to_string())),
+        None => Err(block.error("invalid seed: expected integer")),
     }
-    Err(DatjitError::parse(
-        location,
-        format!("invalid {key}: expected integer"),
-    ))
 }
 
 fn parse_volume(value: &YamlValue) -> Result<IndexMap<String, VolumeSpec>, DatjitError> {
-    let mapping = value
-        .as_mapping()
-        .ok_or_else(|| DatjitError::parse("volume", "expected mapping"))?;
-
     let mut result = IndexMap::new();
-    for (k, v) in mapping {
-        let name = k
-            .as_str()
-            .ok_or_else(|| DatjitError::parse("volume", "expected string key"))?;
-
+    for (name, v) in entries(value, "volume")? {
         let spec = if v.is_null() || v.as_str() == Some("~") {
             VolumeSpec::Inferred
         } else if let Some(n) = v.as_i64() {
@@ -211,376 +176,335 @@ fn parse_volume(value: &YamlValue) -> Result<IndexMap<String, VolumeSpec>, Datji
 }
 
 fn parse_generation_config(value: &YamlValue) -> Result<GenerationConfig, DatjitError> {
-    let mapping = value
-        .as_mapping()
-        .ok_or_else(|| DatjitError::parse("generation", "expected mapping"))?;
+    let block = Block::open(
+        value,
+        "generation",
+        &[
+            "seed",
+            "locale",
+            "locales",
+            "null_strategy",
+            "id_format",
+            "date_format",
+            "currency_format",
+            "llm",
+        ],
+    )?;
 
-    let mut cfg = GenerationConfig::default();
-
-    if let Some(seed) = parse_seed_field(mapping, "seed", "generation")? {
-        cfg.seed = Some(seed);
-    }
-    if let Some(locale) = get_string(mapping, "locale") {
+    let mut cfg = GenerationConfig {
+        seed: parse_seed(&block)?,
+        ..GenerationConfig::default()
+    };
+    if let Some(locale) = block.text("locale")? {
         cfg.locale = locale;
     }
-    if let Some(locales_val) = mapping.get(yaml_key("locales")) {
-        if let Some(lm) = locales_val.as_mapping() {
-            let mut locales = IndexMap::new();
-            for (lk, lv) in lm {
-                if let (Some(k), Some(w)) = (lk.as_str(), lv.as_u64()) {
-                    locales.insert(k.to_string(), w as u32);
-                }
-            }
-            cfg.locales = Some(locales);
+    if let Some(locales) = block.get("locales") {
+        let at = block.at("locales");
+        let mut weights = IndexMap::new();
+        for (locale, weight) in entries(locales, &at)? {
+            let weight = weight
+                .as_u64()
+                .and_then(|w| u32::try_from(w).ok())
+                .ok_or_else(|| {
+                    DatjitError::parse(
+                        at.as_str(),
+                        format!("weight of {locale} must be a non-negative integer"),
+                    )
+                })?;
+            weights.insert(locale.to_string(), weight);
         }
+        cfg.locales = Some(weights);
     }
-    if let Some(ns) = get_string(mapping, "null_strategy") {
-        cfg.null_strategy = match ns.as_str() {
+    if let Some(strategy) = block.text("null_strategy")? {
+        cfg.null_strategy = match strategy.as_str() {
             "realistic" => NullStrategy::Realistic,
             "never" => NullStrategy::Never,
             "sparse" => NullStrategy::Sparse,
-            _ => {
-                return Err(DatjitError::parse(
-                    "generation",
-                    format!("unknown null_strategy: {ns}"),
-                ));
-            }
+            _ => return Err(block.error(format!("unknown null_strategy: {strategy}"))),
         };
     }
-    if let Some(fmt) = get_string(mapping, "id_format") {
-        cfg.id_format = match fmt.as_str() {
+    if let Some(format) = block.text("id_format")? {
+        cfg.id_format = match format.as_str() {
             "uuid" => IdFormat::Uuid,
             "sequential" => IdFormat::Sequential,
             "cuid" => IdFormat::Cuid,
             "ulid" => IdFormat::Ulid,
-            _ => {
-                return Err(DatjitError::parse(
-                    "generation",
-                    format!("unknown id_format: {fmt}"),
-                ));
-            }
+            _ => return Err(block.error(format!("unknown id_format: {format}"))),
         };
     }
-    if let Some(df) = get_string(mapping, "date_format") {
-        cfg.date_format = df;
+    if let Some(format) = block.text("date_format")? {
+        cfg.date_format = format;
     }
-    if let Some(cf) = get_string(mapping, "currency_format") {
-        cfg.currency_format = match cf.as_str() {
+    if let Some(format) = block.text("currency_format")? {
+        cfg.currency_format = match format.as_str() {
             "decimal" => CurrencyFormat::Decimal,
             "integer_cents" => CurrencyFormat::IntegerCents,
-            _ => {
-                return Err(DatjitError::parse(
-                    "generation",
-                    format!("unknown currency_format: {cf}"),
-                ));
-            }
+            _ => return Err(block.error(format!("unknown currency_format: {format}"))),
         };
     }
-    if let Some(llm_val) = mapping.get(yaml_key("llm")) {
-        cfg.llm = Some(parse_llm_config(llm_val)?);
+    if let Some(llm) = block.get("llm") {
+        cfg.llm = Some(parse_llm_config(llm)?);
     }
-
     Ok(cfg)
 }
 
 fn parse_llm_config(value: &YamlValue) -> Result<LlmConfig, DatjitError> {
-    let mapping = value
-        .as_mapping()
-        .ok_or_else(|| DatjitError::parse("generation.llm", "expected mapping"))?;
-
+    let block = Block::open(
+        value,
+        "generation.llm",
+        &[
+            "provider",
+            "endpoint",
+            "model",
+            "api_key",
+            "temperature",
+            "timeout_secs",
+            "max_tokens",
+        ],
+    )?;
     Ok(LlmConfig {
-        provider: get_string(mapping, "provider"),
-        endpoint: get_string(mapping, "endpoint"),
-        model: get_string(mapping, "model"),
-        api_key: get_string(mapping, "api_key"),
-        temperature: mapping
-            .get(yaml_key("temperature"))
-            .and_then(|v| v.as_f64()),
-        timeout_secs: mapping
-            .get(yaml_key("timeout_secs"))
-            .and_then(|v| v.as_u64()),
-        max_tokens: mapping
-            .get(yaml_key("max_tokens"))
-            .and_then(|v| v.as_u64())
-            .map(|n| n as usize),
+        provider: block.text("provider")?,
+        endpoint: block.text("endpoint")?,
+        model: block.text("model")?,
+        api_key: block.text("api_key")?,
+        temperature: block.number("temperature")?,
+        timeout_secs: block.integer("timeout_secs")?,
+        max_tokens: block.size("max_tokens")?,
     })
 }
 
 fn parse_enums(value: &YamlValue) -> Result<IndexMap<String, EnumDef>, DatjitError> {
-    let mapping = value
-        .as_mapping()
-        .ok_or_else(|| DatjitError::parse("enums", "expected mapping"))?;
-
     let mut result = IndexMap::new();
-    for (k, v) in mapping {
-        let name = k
-            .as_str()
-            .ok_or_else(|| DatjitError::parse("enums", "expected string key"))?;
-
-        let variants = if let Some(seq) = v.as_sequence() {
-            parse_enum_variants(seq)?
-        } else {
-            return Err(DatjitError::parse(
-                "enums",
-                format!("expected sequence for enum {name}"),
-            ));
-        };
-
-        result.insert(
-            name.to_string(),
-            EnumDef {
-                name: name.to_string(),
-                variants,
-            },
-        );
+    for (name, variants) in entries(value, "enums")? {
+        let at = format!("enums.{name}");
+        let variants = variants
+            .as_sequence()
+            .ok_or_else(|| DatjitError::parse(at.as_str(), "expected a list of values"))?
+            .iter()
+            .map(|variant| parse_enum_variant(variant, &at))
+            .collect::<Result<_, _>>()?;
+        let name = name.to_string();
+        result.insert(name.clone(), EnumDef { name, variants });
     }
     Ok(result)
 }
 
-fn parse_enum_variants(seq: &[YamlValue]) -> Result<Vec<EnumVariant>, DatjitError> {
-    let mut variants = Vec::new();
-    for item in seq {
-        if let Some(s) = yaml_scalar_to_string(item) {
-            variants.push(EnumVariant::simple(s));
-        } else if let Some(mapping) = item.as_mapping() {
-            let value = get_scalar_string(mapping, "value")
-                .ok_or_else(|| DatjitError::parse("enum", "weighted variant missing 'value'"))?;
-            let label = get_string(mapping, "label");
-            let weight = mapping.get(yaml_key("weight")).and_then(|v| v.as_f64());
-            let description = get_string(mapping, "description");
-            variants.push(EnumVariant {
-                value,
-                label,
-                weight,
-                description,
-            });
-        } else {
-            return Err(DatjitError::parse("enum", "invalid variant format"));
-        }
+fn parse_enum_variant(value: &YamlValue, at: &str) -> Result<EnumVariant, DatjitError> {
+    if let Some(value) = scalar_text(value) {
+        return Ok(EnumVariant::simple(value));
     }
-    Ok(variants)
+    let block = Block::open(value, at, &["value", "label", "weight", "description"])?;
+    Ok(EnumVariant {
+        value: block.required_text("value")?,
+        label: block.text("label")?,
+        weight: block.number("weight")?,
+        description: block.text("description")?,
+    })
 }
 
 fn parse_types(value: &YamlValue) -> Result<IndexMap<String, TypeDef>, DatjitError> {
-    let mapping = value
-        .as_mapping()
-        .ok_or_else(|| DatjitError::parse("types", "expected mapping"))?;
-
     let mut result = IndexMap::new();
-    for (k, v) in mapping {
-        let name = k
-            .as_str()
-            .ok_or_else(|| DatjitError::parse("types", "expected string key"))?;
-
-        let fields_mapping = v.as_mapping().ok_or_else(|| {
-            DatjitError::parse("types", format!("expected mapping for type {name}"))
-        })?;
-
-        let fields = parse_fields(fields_mapping)?;
-
-        result.insert(
-            name.to_string(),
-            TypeDef {
-                name: name.to_string(),
-                fields,
-            },
-        );
+    for (name, body) in entries(value, "types")? {
+        let mut fields = IndexMap::new();
+        for (field, spec) in entries(body, &format!("types.{name}"))? {
+            fields.insert(field.to_string(), parse_field(field, spec)?);
+        }
+        let name = name.to_string();
+        result.insert(name.clone(), TypeDef { name, fields });
     }
     Ok(result)
 }
 
 fn parse_entities(value: &YamlValue) -> Result<IndexMap<String, Entity>, DatjitError> {
-    let mapping = value
-        .as_mapping()
-        .ok_or_else(|| DatjitError::parse("entities", "expected mapping"))?;
-
     let mut result = IndexMap::new();
-    for (k, v) in mapping {
-        let name = k
-            .as_str()
-            .ok_or_else(|| DatjitError::parse("entities", "expected string key"))?;
-
-        let entity_mapping = v.as_mapping().ok_or_else(|| {
-            DatjitError::parse("entities", format!("expected mapping for entity {name}"))
-        })?;
-
+    for (name, body) in entries(value, "entities")? {
+        let at = format!("entities.{name}");
         let mut entity = Entity::new(name);
-
-        // Parse _meta (entity-level decorators)
-        if let Some(meta_val) = entity_mapping.get(yaml_key("_meta")) {
-            if let Some(meta_str) = meta_val.as_str() {
-                let (_, dec_strs) = split_type_and_decorators_checked(&format!("_ {meta_str}"))
-                    .map_err(|e| {
-                        DatjitError::parse(format!("entities.{name}._meta"), e.to_string())
-                    })?;
-                entity.meta = parse_decorators(&dec_strs).map_err(|e| {
-                    DatjitError::parse(format!("entities.{name}._meta"), e.to_string())
-                })?;
+        for (key, spec) in entries(body, &at)? {
+            let is_block = matches!(key, "_meta" | "_coherence" | "_triggers" | "_indexes");
+            if is_block && spec.is_null() {
+                continue;
             }
-        }
-
-        // Parse _coherence
-        if let Some(coh_val) = entity_mapping.get(yaml_key("_coherence")) {
-            if let Some(coh_mapping) = coh_val.as_mapping() {
-                for (gk, gv) in coh_mapping {
-                    let group_name = gk.as_str().unwrap_or("").to_string();
-                    let fields: Vec<String> = gv
-                        .as_sequence()
-                        .map(|seq| {
-                            seq.iter()
-                                .filter_map(|v| v.as_str().map(String::from))
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    entity.coherence_groups.insert(group_name, fields);
+            let at = format!("{at}.{key}");
+            match key {
+                "_meta" => entity.meta = parse_meta(spec, &at)?,
+                "_coherence" => {
+                    let groups = Block::open_any(spec, at.as_str())?;
+                    for (group, _) in entries(spec, &at)? {
+                        let members = groups.texts(group)?.unwrap_or_default();
+                        entity.coherence_groups.insert(group.to_string(), members);
+                    }
+                }
+                "_triggers" => entity.triggers = parse_triggers(spec, &at)?,
+                "_indexes" => entity.indexes = parse_indexes(name, spec)?,
+                field => {
+                    entity
+                        .fields
+                        .insert(field.to_string(), parse_field(field, spec)?);
                 }
             }
         }
-
-        // Parse _triggers
-        if let Some(trig_val) = entity_mapping.get(yaml_key("_triggers")) {
-            entity.triggers = parse_triggers(trig_val)?;
-        }
-
-        // Parse _indexes
-        if let Some(idx_val) = entity_mapping.get(yaml_key("_indexes")) {
-            entity.indexes = parse_indexes(name, idx_val)?;
-        }
-
-        // Parse fields (skip reserved underscore metadata keys)
-        let fields = parse_fields_excluding(
-            entity_mapping,
-            &["_meta", "_coherence", "_triggers", "_indexes"],
-        )?;
-        entity.fields = fields;
-
         result.insert(name.to_string(), entity);
     }
     Ok(result)
 }
 
-fn parse_fields(mapping: &serde_yaml::Mapping) -> Result<IndexMap<String, Field>, DatjitError> {
-    parse_fields_excluding(mapping, &[])
+fn parse_meta(value: &YamlValue, at: &str) -> Result<Vec<Decorator>, DatjitError> {
+    let error = |message: String| DatjitError::parse(at, message);
+    let text = value
+        .as_str()
+        .ok_or_else(|| error("expected a string of decorators".into()))?;
+    let (rest, decorators) =
+        split_type_and_decorators_checked(text).map_err(|e| error(e.to_string()))?;
+    if !rest.is_empty() {
+        return Err(error(format!("expected only decorators, found {rest:?}")));
+    }
+    parse_decorators(&decorators).map_err(|e| error(e.to_string()))
 }
 
-fn parse_fields_excluding(
-    mapping: &serde_yaml::Mapping,
-    exclude: &[&str],
-) -> Result<IndexMap<String, Field>, DatjitError> {
-    let mut fields = IndexMap::new();
+/// Parse a field from its string form (`type @decorators`) or its mapping form.
+fn parse_field(name: &str, value: &YamlValue) -> Result<Field, DatjitError> {
+    let at = format!("field.{name}");
+    let block = if value.is_mapping() {
+        Some(Block::open(
+            value,
+            at.as_str(),
+            &[
+                "type",
+                "label",
+                "description",
+                "default_chain",
+                "when",
+                "fallback",
+                "compute",
+            ],
+        )?)
+    } else {
+        None
+    };
+    let spec = match (&block, value.as_str()) {
+        (Some(block), _) => block.required_text("type")?,
+        (None, Some(spec)) => spec.to_string(),
+        (None, None) => return Err(DatjitError::parse(at, "expected string or mapping")),
+    };
 
-    for (k, v) in mapping {
-        let name = k
-            .as_str()
-            .ok_or_else(|| DatjitError::parse("field", "expected string key"))?;
+    let located = |e: DatjitError| DatjitError::parse(at.as_str(), e.to_string());
+    let (type_str, decorators) = split_type_and_decorators_checked(&spec).map_err(located)?;
+    let mut field = Field::new(name, parse_type(&type_str).map_err(located)?);
+    field.decorators = if holds_text(&field.type_expr) {
+        parse_text_field_decorators(&decorators)
+    } else {
+        parse_decorators(&decorators)
+    }
+    .map_err(located)?;
 
-        if exclude.contains(&name) {
-            continue;
-        }
+    if let Some(block) = block {
+        field.label = block.text("label")?;
+        field.description = block.text("description")?;
+        let ty = &field.type_expr;
+        field.decorators.extend(parse_default_chain(&block, ty)?);
+        field.decorators.extend(parse_compute(&block, ty)?);
+    }
+    Ok(field)
+}
 
-        // Accept both string format ("type @decorators") and mapping format
-        // ({ type: "type @decorators", label: "...", description: "..." })
-        let (field_str, label, description) = if let Some(s) = v.as_str() {
-            (s.to_string(), None, None)
-        } else if let Some(mapping) = v.as_mapping() {
-            let type_val = get_string(mapping, "type").ok_or_else(|| {
-                DatjitError::parse(
-                    "field",
-                    format!("mapping format for field {name} requires 'type' key"),
-                )
-            })?;
-            let label = get_string(mapping, "label");
-            let description = get_string(mapping, "description");
-            (type_val, label, description)
-        } else {
-            return Err(DatjitError::parse(
-                "field",
-                format!("expected string or mapping for field {name}"),
-            ));
+/// Parse the expression for a value of type `ty`. A field that holds text takes numbers as
+/// they are written, so that `"007"`, `"1.50"` and `"555-1234"` are not calculated.
+fn parse_value(text: &str, ty: Option<&TypeExpr>) -> Result<Expression, DatjitError> {
+    let has_syntax = |c: char| c.is_alphabetic() || "_'\"[]".contains(c);
+    let source = text.trim();
+    let is_number = source.starts_with(|c: char| c.is_ascii_digit() || "+-.".contains(c))
+        && source.parse::<f64>().is_ok_and(f64::is_finite);
+    if ty.is_some_and(holds_text) && (is_number || !source.contains(has_syntax)) {
+        return Ok(Expression::Literal(LiteralValue::String(text.into())));
+    }
+    parse_expr(source)
+}
+
+fn parse_default_chain(block: &Block, ty: &TypeExpr) -> Result<Option<Decorator>, DatjitError> {
+    let Some(sources) = block.texts("default_chain")? else {
+        return match ["when", "fallback"].into_iter().find(|key| block.has(key)) {
+            Some(key) => Err(block.error(format!("'{key}' needs a default_chain"))),
+            None => Ok(None),
         };
-
-        let (type_str, decorator_strs) = split_type_and_decorators_checked(&field_str)
-            .map_err(|e| DatjitError::parse(format!("field.{name}"), e.to_string()))?;
-
-        let type_expr = parse_type(&type_str)
-            .map_err(|e| DatjitError::parse(format!("field.{name}"), e.to_string()))?;
-
-        let mut decorators = parse_decorators(&decorator_strs)
-            .map_err(|e| DatjitError::parse(format!("field.{name}"), e.to_string()))?;
-
-        // Parse default_chain and compute from mapping format
-        if let Some(mapping) = v.as_mapping() {
-            if let Some(chain) = parse_default_chain_from_mapping(mapping)? {
-                decorators.push(chain);
-            }
-            if let Some(compute) = parse_compute_from_mapping(mapping)? {
-                decorators.push(compute);
-            }
-        }
-
-        fields.insert(
-            name.to_string(),
-            Field {
-                name: name.to_string(),
-                type_expr,
-                decorators,
-                label,
-                description,
-                discriminator: None,
-                discriminator_for: None,
-            },
-        );
+    };
+    if sources.is_empty() {
+        return Err(block.error("default_chain needs at least one source"));
     }
-
-    Ok(fields)
+    let when = block.text("when")?;
+    let fallback = block.text("fallback")?;
+    Ok(Some(Decorator::DefaultChain {
+        sources: sources.iter().map(|s| FieldPath::parse(s)).collect(),
+        when: when.map(|text| parse_expr(text.trim())).transpose()?,
+        fallback: fallback
+            .map(|text| parse_value(&text, Some(ty)))
+            .transpose()?,
+    }))
 }
 
-fn parse_rules(value: &YamlValue) -> Result<Vec<Rule>, DatjitError> {
-    let seq = value
-        .as_sequence()
-        .ok_or_else(|| DatjitError::parse("rules", "expected sequence"))?;
-
-    let mut rules = Vec::new();
-    for item in seq {
-        if let Some(s) = item.as_str() {
-            let rule = parse_rule_string(s)?;
-            rules.push(rule);
-        } else if let Some(mapping) = item.as_mapping() {
-            if mapping.contains_key(yaml_key("cross_row")) {
-                let rule = parse_cross_row_rule(mapping)?;
-                rules.push(rule);
-            } else if mapping.contains_key(yaml_key("when"))
-                || mapping.contains_key(yaml_key("assert"))
-            {
-                let rule = parse_mapping_rule(mapping)?;
-                rules.push(rule);
-            } else {
-                return Err(DatjitError::parse(
-                    "rules",
-                    "mapping rule must contain 'assert', 'when', or 'cross_row'",
-                ));
+fn parse_compute(block: &Block, ty: &TypeExpr) -> Result<Option<Decorator>, DatjitError> {
+    let Some(items) = block.list("compute")? else {
+        return Ok(None);
+    };
+    if items.is_empty() {
+        return Err(block.error("compute needs at least one branch"));
+    }
+    let mut branches = Vec::with_capacity(items.len());
+    for (i, item) in items.iter().enumerate() {
+        let branch = Block::open(item, block.at("compute"), &["when", "value", "else"])?;
+        let result = |key: &str| {
+            if !branch.has(key) {
+                return Err(branch.error(format!("branch must have '{key}'")));
             }
+            let text = branch.text(key)?.unwrap_or_else(|| "null".into());
+            parse_value(&text, Some(ty))
+        };
+        if !branch.has("else") {
+            let when = branch
+                .text("when")?
+                .ok_or_else(|| branch.error("branch must have 'when' or 'else'"))?;
+            branches.push(ComputeBranch {
+                when: Some(parse_expr(when.trim())?),
+                value: result("value")?,
+            });
+        } else if branch.has("when") || branch.has("value") {
+            return Err(branch.error("'else' cannot be combined with 'when' or 'value'"));
+        } else if i + 1 < items.len() {
+            return Err(branch.error("'else' must be the last branch"));
         } else {
-            return Err(DatjitError::parse(
-                "rules",
-                "rule entry must be a string or mapping",
-            ));
+            branches.push(ComputeBranch {
+                when: None,
+                value: result("else")?,
+            });
         }
     }
-    Ok(rules)
+    Ok(Some(Decorator::Compute(branches)))
 }
 
-fn parse_rule_string(input: &str) -> Result<Rule, DatjitError> {
-    let input = input.trim();
-    let (expr_str, modifier) = strip_trailing_rule_modifier(input)?;
-    let expression = parse_rule_expr(expr_str)?;
-
-    Ok(Rule {
-        expression,
-        modifier,
-        message: None,
-        raw_expr: Some(expr_str.to_string()),
-    })
+fn parse_rule(value: &YamlValue, entities: &IndexMap<String, Entity>) -> Result<Rule, DatjitError> {
+    if let Some(text) = value.as_str() {
+        let (source, modifier) = strip_trailing_rule_modifier(text.trim())?;
+        return Ok(Rule {
+            expression: parse_rule_expr(source)?,
+            modifier,
+            message: None,
+            raw_expr: Some(source.to_string()),
+        });
+    }
+    if !value.is_mapping() {
+        return Err(DatjitError::parse(
+            "rules",
+            "rule entry must be a string or mapping",
+        ));
+    }
+    if value.get("cross_row").is_some() {
+        let rule = Block::open(value, "rule", &["cross_row"])?;
+        return match rule.get("cross_row") {
+            Some(body) => parse_cross_row_rule(body, entities),
+            None => Err(rule.error("cross_row is empty")),
+        };
+    }
+    parse_mapping_rule(value)
 }
 
 /// Strip a trailing rule modifier (`@strict`, `@warn`, `@probability(p)`) only
@@ -635,726 +559,129 @@ fn strip_trailing_rule_modifier(input: &str) -> Result<(&str, RuleModifier), Dat
                 "unterminated @probability() modifier",
             ));
         };
-        let prob_str = inner.trim();
-        let prob: f64 = prob_str
-            .parse()
-            .map_err(|_| DatjitError::parse("rule", format!("invalid probability: {prob_str}")))?;
-        return Ok((prefix, RuleModifier::Probability(prob)));
+        return Ok((prefix, RuleModifier::Probability(parse_probability(inner)?)));
     }
 
-    Ok((input, RuleModifier::default()))
-}
-
-fn parse_rule_expr(expr_str: &str) -> Result<RuleExpression, DatjitError> {
-    if let Some(rest) = expr_str.strip_prefix("if ") {
-        if let Some(then_idx) = rest.find(" then ") {
-            let condition_str = &rest[..then_idx];
-            let then_str = &rest[then_idx + 6..];
-            if let (Ok(cond), Ok(then)) =
-                (parse_comparison(condition_str), parse_comparison(then_str))
-            {
-                return Ok(RuleExpression::Conditional {
-                    condition: Box::new(cond),
-                    then: Box::new(then),
-                });
-            }
-            return Ok(RuleExpression::Expr(expr_str.to_string()));
-        }
-        return Err(DatjitError::parse("rule", "conditional missing 'then'"));
-    }
-
-    if expr_str.starts_with("unique(") && expr_str.ends_with(')') {
-        let inner = &expr_str[7..expr_str.len() - 1];
-        let paths: Vec<FieldPath> = inner
-            .split(',')
-            .map(|s| FieldPath::parse(s.trim()))
-            .collect();
-        return Ok(RuleExpression::UniqueComposite(paths));
-    }
-
-    if expr_str.starts_with("count(") {
-        if let Some(close_paren) = expr_str.find(')') {
-            let path_str = &expr_str[6..close_paren];
-            let rest = expr_str[close_paren + 1..].trim();
-            if let Ok((op, value)) = parse_op_and_operand(rest) {
-                return Ok(RuleExpression::CountConstraint {
-                    path: FieldPath::parse(path_str),
-                    op,
-                    value,
-                });
-            }
-        }
-    }
-
-    if let Ok(cmp) = parse_comparison(expr_str) {
-        return Ok(cmp);
-    }
-
-    // Fall back to general expression rule (validated in `validate_document` via `expr::parse_expr`)
-    Ok(RuleExpression::Expr(expr_str.to_string()))
-}
-
-fn parse_comparison(input: &str) -> Result<RuleExpression, DatjitError> {
-    let input = input.trim();
-
-    let (idx, op_len, op) = find_top_level_comp_op(input).ok_or_else(|| {
-        DatjitError::parse("rule", format!("cannot parse rule expression: {input}"))
-    })?;
-
-    let left = input[..idx].trim();
-    let right = input[idx + op_len..].trim();
-
-    if !is_valid_dotted_path(left) {
-        return Err(DatjitError::parse(
-            "rule",
-            format!("left-hand side is not a simple field path: {left}"),
-        ));
-    }
-
-    let right_operand = try_parse_rule_operand(right).ok_or_else(|| {
-        DatjitError::parse(
-            "rule",
-            format!("right-hand side is not a simple operand: {right}"),
-        )
-    })?;
-
-    Ok(RuleExpression::Comparison {
-        left: FieldPath::parse(left),
-        op,
-        right: right_operand,
-    })
-}
-
-fn find_top_level_comp_op(input: &str) -> Option<(usize, usize, CompOp)> {
-    let bytes = input.as_bytes();
-    let mut in_quote: Option<char> = None;
-    let mut escaped = false;
-    let mut depth = 0i32;
-
-    for (i, ch) in input.char_indices() {
-        if let Some(q) = in_quote {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == q {
-                in_quote = None;
-            }
-            continue;
-        }
-        match ch {
-            '"' | '\'' => in_quote = Some(ch),
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => depth -= 1,
-            _ if depth == 0 => {
-                let rem = &input[i..];
-                if rem.starts_with("==") {
-                    return Some((i, 2, CompOp::Eq));
-                }
-                if rem.starts_with("!=") {
-                    return Some((i, 2, CompOp::Neq));
-                }
-                if rem.starts_with(">=") {
-                    return Some((i, 2, CompOp::Gte));
-                }
-                if rem.starts_with("<=") {
-                    return Some((i, 2, CompOp::Lte));
-                }
-                if ch == '>' && bytes.get(i + 1) != Some(&b'=') {
-                    return Some((i, 1, CompOp::Gt));
-                }
-                if ch == '<' && bytes.get(i + 1) != Some(&b'=') {
-                    return Some((i, 1, CompOp::Lt));
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-fn is_valid_dotted_path(s: &str) -> bool {
-    !s.is_empty()
-        && s.split('.').all(|seg| {
-            !seg.is_empty()
-                && seg.chars().enumerate().all(|(i, c)| {
-                    c == '_' || c.is_ascii_alphabetic() || (i > 0 && c.is_ascii_digit())
-                })
-        })
-}
-
-fn parse_op_and_operand(input: &str) -> Result<(CompOp, RuleOperand), DatjitError> {
-    let input = input.trim();
-    let ops = [">=", "<=", "==", "!=", ">", "<", "in"];
-    for op_str in ops {
-        if let Some(stripped) = input.strip_prefix(op_str) {
-            let rest = stripped.trim();
-            let op = match op_str {
-                "==" => CompOp::Eq,
-                "!=" => CompOp::Neq,
-                ">=" => CompOp::Gte,
-                "<=" => CompOp::Lte,
-                ">" => CompOp::Gt,
-                "<" => CompOp::Lt,
-                "in" => CompOp::In,
-                _ => unreachable!(),
-            };
-            let operand = try_parse_rule_operand(rest).ok_or_else(|| {
-                DatjitError::parse("rule", format!("invalid rule operand: {rest}"))
-            })?;
-            return Ok((op, operand));
-        }
-    }
     Err(DatjitError::parse(
         "rule",
-        format!("cannot parse operator in: {input}"),
+        format!("unknown rule modifier {tail} (expected @strict, @warn or @probability(p))"),
     ))
 }
 
-fn try_parse_rule_operand(input: &str) -> Option<RuleOperand> {
-    let input = input.trim();
-    if input.is_empty() {
-        return None;
-    }
-    if input == "null" {
-        return Some(RuleOperand::Null);
-    }
-    if input == "true" {
-        return Some(RuleOperand::Bool(true));
-    }
-    if input == "false" {
-        return Some(RuleOperand::Bool(false));
-    }
-    if let Ok(n) = input.parse::<i64>() {
-        return Some(RuleOperand::Int(n));
-    }
-    if let Ok(f) = input.parse::<f64>() {
-        if f.is_finite() {
-            return Some(RuleOperand::Float(f));
-        }
-    }
-    if is_single_quoted_string_literal(input) {
-        return Some(RuleOperand::String(input[1..input.len() - 1].to_string()));
-    }
-    if let Some((lo_s, hi_s)) = input.split_once("..") {
-        if let (Ok(lo), Ok(hi)) = (lo_s.trim().parse::<i64>(), hi_s.trim().parse::<i64>()) {
-            return Some(RuleOperand::Range(lo, hi));
-        }
-    }
-    if is_valid_dotted_path(input) {
-        return Some(RuleOperand::FieldPath(FieldPath::parse(input)));
-    }
-    None
+fn parse_probability(text: &str) -> Result<f64, DatjitError> {
+    text.trim()
+        .parse()
+        .map_err(|_| DatjitError::parse("rule", format!("invalid probability: {text}")))
 }
 
-fn is_single_quoted_string_literal(s: &str) -> bool {
-    let mut chars = s.chars();
-    let Some(quote) = chars.next() else {
-        return false;
-    };
-    if quote != '"' && quote != '\'' {
-        return false;
+/// Classify a rule source. Its condition is parsed later, by [`Rule::condition`], so that
+/// syntax errors are reported by `validate_document` together with the rule number.
+fn parse_rule_expr(source: &str) -> Result<RuleExpression, DatjitError> {
+    if source.starts_with("if ") && normalize_if_then(source).is_none() {
+        return Err(DatjitError::parse("rule", "conditional missing 'then'"));
     }
-    let last_idx = s.len() - quote.len_utf8();
-    if !s.ends_with(quote) || s.len() < 2 {
-        return false;
-    }
-    let mut escaped = false;
-    for (idx, ch) in s.char_indices().skip(1) {
-        if escaped {
-            escaped = false;
-        } else if ch == '\\' {
-            escaped = true;
-        } else if ch == quote {
-            return idx == last_idx;
-        }
-    }
-    false
-}
-
-fn parse_tools(value: &YamlValue) -> Result<IndexMap<String, ToolOverrides>, DatjitError> {
-    let mapping = value
-        .as_mapping()
-        .ok_or_else(|| DatjitError::parse("tools", "expected mapping"))?;
-
-    let mut result = IndexMap::new();
-    for (k, v) in mapping {
-        let name = k
-            .as_str()
-            .ok_or_else(|| DatjitError::parse("tools", "expected string key"))?;
-
-        let tool_mapping = v
-            .as_mapping()
-            .ok_or_else(|| DatjitError::parse("tools", format!("expected mapping for {name}")))?;
-
-        let overrides = ToolOverrides {
-            list: parse_list_override(tool_mapping)?,
-            create: parse_mutation_override(tool_mapping, "create")?,
-            update: parse_mutation_override(tool_mapping, "update")?,
-            delete: parse_delete_override(tool_mapping)?,
-        };
-
-        result.insert(name.to_string(), overrides);
-    }
-    Ok(result)
-}
-
-fn parse_list_override(mapping: &serde_yaml::Mapping) -> Result<Option<ListOverride>, DatjitError> {
-    let list_val = match mapping.get(yaml_key("list")) {
-        Some(v) => v,
-        None => return Ok(None),
-    };
-
-    let list_mapping = list_val
-        .as_mapping()
-        .ok_or_else(|| DatjitError::parse("tools", "expected mapping for list"))?;
-
-    Ok(Some(ListOverride {
-        filters: list_mapping
-            .get(yaml_key("filters"))
-            .and_then(|v| v.as_sequence())
-            .map(|seq| {
-                seq.iter()
-                    .filter_map(|v| v.as_str().map(String::from))
-                    .collect()
-            }),
-        sorts: list_mapping
-            .get(yaml_key("sorts"))
-            .and_then(|v| v.as_sequence())
-            .map(|seq| {
-                seq.iter()
-                    .filter_map(|v| v.as_str().map(String::from))
-                    .collect()
-            }),
-        page_size: list_mapping
-            .get(yaml_key("page_size"))
-            .and_then(|v| v.as_u64())
-            .map(|n| n as usize),
-        max_page_size: list_mapping
-            .get(yaml_key("max_page_size"))
-            .and_then(|v| v.as_u64())
-            .map(|n| n as usize),
-    }))
-}
-
-fn parse_mutation_override(
-    mapping: &serde_yaml::Mapping,
-    key: &str,
-) -> Result<Option<MutationOverride>, DatjitError> {
-    let val = match mapping.get(yaml_key(key)) {
-        Some(v) => v,
-        None => return Ok(None),
-    };
-
-    if val.as_str() == Some("disabled") {
-        return Ok(Some(MutationOverride {
-            disabled: true,
-            required: None,
-            optional: None,
-            mutable: None,
-            immutable: None,
-            defaults: None,
-        }));
-    }
-
-    let m = val
-        .as_mapping()
-        .ok_or_else(|| DatjitError::parse("tools", format!("expected mapping for {key}")))?;
-
-    fn get_string_vec(m: &serde_yaml::Mapping, key: &str) -> Option<Vec<String>> {
-        m.get(YamlValue::String(key.into()))
-            .and_then(|v| v.as_sequence())
-            .map(|seq| {
-                seq.iter()
-                    .filter_map(|v| v.as_str().map(String::from))
-                    .collect()
-            })
-    }
-
-    Ok(Some(MutationOverride {
-        disabled: false,
-        required: get_string_vec(m, "required"),
-        optional: get_string_vec(m, "optional"),
-        mutable: get_string_vec(m, "mutable"),
-        immutable: get_string_vec(m, "immutable"),
-        defaults: m
-            .get(yaml_key("defaults"))
-            .and_then(|v| v.as_mapping())
-            .map(|dm| {
-                dm.iter()
-                    .filter_map(|(k, v)| Some((k.as_str()?.to_string(), v.as_str()?.to_string())))
-                    .collect()
-            }),
-    }))
-}
-
-fn parse_delete_override(
-    mapping: &serde_yaml::Mapping,
-) -> Result<Option<DeleteOverride>, DatjitError> {
-    let val = match mapping.get(yaml_key("delete")) {
-        Some(v) => v,
-        None => return Ok(None),
-    };
-
-    if val.as_str() == Some("disabled") {
-        return Ok(Some(DeleteOverride {
-            disabled: true,
-            strategy: None,
-        }));
-    }
-
-    let m = val
-        .as_mapping()
-        .ok_or_else(|| DatjitError::parse("tools", "expected mapping for delete"))?;
-
-    let strategy = match get_string(m, "strategy").as_deref() {
-        None => None,
-        Some("soft") => Some(DeleteStrategy::Soft),
-        Some("hard") => Some(DeleteStrategy::Hard),
-        Some(other) => {
-            return Err(DatjitError::parse(
-                "tools",
-                format!("unknown delete strategy: {other:?} (expected soft|hard)"),
-            ));
-        }
-    };
-
-    Ok(Some(DeleteOverride {
-        disabled: false,
-        strategy,
-    }))
-}
-
-// --- GL String business rules parsers ---
-
-fn parse_triggers(value: &YamlValue) -> Result<Vec<Trigger>, DatjitError> {
-    let seq = value
-        .as_sequence()
-        .ok_or_else(|| DatjitError::parse("_triggers", "expected sequence"))?;
-
-    let mut triggers = Vec::new();
-    for item in seq {
-        let mapping = item
-            .as_mapping()
-            .ok_or_else(|| DatjitError::parse("_triggers", "expected mapping for trigger"))?;
-
-        let on = if let Some(on_val) = mapping.get(yaml_key("on")) {
-            if let Some(s) = on_val.as_str() {
-                vec![s.to_string()]
-            } else if let Some(seq) = on_val.as_sequence() {
-                seq.iter()
-                    .filter_map(|v| v.as_str().map(String::from))
-                    .collect()
-            } else {
-                return Err(DatjitError::parse(
-                    "_triggers",
-                    "on must be a string or list",
-                ));
-            }
-        } else {
-            return Err(DatjitError::parse("_triggers", "trigger missing 'on'"));
-        };
-
-        let recompute = mapping
-            .get(yaml_key("recompute"))
-            .and_then(|v| v.as_sequence())
-            .map(|seq| {
-                seq.iter()
-                    .filter_map(|v| v.as_str().map(String::from))
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let validate = mapping
-            .get(yaml_key("validate"))
-            .and_then(|v| v.as_sequence())
-            .map(|seq| {
-                seq.iter()
-                    .filter_map(|v| v.as_str().map(String::from))
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        triggers.push(Trigger {
-            on,
-            recompute,
-            validate,
-        });
-    }
-    Ok(triggers)
-}
-
-fn parse_mcp_tools(value: &YamlValue) -> Result<IndexMap<String, McpToolDef>, DatjitError> {
-    let mapping = value
-        .as_mapping()
-        .ok_or_else(|| DatjitError::parse("mcp_tools", "expected mapping"))?;
-
-    let mut result = IndexMap::new();
-    for (k, v) in mapping {
-        let name = k
-            .as_str()
-            .ok_or_else(|| DatjitError::parse("mcp_tools", "expected string key"))?;
-
-        let tool_mapping = v.as_mapping().ok_or_else(|| {
-            DatjitError::parse("mcp_tools", format!("expected mapping for {name}"))
-        })?;
-
-        let description = get_string(tool_mapping, "description").unwrap_or_default();
-
-        let input = tool_mapping
-            .get(yaml_key("input"))
-            .and_then(|v| v.as_mapping())
-            .map(|m| {
-                m.iter()
-                    .filter_map(|(k, v)| Some((k.as_str()?.to_string(), v.as_str()?.to_string())))
-                    .collect::<IndexMap<String, String>>()
-            })
-            .unwrap_or_default();
-
-        let output = tool_mapping
-            .get(yaml_key("output"))
-            .and_then(|v| v.as_mapping())
-            .map(|m| {
-                m.iter()
-                    .filter_map(|(k, v)| Some((k.as_str()?.to_string(), v.as_str()?.to_string())))
-                    .collect::<IndexMap<String, String>>()
-            })
-            .unwrap_or_default();
-
-        let kind = match get_string(tool_mapping, "kind").as_deref() {
-            None | Some("action") => McpToolKind::Action,
-            Some("lookup") => McpToolKind::Lookup,
-            Some("validation") => McpToolKind::Validation,
-            Some("dropdown") => McpToolKind::Dropdown,
-            Some(other) => {
-                return Err(DatjitError::parse(
-                    "mcp_tools",
-                    format!(
-                        "unknown kind for {name}: {other:?} (expected lookup|validation|dropdown|action)"
-                    ),
-                ));
-            }
-        };
-
-        result.insert(
-            name.to_string(),
-            McpToolDef {
-                name: name.to_string(),
-                description,
-                input,
-                output,
-                kind,
-            },
-        );
-    }
-    Ok(result)
-}
-
-fn parse_default_chain_from_mapping(
-    mapping: &serde_yaml::Mapping,
-) -> Result<Option<Decorator>, DatjitError> {
-    let chain_val = match mapping.get(yaml_key("default_chain")) {
-        Some(v) => v,
-        None => return Ok(None),
-    };
-
-    let seq = chain_val
-        .as_sequence()
-        .ok_or_else(|| DatjitError::parse("default_chain", "expected sequence"))?;
-
-    let sources: Vec<FieldPath> = seq
-        .iter()
-        .filter_map(|v| v.as_str())
-        .map(FieldPath::parse)
-        .collect();
-
-    if sources.is_empty() {
-        return Err(DatjitError::parse(
-            "default_chain",
-            "at least one source required",
+    if let Some(fields) = source
+        .strip_prefix("unique(")
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        let paths = split_top_level(fields, ',')?;
+        return Ok(RuleExpression::UniqueComposite(
+            paths.iter().map(|p| FieldPath::parse(p.trim())).collect(),
         ));
     }
-
-    let when = get_string(mapping, "when")
-        .map(|s| parse_expression_string(&s))
-        .transpose()?;
-    let fallback = get_scalar_string(mapping, "fallback")
-        .map(|s| parse_expression_string(&s))
-        .transpose()?;
-
-    Ok(Some(Decorator::DefaultChain {
-        sources,
-        when,
-        fallback,
-    }))
+    Ok(RuleExpression::Expr(source.to_string()))
 }
 
-fn parse_compute_from_mapping(
-    mapping: &serde_yaml::Mapping,
-) -> Result<Option<Decorator>, DatjitError> {
-    let compute_val = match mapping.get(yaml_key("compute")) {
-        Some(v) => v,
-        None => return Ok(None),
-    };
+fn parse_mapping_rule(value: &YamlValue) -> Result<Rule, DatjitError> {
+    let block = Block::open(
+        value,
+        "rule",
+        &["when", "assert", "error", "severity", "probability"],
+    )?;
+    let assertion = block
+        .text("assert")?
+        .ok_or_else(|| block.error("mapping rule requires 'assert' or 'cross_row'"))?;
 
-    let seq = compute_val
-        .as_sequence()
-        .ok_or_else(|| DatjitError::parse("compute", "expected sequence"))?;
-
-    let mut branches = Vec::new();
-    for item in seq {
-        let branch_mapping = item
-            .as_mapping()
-            .ok_or_else(|| DatjitError::parse("compute", "expected mapping for branch"))?;
-
-        if let Some(else_val) = get_scalar_string(branch_mapping, "else") {
-            branches.push(ComputeBranch {
-                when: None,
-                value: parse_expression_string(&else_val)?,
-            });
-        } else {
-            let when_str = get_string(branch_mapping, "when").ok_or_else(|| {
-                DatjitError::parse("compute", "branch must have 'when' or 'else'")
-            })?;
-            let value_str = get_scalar_string(branch_mapping, "value")
-                .ok_or_else(|| DatjitError::parse("compute", "branch must have 'value'"))?;
-            branches.push(ComputeBranch {
-                when: Some(parse_expression_string(&when_str)?),
-                value: parse_expression_string(&value_str)?,
-            });
+    let modifier = match (block.text("severity")?, block.number("probability")?) {
+        (Some(_), Some(_)) => {
+            return Err(block.error("use either 'severity' or 'probability', not both"));
         }
-    }
-
-    if branches.is_empty() {
-        return Err(DatjitError::parse(
-            "compute",
-            "at least one branch required",
-        ));
-    }
-
-    Ok(Some(Decorator::Compute(branches)))
-}
-
-fn parse_mapping_rule(mapping: &serde_yaml::Mapping) -> Result<Rule, DatjitError> {
-    let when_str = get_string(mapping, "when");
-    let assert_str = get_string(mapping, "assert")
-        .ok_or_else(|| DatjitError::parse("rule", "mapping rule requires 'assert'"))?;
-    let error = get_string(mapping, "error");
-
-    let severity = match get_string(mapping, "severity").as_deref() {
-        Some("strict") => RuleModifier::Strict,
-        Some("warn") => RuleModifier::Warn,
-        Some(other) if other.starts_with("probability(") => {
-            let p_str = other
-                .trim_start_matches("probability(")
-                .trim_end_matches(')');
-            let p: f64 = p_str
-                .parse()
-                .map_err(|_| DatjitError::parse("rule", format!("invalid probability: {p_str}")))?;
-            RuleModifier::Probability(p)
-        }
-        Some(other) => {
-            return Err(DatjitError::parse(
-                "rule",
-                format!("unknown severity: {other}"),
-            ));
-        }
-        None => {
-            if let Some(prob_val) = mapping.get(yaml_key("probability")) {
-                let p = prob_val
-                    .as_f64()
-                    .ok_or_else(|| DatjitError::parse("rule", "probability must be a number"))?;
-                RuleModifier::Probability(p)
-            } else {
-                RuleModifier::Strict
-            }
-        }
-    };
-
-    let raw_expr = match &when_str {
-        Some(w) => format!("if {w} then {assert_str}"),
-        None => assert_str.clone(),
-    };
-
-    let expression = match &when_str {
-        Some(w) => match (parse_comparison(w), parse_comparison(&assert_str)) {
-            (Ok(condition), Ok(then)) => RuleExpression::Conditional {
-                condition: Box::new(condition),
-                then: Box::new(then),
+        (None, None) => RuleModifier::Strict,
+        (None, Some(p)) => RuleModifier::Probability(p),
+        (Some(severity), None) => match severity.as_str() {
+            "strict" => RuleModifier::Strict,
+            "warn" => RuleModifier::Warn,
+            other => match other
+                .strip_prefix("probability(")
+                .and_then(|rest| rest.strip_suffix(')'))
+            {
+                Some(p) => RuleModifier::Probability(parse_probability(p)?),
+                None => return Err(block.error(format!("unknown severity: {other}"))),
             },
-            _ => RuleExpression::Expr(raw_expr.clone()),
         },
-        None => parse_rule_expr(&assert_str)?,
     };
 
+    let (expression, source) = match block.text("when")? {
+        Some(when) => {
+            let source = format!("if {when} then {assertion}");
+            (RuleExpression::Expr(source.clone()), source)
+        }
+        None => (parse_rule_expr(assertion.trim())?, assertion),
+    };
     Ok(Rule {
         expression,
-        modifier: severity,
-        message: error,
-        raw_expr: Some(raw_expr),
+        modifier,
+        message: block.text("error")?,
+        raw_expr: Some(source),
     })
 }
 
-fn parse_cross_row_rule(mapping: &serde_yaml::Mapping) -> Result<Rule, DatjitError> {
-    let cross_row_val = mapping
-        .get(yaml_key("cross_row"))
-        .ok_or_else(|| DatjitError::parse("rule", "missing cross_row key"))?;
-
-    let cr_mapping = cross_row_val
-        .as_mapping()
-        .ok_or_else(|| DatjitError::parse("cross_row", "expected mapping"))?;
-
-    let entity = get_string(cr_mapping, "entity")
-        .ok_or_else(|| DatjitError::parse("cross_row", "missing 'entity'"))?;
-
-    let group_by = get_string(cr_mapping, "group_by");
-
-    let check_str = get_string(cr_mapping, "check")
-        .ok_or_else(|| DatjitError::parse("cross_row", "missing 'check'"))?;
-    let check = parse_expression_string(&check_str)?;
-
-    let probability = cr_mapping
-        .get(yaml_key("probability"))
-        .and_then(|v| v.as_f64());
-
-    let on_violation = if let Some(ov_val) = cr_mapping.get(yaml_key("on_violation")) {
-        let ov_mapping = ov_val
-            .as_mapping()
-            .ok_or_else(|| DatjitError::parse("cross_row", "on_violation must be a mapping"))?;
-
-        let error = get_string(ov_mapping, "error");
-
-        let set_fields = if let Some(set_val) = ov_mapping.get(yaml_key("set")) {
-            if let Some(set_mapping) = set_val.as_mapping() {
-                let mut pairs = Vec::with_capacity(set_mapping.len());
-                for (k, v) in set_mapping {
-                    if let Some(key_str) = k.as_str() {
-                        let field_path = FieldPath::parse(key_str);
-                        let raw = yaml_scalar_to_string(v).unwrap_or_else(|| "null".into());
-                        let expr = parse_expression_string(&raw)?;
-                        pairs.push((field_path, expr));
-                    }
+fn parse_cross_row_rule(
+    value: &YamlValue,
+    entities: &IndexMap<String, Entity>,
+) -> Result<Rule, DatjitError> {
+    let block = Block::open(
+        value,
+        "cross_row",
+        &["entity", "group_by", "check", "probability", "on_violation"],
+    )?;
+    let on_violation = match block.get("on_violation") {
+        None => None,
+        Some(action) => {
+            let action = Block::open(action, block.at("on_violation"), &["set", "error"])?;
+            let mut set_fields = Vec::new();
+            if let Some(set) = action.get("set") {
+                let at = action.at("set");
+                for (target, value) in entries(set, &at)? {
+                    let text = if value.is_null() {
+                        "null".into()
+                    } else {
+                        scalar_text(value).ok_or_else(|| {
+                            DatjitError::parse(at.as_str(), format!("{target}: expected a value"))
+                        })?
+                    };
+                    let target = FieldPath::parse(target);
+                    let field = match target.segments.as_slice() {
+                        [entity, field] => entities.get(entity).and_then(|e| e.fields.get(field)),
+                        _ => None,
+                    };
+                    let value = parse_value(&text, field.map(|f| &f.type_expr))?;
+                    set_fields.push((target, value));
                 }
-                pairs
-            } else {
-                vec![]
             }
-        } else {
-            vec![]
-        };
-
-        Some(ViolationAction { set_fields, error })
-    } else {
-        None
+            Some(ViolationAction {
+                set_fields,
+                error: action.text("error")?,
+            })
+        }
     };
-
     Ok(Rule {
         expression: RuleExpression::CrossRow {
-            entity,
-            group_by,
-            check,
+            entity: block.required_text("entity")?,
+            group_by: block.text("group_by")?,
+            check: parse_expr(block.required_text("check")?.trim())?,
             on_violation,
-            probability,
+            probability: block.number("probability")?,
         },
         modifier: RuleModifier::Strict,
         message: None,
@@ -1362,10 +689,162 @@ fn parse_cross_row_rule(mapping: &serde_yaml::Mapping) -> Result<Rule, DatjitErr
     })
 }
 
-/// Parse an expression string via `datjit_core::expr::parse_expr`, propagating
-/// syntax errors cleanly.
-fn parse_expression_string(input: &str) -> Result<Expression, DatjitError> {
-    expr::parse_expr(input.trim())
+fn parse_tools(value: &YamlValue) -> Result<IndexMap<String, ToolOverrides>, DatjitError> {
+    let mut result = IndexMap::new();
+    for (name, body) in entries(value, "tools")? {
+        let tools = Block::open(
+            body,
+            format!("tools.{name}"),
+            &["list", "create", "update", "delete"],
+        )?;
+        let overrides = ToolOverrides {
+            list: parse_list_override(&tools)?,
+            create: parse_mutation_override(
+                &tools,
+                "create",
+                &["required", "optional", "defaults"],
+            )?,
+            update: parse_mutation_override(&tools, "update", &["mutable", "immutable"])?,
+            delete: parse_delete_override(&tools)?,
+        };
+        result.insert(name.to_string(), overrides);
+    }
+    Ok(result)
+}
+
+fn is_disabled(value: &YamlValue) -> bool {
+    value.as_str() == Some("disabled")
+}
+
+fn parse_list_override(tools: &Block) -> Result<Option<ListOverride>, DatjitError> {
+    let Some(value) = tools.get("list") else {
+        return Ok(None);
+    };
+    if is_disabled(value) {
+        return Ok(Some(ListOverride {
+            disabled: true,
+            ..ListOverride::default()
+        }));
+    }
+    let block = Block::open(
+        value,
+        tools.at("list"),
+        &["filters", "sorts", "page_size", "max_page_size"],
+    )?;
+    let list = ListOverride {
+        disabled: false,
+        filters: block.texts("filters")?,
+        sorts: block.texts("sorts")?,
+        page_size: block.size("page_size")?,
+        max_page_size: block.size("max_page_size")?,
+    };
+    if list.page_size == Some(0) || list.max_page_size == Some(0) {
+        return Err(block.error("page sizes must be at least 1"));
+    }
+    if matches!((list.page_size, list.max_page_size), (Some(size), Some(max)) if size > max) {
+        return Err(block.error("page_size exceeds max_page_size"));
+    }
+    Ok(Some(list))
+}
+
+fn parse_mutation_override(
+    tools: &Block,
+    key: &str,
+    allowed: &[&str],
+) -> Result<Option<MutationOverride>, DatjitError> {
+    let Some(value) = tools.get(key) else {
+        return Ok(None);
+    };
+    if is_disabled(value) {
+        return Ok(Some(MutationOverride {
+            disabled: true,
+            ..MutationOverride::default()
+        }));
+    }
+    let block = Block::open(value, tools.at(key), allowed)?;
+    Ok(Some(MutationOverride {
+        disabled: false,
+        required: block.texts("required")?,
+        optional: block.texts("optional")?,
+        mutable: block.texts("mutable")?,
+        immutable: block.texts("immutable")?,
+        defaults: block.text_map("defaults")?,
+    }))
+}
+
+fn parse_delete_override(tools: &Block) -> Result<Option<DeleteOverride>, DatjitError> {
+    let Some(value) = tools.get("delete") else {
+        return Ok(None);
+    };
+    let strategy = if is_disabled(value) {
+        Some("disabled".to_string())
+    } else {
+        Block::open(value, tools.at("delete"), &["strategy"])?.text("strategy")?
+    };
+    let (disabled, strategy) = match strategy.as_deref() {
+        None => (false, None),
+        Some("disabled") => (true, None),
+        Some("soft") => (false, Some(DeleteStrategy::Soft)),
+        Some("hard") => (false, Some(DeleteStrategy::Hard)),
+        Some(other) => {
+            return Err(tools.error(format!(
+                "unknown delete strategy: {other:?} (expected soft|hard|disabled)"
+            )));
+        }
+    };
+    Ok(Some(DeleteOverride { disabled, strategy }))
+}
+
+fn parse_triggers(value: &YamlValue, at: &str) -> Result<Vec<Trigger>, DatjitError> {
+    value
+        .as_sequence()
+        .ok_or_else(|| DatjitError::parse(at, "expected a list"))?
+        .iter()
+        .map(|item| {
+            let block = Block::open(item, at, &["on", "recompute", "validate"])?;
+            let on = match block.get("on") {
+                None => return Err(block.error("trigger missing 'on'")),
+                Some(YamlValue::Sequence(_)) => block.texts("on")?.unwrap_or_default(),
+                Some(_) => block.text("on")?.into_iter().collect(),
+            };
+            Ok(Trigger {
+                on,
+                recompute: block.texts("recompute")?.unwrap_or_default(),
+                validate: block.texts("validate")?.unwrap_or_default(),
+            })
+        })
+        .collect()
+}
+
+fn parse_mcp_tools(value: &YamlValue) -> Result<IndexMap<String, McpToolDef>, DatjitError> {
+    let mut result = IndexMap::new();
+    for (name, body) in entries(value, "mcp_tools")? {
+        let block = Block::open(
+            body,
+            format!("mcp_tools.{name}"),
+            &["description", "input", "output", "kind"],
+        )?;
+        let kind = match block.text("kind")?.as_deref() {
+            None | Some("action") => McpToolKind::Action,
+            Some("lookup") => McpToolKind::Lookup,
+            Some("validation") => McpToolKind::Validation,
+            Some("dropdown") => McpToolKind::Dropdown,
+            Some(other) => {
+                return Err(block.error(format!(
+                    "unknown kind for {name}: {other:?} (expected lookup|validation|dropdown|action)"
+                )));
+            }
+        };
+        let tool = McpToolDef {
+            name: name.to_string(),
+            description: block.text("description")?.unwrap_or_default(),
+            input: block.text_map("input")?.unwrap_or_default(),
+            output: block.text_map("output")?.unwrap_or_default(),
+            kind,
+        };
+        result.insert(name.to_string(), tool);
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -1738,10 +1217,12 @@ rules:
 "#;
         let doc = YamlParser.parse(yaml).unwrap();
         assert_eq!(doc.rules.len(), 2);
-        assert!(matches!(
+        assert_eq!(
             doc.rules[0].expression,
-            RuleExpression::Conditional { .. }
-        ));
+            RuleExpression::Expr(
+                r#"if PRLine.linetype == "MATERIAL" then PRLine.glacct != null"#.into()
+            )
+        );
         assert!(matches!(
             doc.rules[1].expression,
             RuleExpression::CrossRow { .. }
@@ -2037,13 +1518,10 @@ rules:
             Some(r#"User.email != "admin@strict.com""#)
         );
         assert_eq!(doc.rules[0].modifier, RuleModifier::Strict);
-        assert!(matches!(
-            &doc.rules[0].expression,
-            RuleExpression::Comparison {
-                right: RuleOperand::String(s),
-                ..
-            } if s == "admin@strict.com"
-        ));
+        assert_eq!(
+            doc.rules[0].expression,
+            RuleExpression::Expr(r#"User.email != "admin@strict.com""#.into())
+        );
 
         // Rule 2: trailing `@warn` outside quotes stripped, `@warn` inside quotes preserved
         assert_eq!(

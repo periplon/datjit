@@ -1,9 +1,12 @@
+use std::io::{self, Write};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
 mod commands;
+mod corpus_dir;
 mod error;
+mod output;
 
 #[derive(Parser)]
 #[command(
@@ -19,7 +22,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Commands {
     /// Generate synthetic data from a DDL schema
-    Generate(commands::generate::GenerateArgs),
+    Generate(Box<commands::generate::GenerateArgs>),
     /// Parse and statically validate a DDL schema without generating data
     Validate(commands::validate::ValidateArgs),
     /// Inspect a DDL schema: print parsed summary, dependency graph, and volume plan
@@ -43,7 +46,7 @@ fn main() -> ExitCode {
     };
 
     let result = match cli.command {
-        Commands::Generate(args) => commands::generate::run(args),
+        Commands::Generate(args) => commands::generate::run(*args),
         Commands::Validate(args) => commands::validate::run(args),
         Commands::Inspect(args) => commands::inspect::run(args),
         Commands::Schema(args) => commands::schema::run(args),
@@ -56,7 +59,7 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(exit) => {
-            eprintln!("Error: {exit}");
+            let _ = writeln!(io::stderr(), "Error: {exit}");
             ExitCode::from(exit.exit_code() as u8)
         }
     }

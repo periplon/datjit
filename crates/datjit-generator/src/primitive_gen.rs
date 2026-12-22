@@ -4,10 +4,10 @@ use chrono::{DateTime, Duration, Utc};
 use rand::Rng;
 use rust_decimal::{Decimal, RoundingStrategy};
 
-use datjit_core::ports::{Clock, FixedClock};
 use datjit_core::types::PrimitiveType;
 use datjit_core::value::Value;
 
+use crate::interval::default_ints;
 use crate::rng::random_uuid_v4;
 
 const WORDS: &[&str] = &[
@@ -248,23 +248,53 @@ fn pick_word_fitting(max_len: usize, rng: &mut impl Rng) -> String {
     }
 }
 
-/// Round/rescale `d` to exact scale `scale` (clamped to `Decimal`'s max 28).
-pub fn to_exact_scale(d: Decimal, scale: u32) -> Decimal {
-    let target = scale.min(28);
-    pad_exact_scale(d.round_dp(target), target)
+/// Readable text of exactly `len` characters.
+pub(crate) fn generate_text(len: usize, rng: &mut impl Rng) -> String {
+    let text = extend_with_words(String::new(), len, rng);
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map(|c| c.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
 }
 
-/// Round/rescale a decimal range bound to exact scale `scale`, rounding inward:
-/// - `round_up == true` (lower bound): ceiling (`ToPositiveInfinity`) so scaled `lo >= original lo`
-/// - `round_up == false` (upper bound): floor (`ToNegativeInfinity`) so scaled `hi <= original hi`
-pub fn scale_decimal_bound(d: Decimal, scale: u32, round_up: bool) -> Decimal {
+/// Append words to `text` until it has `len` characters.
+pub(crate) fn extend_with_words(mut text: String, len: usize, rng: &mut impl Rng) -> String {
+    let mut missing = len.saturating_sub(text.chars().count());
+    while missing > 0 {
+        // A separator needs a letter after it, or the text would end in a space.
+        if !text.is_empty() && missing > 1 {
+            text.push(' ');
+            missing -= 1;
+        }
+        let word = pick_word_leaving_room(missing, rng);
+        text.push_str(&word);
+        missing -= word.len();
+    }
+    text
+}
+
+/// Pick a word that fills `space` exactly or leaves room for a separator and another
+/// word; a cut word only when `space` is too short for any.
+fn pick_word_leaving_room(space: usize, rng: &mut impl Rng) -> String {
+    const SHORTEST_WORD: usize = 3;
+    let fitting: Vec<&str> = WORDS
+        .iter()
+        .copied()
+        .filter(|w| w.len() == space || w.len() + 1 + SHORTEST_WORD <= space)
+        .collect();
+    if fitting.is_empty() {
+        return pick_word_fitting(space, rng);
+    }
+    fitting[rng.gen_range(0..fitting.len())].to_string()
+}
+
+/// Round/rescale `d` half away from zero to exact scale `scale` (clamped to `Decimal`'s
+/// max 28).
+pub fn to_exact_scale(d: Decimal, scale: u32) -> Decimal {
     let target = scale.min(28);
-    let strategy = if round_up {
-        RoundingStrategy::ToPositiveInfinity
-    } else {
-        RoundingStrategy::ToNegativeInfinity
-    };
-    pad_exact_scale(d.round_dp_with_strategy(target, strategy), target)
+    let rounded = d.round_dp_with_strategy(target, RoundingStrategy::MidpointAwayFromZero);
+    pad_exact_scale(rounded, target)
 }
 
 fn pad_exact_scale(mut rounded: Decimal, target: u32) -> Decimal {
@@ -321,11 +351,6 @@ fn random_json_leaf(rng: &mut impl Rng) -> Value {
     }
 }
 
-/// Generate a default value for a primitive type using the canonical fixed clock.
-pub fn generate_primitive(prim: &PrimitiveType, rng: &mut impl Rng) -> Value {
-    generate_primitive_at(prim, FixedClock::default().now(), rng)
-}
-
 /// Generate a default value for a primitive type anchored at reference time `now`.
 pub fn generate_primitive_at(
     prim: &PrimitiveType,
@@ -339,13 +364,8 @@ pub fn generate_primitive_at(
         }
 
         PrimitiveType::Int(bits) => {
-            let range = match bits {
-                Some(8) => (-128i64, 127i64),
-                Some(16) => (-32768, 32767),
-                Some(32) => (-2_147_483_648, 2_147_483_647),
-                _ => (-1_000_000, 1_000_000),
-            };
-            Value::Int(rng.gen_range(range.0..=range.1))
+            let (lo, hi) = default_ints(*bits);
+            Value::Int(rng.gen_range(lo..=hi))
         }
 
         PrimitiveType::Float(bits) => {
@@ -413,7 +433,11 @@ pub fn generate_primitive_at(
             _ => Value::Bool(rng.gen_bool(0.5)),
         },
 
-        PrimitiveType::Json => generate_random_json(rng, 2),
+        // A bare `null` would read as a missing value.
+        PrimitiveType::Json => match generate_random_json(rng, 2) {
+            Value::Null => Value::Map(vec![("k0".into(), Value::Null)]),
+            json => json,
+        },
     }
 }
 
@@ -421,6 +445,11 @@ pub fn generate_primitive_at(
 mod tests {
     use super::*;
     use crate::rng::SeededRng;
+    use datjit_core::ports::{Clock, FixedClock};
+
+    fn now() -> DateTime<Utc> {
+        FixedClock::default().now()
+    }
 
     fn rng() -> SeededRng {
         SeededRng::new(42)
@@ -428,7 +457,7 @@ mod tests {
 
     #[test]
     fn test_string_gen() {
-        let val = generate_primitive(&PrimitiveType::String(Some(5)), &mut rng());
+        let val = generate_primitive_at(&PrimitiveType::String(Some(5)), now(), &mut rng());
         match val {
             Value::String(s) => assert!(s.len() <= 5),
             _ => panic!("expected String"),
@@ -438,24 +467,24 @@ mod tests {
     #[test]
     fn test_int_float_bool_null_gen() {
         assert!(matches!(
-            generate_primitive(&PrimitiveType::Int(None), &mut rng()),
+            generate_primitive_at(&PrimitiveType::Int(None), now(), &mut rng()),
             Value::Int(_)
         ));
         assert!(matches!(
-            generate_primitive(&PrimitiveType::Float(None), &mut rng()),
+            generate_primitive_at(&PrimitiveType::Float(None), now(), &mut rng()),
             Value::Float(_)
         ));
         assert!(matches!(
-            generate_primitive(&PrimitiveType::Bool, &mut rng()),
+            generate_primitive_at(&PrimitiveType::Bool, now(), &mut rng()),
             Value::Bool(_)
         ));
-        assert!(generate_primitive(&PrimitiveType::Null, &mut rng()).is_null());
+        assert!(generate_primitive_at(&PrimitiveType::Null, now(), &mut rng()).is_null());
     }
 
     #[test]
     fn test_uuid_seeded_deterministic() {
-        let v1 = generate_primitive(&PrimitiveType::Uuid, &mut rng());
-        let v2 = generate_primitive(&PrimitiveType::Uuid, &mut rng());
+        let v1 = generate_primitive_at(&PrimitiveType::Uuid, now(), &mut rng());
+        let v2 = generate_primitive_at(&PrimitiveType::Uuid, now(), &mut rng());
         assert_eq!(v1, v2);
         match v1 {
             Value::Uuid(s) => assert_eq!(s.len(), 36),
@@ -465,11 +494,11 @@ mod tests {
 
     #[test]
     fn test_date_datetime_time_gen() {
-        let d = generate_primitive(&PrimitiveType::Date, &mut rng());
+        let d = generate_primitive_at(&PrimitiveType::Date, now(), &mut rng());
         assert!(matches!(d, Value::Date(s) if s.contains('-')));
-        let dt = generate_primitive(&PrimitiveType::DateTime, &mut rng());
+        let dt = generate_primitive_at(&PrimitiveType::DateTime, now(), &mut rng());
         assert!(matches!(dt, Value::DateTime(s) if s.contains('T')));
-        let t = generate_primitive(&PrimitiveType::Time, &mut rng());
+        let t = generate_primitive_at(&PrimitiveType::Time, now(), &mut rng());
         assert!(matches!(t, Value::Time(s) if s.len() == 8));
     }
 
@@ -477,7 +506,7 @@ mod tests {
     fn test_decimal_exact_scale() {
         let mut r = rng();
         for _ in 0..20 {
-            let val = generate_primitive(&PrimitiveType::Decimal(10, 2), &mut r);
+            let val = generate_primitive_at(&PrimitiveType::Decimal(10, 2), now(), &mut r);
             match val {
                 Value::Decimal(d) => {
                     assert_eq!(d.scale(), 2, "decimal should have exact scale 2: {d}");
@@ -514,8 +543,8 @@ mod tests {
         let mut r1 = rng();
         let mut r2 = rng();
         for _ in 0..50 {
-            let v1 = generate_primitive(&PrimitiveType::Json, &mut r1);
-            let v2 = generate_primitive(&PrimitiveType::Json, &mut r2);
+            let v1 = generate_primitive_at(&PrimitiveType::Json, now(), &mut r1);
+            let v2 = generate_primitive_at(&PrimitiveType::Json, now(), &mut r2);
             assert_eq!(v1, v2);
             assert!(max_depth(&v1) <= 2);
         }
@@ -523,7 +552,7 @@ mod tests {
 
     #[test]
     fn test_string_generates_readable_words() {
-        let val = generate_primitive(&PrimitiveType::String(Some(60)), &mut rng());
+        let val = generate_primitive_at(&PrimitiveType::String(Some(60)), now(), &mut rng());
         match val {
             Value::String(s) => {
                 assert!(s.chars().all(|c| c.is_alphabetic() || c == ' '));

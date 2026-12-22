@@ -3,7 +3,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use datjit::{DatjitRuntime, DatjitService};
+use datjit::{CollectingWarningSink, DatjitRuntime, DatjitService};
 use serde_json::{json, Map, Value};
 
 use crate::tools;
@@ -29,8 +29,11 @@ impl std::error::Error for ToolError {}
 
 /// Execution context passed to every [`McpTool::call`] invocation.
 pub struct ToolContext<'a> {
+    /// Service whose generation warnings are collected in `warnings`.
     pub service: &'a DatjitService,
     pub runtime: &'a DatjitRuntime,
+    /// Non-fatal diagnostics of this call, returned as an extra text block after the result.
+    pub warnings: &'a CollectingWarningSink,
 }
 
 /// Strategy trait implemented by every MCP tool exposed by the server.
@@ -42,6 +45,8 @@ pub trait McpTool: Send + Sync {
     fn description(&self) -> &'static str;
 
     /// JSON Schema describing the tool's `arguments` object.
+    ///
+    /// With `"additionalProperties": false`, the server rejects unlisted arguments itself.
     fn input_schema(&self) -> Value;
 
     /// Execute the tool against validated `arguments` and return a text payload.

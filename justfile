@@ -61,11 +61,11 @@ fmt-check:
 
 # Generate data from a schema (JSON to stdout)
 generate schema *args:
-    cargo run --quiet -- generate {{schema}} {{args}} 2>/dev/null
+    cargo run --quiet -- generate {{schema}} {{args}}
 
 # Generate with a specific format
 generate-format schema format *args:
-    cargo run --quiet -- generate {{schema}} -f {{format}} {{args}} 2>/dev/null
+    cargo run --quiet -- generate {{schema}} -f {{format}} {{args}}
 
 # Validate a DDL schema
 validate schema:
@@ -97,19 +97,19 @@ corpus-update:
 
 # Run the minimal example
 example-minimal:
-    cargo run --quiet -- generate tests/fixtures/minimal.yaml --seed 42 2>/dev/null
+    cargo run --quiet -- generate tests/fixtures/minimal.yaml --seed 42
 
 # Run the project management example
 example-pm:
-    cargo run --quiet -- generate tests/fixtures/project_management.yaml --seed 42 2>/dev/null
+    cargo run --quiet -- generate tests/fixtures/project_management.yaml --seed 42
 
 # Run project management example as CSV
 example-pm-csv:
-    cargo run --quiet -- generate tests/fixtures/project_management.yaml --seed 42 -f csv 2>/dev/null
+    cargo run --quiet -- generate tests/fixtures/project_management.yaml --seed 42 -f csv
 
 # Run project management example as SQL
 example-pm-sql:
-    cargo run --quiet -- generate tests/fixtures/project_management.yaml --seed 42 -f sql 2>/dev/null
+    cargo run --quiet -- generate tests/fixtures/project_management.yaml --seed 42 -f sql
 
 # Count lines of Rust source code
 loc:

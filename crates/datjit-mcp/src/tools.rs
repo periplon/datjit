@@ -1,19 +1,35 @@
 //! Offline-only built-in MCP tools: `generate`, `validate`, `inspect`, and `sample`.
 
+use std::io::{self, Write};
 use std::str::FromStr;
 
 use datjit::{
-    planned_total_rows, values_to_json_pretty, GenerateOptions, GenerationProfile, IndexMap,
-    Runtime, SqlDialect, SqlIndexMode, ValueRequest, WriteOptions,
+    check_volume_overrides, planned_total_rows, values_to_json_pretty, GenerateOptions,
+    GenerationProfile, IndexMap, Runtime, SqlDialect, SqlIndexMode, ValueRequest, WarningSink,
+    WriteOptions,
 };
-use serde_json::{json, Map, Value};
+use serde_json::{json, Map, Number, Value};
 
+use crate::budget::check_budget;
 use crate::tool::{McpTool, ToolContext, ToolError};
 
 /// Maximum accepted YAML schema byte length (512 KiB).
 pub const MAX_SCHEMA_BYTES: usize = 512 * 1024;
 /// Maximum total generated rows allowed in a single `generate` call.
 pub const MAX_TOTAL_ROWS: usize = 100_000;
+/// Maximum work steps of one generation run, see [`GenerateOptions::max_work`].
+///
+/// The static estimate in `budget.rs` cannot see how often `@strict` and `@unique` retry a
+/// row or how many rows an aggregate reads again, so the generator counts them. An accepted
+/// row takes about a step per field and two per rule: 40 with 13 fields and 10 rules. The limit
+/// allows 100 for each of [`MAX_TOTAL_ROWS`] rows, more than fit into [`MAX_OUTPUT_BYTES`] as
+/// separate columns. In a release build on a laptop, a step that generates a value took 0.2 to
+/// 0.4 microseconds of processor time, whatever the type and however long the lists of the
+/// schema, and one that follows a path or compares values less than 0.1, so the limit is reached
+/// within 4 s.
+pub const MAX_GENERATION_WORK: u64 = 10_000_000;
+/// Maximum serialized dataset size returned by a single `generate` call (32 MiB).
+pub const MAX_OUTPUT_BYTES: usize = 32 * 1024 * 1024;
 /// Maximum number of values a single `sample` call may return.
 pub const MAX_SAMPLE_COUNT: usize = 100;
 /// Default number of values returned by `sample` when `count` is omitted.
@@ -48,15 +64,37 @@ fn read_string<'a>(
     }
 }
 
-fn read_i64(args: &Map<String, Value>, key: &str) -> Result<Option<i64>, ToolError> {
+/// Integer value of `n`, accepting integral floats such as `42.0` that are exact in an `f64`.
+fn integer(n: &Number) -> Option<i128> {
+    const MAX_EXACT: f64 = 9_007_199_254_740_992.0;
+    if let Some(i) = n.as_i64() {
+        return Some(i128::from(i));
+    }
+    if let Some(u) = n.as_u64() {
+        return Some(i128::from(u));
+    }
+    n.as_f64()
+        .filter(|f| f.fract() == 0.0 && f.abs() <= MAX_EXACT)
+        .map(|f| f as i128)
+}
+
+fn read_integer(args: &Map<String, Value>, key: &str) -> Result<Option<i128>, ToolError> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::Number(n)) => n
-            .as_i64()
+        Some(Value::Number(n)) => integer(n)
             .map(Some)
             .ok_or_else(|| ToolError::new(format!("\"{key}\" must be an integer"))),
         Some(_) => Err(ToolError::new(format!("\"{key}\" must be an integer"))),
     }
+}
+
+/// Seed in `i64::MIN..=u64::MAX`; negative seeds map to their two's-complement `u64`.
+/// Defaults to exactly 0 (never the clock) for deterministic agent retries.
+fn read_seed(args: &Map<String, Value>) -> Result<u64, ToolError> {
+    let seed = read_integer(args, "seed")?.unwrap_or(0);
+    u64::try_from(seed)
+        .or_else(|_| i64::try_from(seed).map(|s| s as u64))
+        .map_err(|_| ToolError::new("\"seed\" must fit in 64 bits"))
 }
 
 fn read_bool(args: &Map<String, Value>, key: &str) -> Result<Option<bool>, ToolError> {
@@ -96,24 +134,51 @@ fn read_volumes(args: &Map<String, Value>) -> Result<IndexMap<String, usize>, To
                 "volume for \"{entity}\" must be an integer"
             )));
         };
-        if let Some(i) = num.as_i64() {
-            if i < 0 {
-                return Err(ToolError::new(format!(
-                    "volume for \"{entity}\" must not be negative"
-                )));
-            }
-            let count = usize::try_from(i).unwrap_or(usize::MAX);
-            out.insert(entity.clone(), count);
-        } else if let Some(u) = num.as_u64() {
-            let count = usize::try_from(u).unwrap_or(usize::MAX);
-            out.insert(entity.clone(), count);
-        } else {
+        let Some(count) = integer(num) else {
             return Err(ToolError::new(format!(
                 "volume for \"{entity}\" must be an integer"
             )));
+        };
+        if count < 0 {
+            return Err(ToolError::new(format!(
+                "volume for \"{entity}\" must not be negative"
+            )));
         }
+        out.insert(entity.clone(), usize::try_from(count).unwrap_or(usize::MAX));
     }
     Ok(out)
+}
+
+/// In-memory writer that fails instead of growing past `limit` bytes.
+struct CappedBuffer {
+    buf: Vec<u8>,
+    limit: usize,
+    overflowed: bool,
+}
+
+impl CappedBuffer {
+    fn new(limit: usize) -> Self {
+        Self {
+            buf: Vec::new(),
+            limit,
+            overflowed: false,
+        }
+    }
+}
+
+impl Write for CappedBuffer {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if self.buf.len().saturating_add(data.len()) > self.limit {
+            self.overflowed = true;
+            return Err(io::Error::other("output exceeds cap"));
+        }
+        self.buf.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Offline `generate` tool: parses, validates, generates, and serializes a DDL schema.
@@ -126,15 +191,15 @@ impl McpTool for GenerateTool {
 
     fn description(&self) -> &'static str {
         "Generate a deterministic synthetic dataset from a datjit DDL schema. \
-         The schema is a YAML string. Output is one text block in the chosen format. \
+         The schema is a YAML string. Output is one text block in the chosen format; warnings, if any, follow in a second block. \
          Generation is offline and seeded: pass seed to vary the output (default 0). \
          Minimal schema example:\n\
          domain: demo\n\
          entities:\n\
-           User:\n\
-             id: uuid @primary\n\
-             name: person.full\n\
-             email: email"
+         \x20 User:\n\
+         \x20   id: uuid @primary\n\
+         \x20   name: person.full\n\
+         \x20   email: email"
     }
 
     fn input_schema(&self) -> Value {
@@ -189,7 +254,8 @@ impl McpTool for GenerateTool {
                     "description": "global dirty-data rate in [0.0, 1.0] (default 0.0)"
                 }
             },
-            "required": ["schema"]
+            "required": ["schema"],
+            "additionalProperties": false
         })
     }
 
@@ -251,9 +317,7 @@ impl McpTool for GenerateTool {
         let pretty = read_bool(args, "pretty")?.unwrap_or(false);
         let volumes = read_volumes(args)?;
 
-        // Seed defaults to exact 0 (never clock) for deterministic agent retries.
-        let seed_i64 = read_i64(args, "seed")?.unwrap_or(0);
-        let seed_u64 = seed_i64 as u64;
+        let seed = read_seed(args)?;
 
         let doc = ctx
             .service
@@ -270,6 +334,8 @@ impl McpTool for GenerateTool {
             }
         }
 
+        check_volume_overrides(&doc, &volumes).map_err(|e| ToolError::new(e.to_string()))?;
+
         // Enforce 100k row cap with saturating addition BEFORE generating.
         let planned = planned_total_rows(&doc, &volumes);
         if planned > MAX_TOTAL_ROWS {
@@ -281,15 +347,20 @@ impl McpTool for GenerateTool {
         ctx.service
             .validate(&doc)
             .map_err(|e| ToolError::new(e.to_string()))?;
+        check_budget(&doc, &volumes, profile)?;
+        for warning in ctx.service.lint(&doc) {
+            ctx.warnings.warn(&warning);
+        }
 
         let gen_opts = GenerateOptions {
-            seed: Some(seed_u64),
+            seed: Some(seed),
             locale: None,
             volumes,
             profile: Some(profile),
             dirty_rate: (dirty_rate > 0.0).then_some(dirty_rate),
             dirty_kinds: Vec::new(),
             entity_filter: None,
+            max_work: Some(MAX_GENERATION_WORK),
         };
 
         let ds = ctx
@@ -306,12 +377,18 @@ impl McpTool for GenerateTool {
             ..WriteOptions::default()
         };
 
-        let mut buf = Vec::new();
-        ctx.service
-            .write(&ds, Some(&doc), canonical_format, &mut buf, &write_opts)
-            .map_err(|e| ToolError::new(e.to_string()))?;
+        let mut out = CappedBuffer::new(MAX_OUTPUT_BYTES);
+        let written = ctx
+            .service
+            .write(&ds, Some(&doc), canonical_format, &mut out, &write_opts);
+        if out.overflowed {
+            return Err(ToolError::new(format!(
+                "output exceeds cap {MAX_OUTPUT_BYTES} bytes; lower the volumes or pass \"entity\""
+            )));
+        }
+        written.map_err(|e| ToolError::new(e.to_string()))?;
 
-        String::from_utf8(buf).map_err(|e| ToolError::new(e.to_string()))
+        String::from_utf8(out.buf).map_err(|e| ToolError::new(e.to_string()))
     }
 }
 
@@ -339,7 +416,8 @@ impl McpTool for ValidateTool {
                     "description": "datjit DDL schema (YAML string, max 512 KiB)"
                 }
             },
-            "required": ["schema"]
+            "required": ["schema"],
+            "additionalProperties": false
         })
     }
 
@@ -354,6 +432,10 @@ impl McpTool for ValidateTool {
 
         if let Err(err) = ctx.service.validate(&doc) {
             return Ok(err.to_string());
+        }
+
+        for warning in ctx.service.lint(&doc) {
+            ctx.warnings.warn(&warning);
         }
 
         Ok(format!("schema is valid ({} entities)", doc.entities.len()))
@@ -382,7 +464,8 @@ impl McpTool for InspectTool {
                     "description": "datjit DDL schema (YAML string, max 512 KiB)"
                 }
             },
-            "required": ["schema"]
+            "required": ["schema"],
+            "additionalProperties": false
         })
     }
 
@@ -433,7 +516,8 @@ impl McpTool for SampleTool {
                     "description": "base seed; same seed yields the same array (default 0)"
                 }
             },
-            "required": ["semantic"]
+            "required": ["semantic"],
+            "additionalProperties": false
         })
     }
 
@@ -441,8 +525,8 @@ impl McpTool for SampleTool {
         let semantic = read_string(args, "semantic", true, None)?
             .ok_or_else(|| ToolError::new("missing required \"semantic\""))?;
 
-        let count = match read_i64(args, "count")? {
-            Some(c) if (1..=(MAX_SAMPLE_COUNT as i64)).contains(&c) => c as usize,
+        let count = match read_integer(args, "count")? {
+            Some(c) if (1..=(MAX_SAMPLE_COUNT as i128)).contains(&c) => c as usize,
             Some(_) => {
                 return Err(ToolError::new(format!(
                     "count must be between 1 and {MAX_SAMPLE_COUNT}"
@@ -451,16 +535,17 @@ impl McpTool for SampleTool {
             None => DEFAULT_SAMPLE_COUNT,
         };
 
-        let base_seed = read_i64(args, "seed")?.unwrap_or(0);
+        let base_seed = read_seed(args)?;
 
         let mut out = Vec::with_capacity(count);
         for i in 0..count {
-            let derived = base_seed.wrapping_add(i as i64) as u64;
+            let derived = base_seed.wrapping_add(i as u64);
             let val = ctx
                 .runtime
                 .generate_value(&ValueRequest {
                     semantic: Some(semantic.to_string()),
                     seed: Some(derived),
+                    max_work: Some(MAX_GENERATION_WORK),
                     ..ValueRequest::default()
                 })
                 .map_err(|e| ToolError::new(e.to_string()))?;
@@ -468,5 +553,81 @@ impl McpTool for SampleTool {
         }
 
         values_to_json_pretty(&out).map_err(|e| ToolError::new(e.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capped_buffer_stops_at_limit() {
+        let mut out = CappedBuffer::new(4);
+        out.write_all(b"1234").expect("at the limit");
+        assert!(out.write_all(b"5").is_err());
+        assert!(out.overflowed);
+        assert_eq!(out.buf, b"1234");
+    }
+
+    #[test]
+    fn every_generating_tool_limits_the_work() {
+        #[derive(Default)]
+        struct Recorder(std::sync::Mutex<Vec<Option<u64>>>);
+        impl datjit::DataGenerator for Recorder {
+            fn generate_with_options(
+                &self,
+                _doc: &datjit::DdlDocument,
+                opts: &GenerateOptions,
+            ) -> Result<datjit::GeneratedDataSet, datjit::DatjitError> {
+                self.0.lock().expect("lock").push(opts.max_work);
+                Err(datjit::DatjitError::Generation("recorded".into()))
+            }
+        }
+        let recorder = std::sync::Arc::new(Recorder::default());
+        let service = datjit::DatjitService::builder()
+            .with_generator(recorder.clone())
+            .build()
+            .expect("build");
+        let ctx = ToolContext {
+            service: &service,
+            runtime: &datjit::DatjitRuntime::new(service.clone()),
+            warnings: &datjit::CollectingWarningSink::default(),
+        };
+        let schema = "domain: d\nentities:\n  E:\n    id: uuid @primary\n";
+        let args = Map::from_iter([
+            ("schema".to_string(), json!(schema)),
+            ("semantic".to_string(), json!("email")),
+        ]);
+        for tool in [&GenerateTool as &dyn McpTool, &SampleTool] {
+            let err = tool.call(&ctx, &args).expect_err(tool.name());
+            assert!(err.0.contains("recorded"), "{}: {err}", tool.name());
+        }
+        assert_eq!(
+            *recorder.0.lock().expect("lock"),
+            [Some(MAX_GENERATION_WORK); 2]
+        );
+    }
+
+    #[test]
+    fn seeds_cover_the_full_64_bit_range() {
+        let seed = |v: Value| read_seed(&Map::from_iter([("seed".to_string(), v)]));
+        assert_eq!(seed(json!(-1)), Ok(u64::MAX));
+        assert_eq!(seed(json!(u64::MAX)), Ok(u64::MAX));
+        assert_eq!(seed(json!(42.0)), Ok(42));
+        assert!(seed(json!(42.5)).is_err());
+        assert!(seed(json!(1e300)).is_err());
+        assert_eq!(read_seed(&Map::new()), Ok(0));
+    }
+
+    #[test]
+    fn schema_example_in_the_description_is_valid() {
+        let (_, example) = GenerateTool
+            .description()
+            .split_once("example:\n")
+            .expect("example");
+        let svc = datjit::DatjitService::new_default();
+        let doc = svc.parse(example).expect("parse");
+        svc.validate(&doc).expect("validate");
+        assert_eq!(doc.entities["User"].fields.len(), 3);
     }
 }

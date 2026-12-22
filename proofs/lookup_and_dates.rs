@@ -7,8 +7,9 @@
 //!
 //! Proven properties:
 //! 1. **`@lookup` non-poisoning cache invariant**: whenever `!completed` (in-progress entity /
-//!    self-reference), `row_by_key` leaves `cache` completely untouched (`None`) and performs a
-//!    fresh linear scan returning `first_match(rows, k)`.
+//!    self-reference), `row_by_key` leaves `cache` completely untouched (`None`), extends the
+//!    separate partial index with the rows emitted since the last query, and returns
+//!    `first_match(rows, k)`.
 //! 2. **Self-reference immediate visibility**: appending a row to an in-progress entity is
 //!    immediately visible to subsequent `row_by_key` calls without poisoning the cache.
 //! 3. **Completed-entity first-insertion-wins cache equivalence**: `build_lookup_cache` builds
@@ -16,11 +17,18 @@
 //!    and `row_by_key` on a completed entity returns the exact same result as linear scan.
 //! 4. **To-many list length & null alignment**: `resolve_to_many_lookup` preserves exact list
 //!    length, maps every `None` element to `None`, and resolves every `Some(k)` via `first_match`.
+//!    `passes::conform` afterwards removes the nulls if the field's item type is not nullable;
+//!    that step is not modelled.
 //! 5. **`@after`/`@before` checked date offsets**:
 //!    - Zero RNG draws when `hi <= lo` (returns exact `lo`); exact 1 draw when `hi > lo` (and `hi - lo` fits in `i64`).
 //!    - Checked arithmetic never panics on `i64` overflow.
 //!    - Sampled offset satisfies `lo <= lo + offset <= hi`.
 //!    - Temporal ordering: `src + lo <= after_res <= src + hi` and `src - hi <= before_res <= src - lo`.
+
+//! 6. **Window intersection** (`bounds.rs::apply_date_window`): the instant sampled between the
+//!    latest start and the earliest end of several windows lies in every one of them, and none
+//!    is returned exactly when the windows have no common instant. That the row is then drawn
+//!    again, or the bounds of the field given up, is not modelled.
 
 use vstd::prelude::*;
 
@@ -200,39 +208,44 @@ pub fn cache_get(entries: &Vec<(u64, usize)>, k: u64) -> (res: Option<usize>)
     None
 }
 
-/// Linear scan over `rows` returning `first_match(rows@, k)`.
-pub fn linear_scan_rows(rows: &Vec<LookupRow>, k: u64) -> (res: Option<usize>)
-    ensures
-        res == opt_int_to_usize(first_match(rows@, k)),
-        match res {
-            Some(idx) => idx < rows@.len() && rows@[idx as int].key == k,
-            None => true,
-        },
-{
-    let mut i: usize = 0;
-    while i < rows.len()
-        invariant
-            0 <= i <= rows@.len(),
-            first_match(rows@, k) == first_match_from(rows@, k, i as int),
-        decreases rows@.len() - i,
-    {
-        if rows[i].key == k {
-            return Some(i);
-        }
-        i = i + 1;
-    }
-    None
+/// Index over the rows an in-progress entity has emitted so far (`context.rs::PartialIndex`).
+pub struct PartialIndex {
+    pub rows_seen: usize,
+    pub entries: Vec<(u64, usize)>,
 }
 
-/// Build a first-insertion-wins memoized lookup index over `rows` (`lookup.rs:159-167`).
-///
-/// Proves exact equivalence `cache_lookup(cache@, k) == first_match(rows@, k)` for ALL `k: u64`!
+/// `p` agrees with a linear scan over the first `p.rows_seen` rows.
+pub open spec fn partial_ok(p: PartialIndex, rows: Seq<LookupRow>) -> bool {
+    p.rows_seen <= rows.len()
+    && cache_equiv_rows(p.entries@, rows.subrange(0, p.rows_seen as int))
+}
+
+/// Build a first-insertion-wins memoized lookup index over `rows` (`lookup.rs::row_index_by_key`,
+/// completed entity).
 pub fn build_lookup_cache(rows: &Vec<LookupRow>) -> (cache: Vec<(u64, usize)>)
     ensures
         cache_equiv_rows(cache@, rows@),
 {
+    let mut index = PartialIndex { rows_seen: 0, entries: Vec::new() };
+    extend_partial_index(&mut index, rows);
+    index.entries
+}
+
+/// Index the rows emitted since the last query (`lookup.rs::row_index_by_key`, in-progress
+/// entity).
+///
+/// Proves exact equivalence `cache_lookup(entries, k) == first_match(rows@, k)` for ALL `k: u64`!
+pub fn extend_partial_index(index: &mut PartialIndex, rows: &Vec<LookupRow>)
+    requires
+        partial_ok(*old(index), rows@),
+    ensures
+        final(index).rows_seen == rows@.len(),
+        partial_ok(*final(index), rows@),
+        cache_equiv_rows(final(index).entries@, rows@),
+{
+    let mut i: usize = index.rows_seen;
     let mut cache: Vec<(u64, usize)> = Vec::new();
-    let mut i: usize = 0;
+    std::mem::swap(&mut cache, &mut index.entries);
 
     while i < rows.len()
         invariant
@@ -281,27 +294,30 @@ pub fn build_lookup_cache(rows: &Vec<LookupRow>) -> (cache: Vec<(u64, usize)>)
     proof {
         assert(rows@.subrange(0, rows@.len() as int) =~= rows@);
     }
-
-    cache
+    index.entries = cache;
+    index.rows_seen = rows.len();
 }
 
-/// Verified `row_by_key` mirroring `lookup.rs:135-178`.
+/// Verified `row_by_key` mirroring `lookup.rs::row_index_by_key`.
 ///
 /// Proves:
 /// 1. **Non-poisoning cache invariant**: `!completed ==> (*final(cache) == *old(cache) && final(cache).is_none())`.
 /// 2. **Completed-entity first-insertion-wins equivalence**: returns `first_match(rows@, k)`
-///    whether scanning linearly (`!completed`) or querying the memoized cache (`completed`).
+///    whether extending the partial index (`!completed`) or querying the memoized cache (`completed`).
 /// 3. **Cache validity preservation**: whenever `cache` is populated, `completed` holds and
-///    `cache_equiv_rows(cache, rows)` holds!
+///    `cache_equiv_rows(cache, rows)` holds! The partial index stays valid too.
 pub fn row_by_key(
     rows: &Vec<LookupRow>,
     completed: bool,
     cache: &mut Option<Vec<(u64, usize)>>,
+    partial: &mut PartialIndex,
     key: Option<u64>,
 ) -> (res: Option<usize>)
     requires
         old(cache).is_some() ==> (completed && cache_equiv_rows(old(cache).unwrap()@, rows@)),
+        partial_ok(*old(partial), rows@),
     ensures
+        partial_ok(*final(partial), rows@),
         !completed ==> (*final(cache) == *old(cache) && final(cache).is_none()),
         final(cache).is_some() ==> (completed && cache_equiv_rows(final(cache).unwrap()@, rows@)),
         key.is_none() ==> (res.is_none() && *final(cache) == *old(cache)),
@@ -321,7 +337,12 @@ pub fn row_by_key(
     };
 
     if !completed {
-        return linear_scan_rows(rows, k);
+        extend_partial_index(partial, rows);
+        let found = cache_get(&partial.entries, k);
+        proof {
+            lemma_first_match_from_bounds(rows@, k, 0);
+        }
+        return found;
     }
 
     if cache.is_none() {
@@ -350,27 +371,34 @@ pub fn row_by_key(
 pub fn self_ref_append_immediately_visible(
     rows: &mut Vec<LookupRow>,
     cache: &mut Option<Vec<(u64, usize)>>,
+    partial: &mut PartialIndex,
     probe_key: u64,
     new_row: LookupRow,
 ) -> (found_after: Option<usize>)
     requires
         old(cache).is_none(),
+        partial_ok(*old(partial), old(rows)@),
     ensures
         final(cache).is_none(),
+        partial_ok(*final(partial), final(rows)@),
         final(rows)@ =~= old(rows)@.push(new_row),
         found_after == opt_int_to_usize(first_match(final(rows)@, new_row.key)),
         found_after.is_some(),
         first_match(old(rows)@, new_row.key).is_none() ==> found_after == Some(old(rows)@.len() as usize),
 {
     // Query BEFORE append while entity is still generating (`completed == false`):
-    let _before = row_by_key(rows, false, cache, Some(probe_key));
+    let _before = row_by_key(rows, false, cache, partial, Some(probe_key));
 
     // Append newly generated row to `ctx.generated[entity]`:
     let ghost prev_rows = rows@;
     rows.push(new_row);
+    proof {
+        assert(rows@.subrange(0, partial.rows_seen as int)
+            =~= prev_rows.subrange(0, partial.rows_seen as int));
+    }
 
     // Query AFTER append: newly appended row is IMMEDIATELY visible!
-    let found = row_by_key(rows, false, cache, Some(new_row.key));
+    let found = row_by_key(rows, false, cache, partial, Some(new_row.key));
     proof {
         lemma_first_match_prefix_push(prev_rows, new_row, new_row.key);
         lemma_first_match_from_bounds(rows@, new_row.key, 0);
@@ -378,7 +406,7 @@ pub fn self_ref_append_immediately_visible(
     found
 }
 
-/// Verified to-many `@lookup` list resolution mirroring `lookup.rs:202-234`.
+/// Verified to-many `@lookup` list resolution mirroring `lookup.rs::resolve_lookup`.
 ///
 /// Proves:
 /// 1. **Exact length preservation**: `out@.len() == keys@.len()`.
@@ -389,11 +417,14 @@ pub fn resolve_to_many_lookup(
     rows: &Vec<LookupRow>,
     completed: bool,
     cache: &mut Option<Vec<(u64, usize)>>,
+    partial: &mut PartialIndex,
     keys: &Vec<Option<u64>>,
 ) -> (out: Vec<Option<u64>>)
     requires
         old(cache).is_some() ==> (completed && cache_equiv_rows(old(cache).unwrap()@, rows@)),
+        partial_ok(*old(partial), rows@),
     ensures
+        partial_ok(*final(partial), rows@),
         out@.len() == keys@.len(),
         !completed ==> (*final(cache) == *old(cache) && final(cache).is_none()),
         final(cache).is_some() ==> (completed && cache_equiv_rows(final(cache).unwrap()@, rows@)),
@@ -413,6 +444,7 @@ pub fn resolve_to_many_lookup(
             0 <= i <= keys@.len(),
             rows@.len() == rows_len,
             out@.len() == i,
+            partial_ok(*partial, rows@),
             !completed ==> (*cache == *old(cache) && cache.is_none()),
             cache.is_some() ==> (completed && cache_equiv_rows(cache.unwrap()@, rows@)),
             forall|k: int| 0 <= k < i && keys@[k].is_none() ==> out@[k].is_none(),
@@ -424,7 +456,7 @@ pub fn resolve_to_many_lookup(
         decreases keys@.len() - i,
     {
         let elem = keys[i];
-        match row_by_key(rows, completed, cache, elem) {
+        match row_by_key(rows, completed, cache, partial, elem) {
             Some(idx) => {
                 proof {
                     lemma_first_match_from_bounds(rows@, elem.unwrap(), 0);
@@ -452,7 +484,7 @@ pub struct OffsetDaysResult {
     pub draws: usize,
 }
 
-/// Verified checked offset sampler mirroring `bounds.rs::sample_offset_days` lines 348-402.
+/// Verified checked offset sampler mirroring `bounds.rs::sample_offset_days`.
 ///
 /// Proves:
 /// 1. **Zero draws when `hi <= lo`**: returns `Some(lo)` with `draws == 0`.
@@ -497,7 +529,7 @@ pub struct DateOffsetResult {
 }
 
 /// Verified `@after` / `@before` checked temporal offset computation mirroring
-/// `bounds.rs::compute_date_offset` lines 346-362.
+/// `bounds.rs::compute_date_offset`.
 ///
 /// Proves:
 /// 1. **Exact draw accounting**: `0` draws when `hi <= lo`; `1` draw when `hi > lo` (and `hi - lo <= i64::MAX`).
@@ -577,6 +609,90 @@ pub fn compute_date_offset(
         shifted_days,
         draws: sampled.draws,
     }
+}
+
+/// Latest of `starts` (`constraints.iter().filter_map(|c| c.lo).max()` in `common_window`).
+pub fn latest(starts: &Vec<i64>) -> (res: i64)
+    requires
+        starts@.len() > 0,
+    ensures
+        starts@.contains(res),
+        forall|i: int| 0 <= i < starts@.len() ==> starts@[i] <= res,
+{
+    let mut best = starts[0];
+    let mut i: usize = 1;
+    while i < starts.len()
+        invariant
+            1 <= i <= starts@.len(),
+            starts@.contains(best),
+            forall|k: int| 0 <= k < i ==> starts@[k] <= best,
+        decreases starts@.len() - i,
+    {
+        if starts[i] > best {
+            best = starts[i];
+        }
+        i = i + 1;
+    }
+    best
+}
+
+/// Earliest of `ends`.
+pub fn earliest(ends: &Vec<i64>) -> (res: i64)
+    requires
+        ends@.len() > 0,
+    ensures
+        ends@.contains(res),
+        forall|i: int| 0 <= i < ends@.len() ==> res <= ends@[i],
+{
+    let mut best = ends[0];
+    let mut i: usize = 1;
+    while i < ends.len()
+        invariant
+            1 <= i <= ends@.len(),
+            ends@.contains(best),
+            forall|k: int| 0 <= k < i ==> best <= ends@[k],
+        decreases ends@.len() - i,
+    {
+        if ends[i] < best {
+            best = ends[i];
+        }
+        i = i + 1;
+    }
+    best
+}
+
+/// Instant in the intersection of the windows `[starts[i], ends[i]]`, in seconds
+/// (`bounds.rs::sample_instant` with `whole_days == false`; `offset` is the sampled value).
+pub fn sample_common_instant(starts: &Vec<i64>, ends: &Vec<i64>, offset: u64) -> (res: Option<i64>)
+    requires
+        starts@.len() == ends@.len(),
+        starts@.len() > 0,
+        forall|i: int| 0 <= i < starts@.len() ==>
+            -0x4000_0000_0000_0000 <= #[trigger] starts@[i] <= 0x3fff_ffff_ffff_ffff,
+        forall|i: int| 0 <= i < ends@.len() ==>
+            -0x4000_0000_0000_0000 <= #[trigger] ends@[i] <= 0x3fff_ffff_ffff_ffff,
+    ensures
+        match res {
+            Some(t) => forall|i: int| 0 <= i < starts@.len() ==>
+                #[trigger] starts@[i] <= t <= ends@[i],
+            // Some window starts after another one ends: they have no common instant.
+            None => exists|a: int, b: int| 0 <= a < starts@.len() && 0 <= b < ends@.len()
+                && #[trigger] starts@[a] > #[trigger] ends@[b],
+        },
+{
+    let lo = latest(starts);
+    let hi = earliest(ends);
+    if hi < lo {
+        proof {
+            let a = choose|i: int| 0 <= i < starts@.len() && starts@[i] == lo;
+            let b = choose|i: int| 0 <= i < ends@.len() && ends@[i] == hi;
+            assert(starts@[a] > ends@[b]);
+        }
+        return None;
+    }
+    let span = (hi - lo) as u64;
+    let step = if offset <= span { offset } else { span };
+    Some(lo + step as i64)
 }
 
 } // verus!

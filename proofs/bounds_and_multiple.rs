@@ -1,19 +1,20 @@
 //! Formal verification of numeric range clamping and signed Euclidean multiple snapping.
 //!
-//! Models `crates/datjit-generator/src/passes/bounds.rs` and
-//! `crates/datjit-generator/src/decorator_apply.rs` (`ceil_multiple_i64`,
-//! `floor_multiple_i64`, `snap_multiple_to_range`).
+//! Models `crates/datjit-generator/src/decorator_apply.rs` (`apply_bounds`, `ceil_multiple`,
+//! `floor_multiple`, `snap_to_multiple`), which bounds drawn values and, through
+//! `passes/bounds.rs`, the values of finished rows.
 //!
 //! Proven properties:
 //! 1. **Range clamping soundness**: `clamp_range(x, lo, hi, lo_excl, hi_excl)`
 //!    satisfies inclusive/exclusive lower and upper bounds, preserves in-range values,
 //!    and is idempotent (`clamp_range(clamp_range(x)) == clamp_range(x)`).
 //! 2. **Signed Euclidean ceiling/floor multiples**: `ceil_multiple` and `floor_multiple`
-//!    work across ALL signed `i64` (negative, zero, positive), returning the tightest
+//!    work across ALL signed `i128` (negative, zero, positive), returning the tightest
 //!    multiple `>= x` (resp. `<= x`).
-//! 3. **Joint range + multiple soundness**: `snap_multiple_to_range` guarantees that
-//!    whenever ANY multiple of `step` exists in `[lo, hi]`, the output `r` satisfies
-//!    BOTH `r % step == 0` AND `lo <= r <= hi`!
+//! 3. **Joint range + multiple soundness**: `snap_to_multiple` returns a value `r` with
+//!    BOTH `r % step == 0` AND `lo <= r <= hi` whenever any multiple of `step` exists in
+//!    `[lo, hi]`, and `None` exactly when there is none (the generator then reports an
+//!    error). A multiple that is already in range is returned unchanged.
 
 use vstd::arithmetic::div_mod::{
     lemma_fundamental_div_mod, lemma_fundamental_div_mod_converse, lemma_mod_multiples_vanish,
@@ -205,10 +206,10 @@ proof fn lemma_floor_multiple_props(x: int, step: int)
     };
 }
 
-/// Euclidean remainder in `0..step` for ANY signed `i64` (including `i64::MIN` and all
+/// Euclidean remainder in `0..step` for ANY signed `i128` (including `i128::MIN` and all
 /// negative values), using only non-negative machine division so there is zero ambiguity
 /// or overflow.
-pub fn rem_euclid_i64(x: i64, step: i64) -> (rem: i64)
+pub fn rem_euclid_i128(x: i128, step: i128) -> (rem: i128)
     requires
         step > 0,
     ensures
@@ -216,15 +217,15 @@ pub fn rem_euclid_i64(x: i64, step: i64) -> (rem: i64)
         rem as int == (x as int) % (step as int),
 {
     if x >= 0 {
-        let r_u = (x as u64) % (step as u64);
-        let res = r_u as i64;
+        let r_u = (x as u128) % (step as u128);
+        let res = r_u as i128;
         proof {
             assert(r_u as int == (x as int) % (step as int));
-            assert(0 <= r_u && r_u < step as u64);
+            assert(0 <= r_u && r_u < step as u128);
         }
         res
     } else {
-        // Since `x < 0` and `0 < step <= i64::MAX`, `x + step` never overflows and is `> i64::MIN`.
+        // Since `x < 0` and `0 < step <= i128::MAX`, `x + step` never overflows and is `> i128::MIN`.
         let shifted = x + step;
         if shifted >= 0 {
             // `0 <= shifted < step`, and `x == (-1) * step + shifted`.
@@ -236,10 +237,10 @@ pub fn rem_euclid_i64(x: i64, step: i64) -> (rem: i64)
             }
             shifted
         } else {
-            // `shifted < 0` and `shifted >= i64::MIN + 1`, so `-shifted > 0` fits in `i64`.
+            // `shifted < 0` and `shifted >= i128::MIN + 1`, so `-shifted > 0` fits in `i128`.
             let pos = -shifted;
-            let r_u = (pos as u64) % (step as u64);
-            let r = r_u as i64;
+            let r_u = (pos as u128) % (step as u128);
+            let r = r_u as i128;
             let ghost q_pos = (pos as int) / (step as int);
             proof {
                 lemma_fundamental_div_mod(pos as int, step as int);
@@ -276,11 +277,11 @@ pub fn rem_euclid_i64(x: i64, step: i64) -> (rem: i64)
     }
 }
 
-/// Smallest multiple of `step` that is `>= x` across ALL signed `i64`.
-pub fn ceil_multiple(x: i64, step: i64) -> (r: i64)
+/// Smallest multiple of `step` that is `>= x` across ALL signed `i128`.
+pub fn ceil_multiple(x: i128, step: i128) -> (r: i128)
     requires
         step > 0,
-        (x as int) + (step as int) - 1 <= i64::MAX as int,
+        (x as int) + (step as int) - 1 <= i128::MAX as int,
     ensures
         r as int == ceil_multiple_spec(x as int, step as int),
         r >= x,
@@ -288,7 +289,7 @@ pub fn ceil_multiple(x: i64, step: i64) -> (r: i64)
         is_multiple_of(r as int, step as int),
         forall|m: int| m >= x as int && is_multiple_of(m, step as int) ==> r as int <= m,
 {
-    let rem = rem_euclid_i64(x, step);
+    let rem = rem_euclid_i128(x, step);
     proof {
         lemma_ceil_multiple_props(x as int, step as int);
     }
@@ -299,11 +300,11 @@ pub fn ceil_multiple(x: i64, step: i64) -> (r: i64)
     }
 }
 
-/// Largest multiple of `step` that is `<= x` across ALL signed `i64`.
-pub fn floor_multiple(x: i64, step: i64) -> (r: i64)
+/// Largest multiple of `step` that is `<= x` across ALL signed `i128`.
+pub fn floor_multiple(x: i128, step: i128) -> (r: i128)
     requires
         step > 0,
-        (x as int) - (step as int) + 1 >= i64::MIN as int,
+        (x as int) - (step as int) + 1 >= i128::MIN as int,
     ensures
         r as int == floor_multiple_spec(x as int, step as int),
         r <= x,
@@ -311,7 +312,7 @@ pub fn floor_multiple(x: i64, step: i64) -> (r: i64)
         is_multiple_of(r as int, step as int),
         forall|m: int| m <= x as int && is_multiple_of(m, step as int) ==> m <= r as int,
 {
-    let rem = rem_euclid_i64(x, step);
+    let rem = rem_euclid_i128(x, step);
     proof {
         lemma_floor_multiple_props(x as int, step as int);
     }
@@ -340,51 +341,61 @@ pub proof fn lemma_multiple_in_range_equiv(lo: int, hi: int, step: int)
     }
 }
 
-/// Snap an already-multiple value `x` into `[lo, hi]` while preserving BOTH
-/// `r % step == 0` AND `lo <= r <= hi` whenever any multiple exists in `[lo, hi]`.
+/// Multiple of `step` nearest to `n` (ties away from zero), moved into `[lo, hi]`.
 ///
-/// Directly models `decorator_apply.rs::snap_multiple_to_range` for `Value::Int`.
-pub fn snap_multiple_to_range(x: i64, lo: i64, hi: i64, step: i64) -> (r: i64)
+/// Directly models `decorator_apply.rs::snap_to_multiple` with both bounds present, for
+/// integers and for decimals scaled to integers. `None` is returned exactly when the
+/// interval holds no multiple.
+pub fn snap_to_multiple(n: i128, lo: i128, hi: i128, step: i128) -> (r: Option<i128>)
     requires
         step > 0,
-        lo <= hi,
-        is_multiple_of(x as int, step as int),
-        (lo as int) + (step as int) - 1 <= i64::MAX as int,
-        (hi as int) - (step as int) + 1 >= i64::MIN as int,
-        exists|m: int| lo as int <= m <= hi as int && is_multiple_of(m, step as int),
+        (lo as int) + (step as int) - 1 <= i128::MAX as int,
+        (hi as int) - (step as int) + 1 >= i128::MIN as int,
+        (n as int) + (step as int) <= i128::MAX as int,
+        (n as int) - (step as int) + 1 >= i128::MIN as int,
     ensures
-        lo <= r <= hi,
-        is_multiple_of(r as int, step as int),
-        (lo <= x <= hi) ==> r == x,
+        r is None <==> !(exists|m: int|
+            lo as int <= m <= hi as int && is_multiple_of(m, step as int)),
+        r matches Some(v) ==> lo <= v <= hi && is_multiple_of(v as int, step as int),
+        (lo <= n <= hi && is_multiple_of(n as int, step as int)) ==> r == Some(n),
 {
+    let first = ceil_multiple(lo, step);
+    let last = floor_multiple(hi, step);
+    if first > last {
+        proof {
+            assert forall|m: int| !(lo as int <= m <= hi as int && is_multiple_of(m, step as int)) by {
+                if lo as int <= m <= hi as int && is_multiple_of(m, step as int) {
+                    assert(first as int <= m);
+                    assert(m <= last as int);
+                }
+            };
+        }
+        return None;
+    }
     proof {
-        lemma_multiple_in_range_equiv(lo as int, hi as int, step as int);
+        assert(lo as int <= first as int <= hi as int && is_multiple_of(first as int, step as int));
     }
-    if x < lo {
-        ceil_multiple(lo, step)
-    } else if x > hi {
-        floor_multiple(hi, step)
-    } else {
-        x
+    let below = floor_multiple(n, step);
+    let rem = n - below;
+    let round_up = if n < 0 { rem > step - rem } else { rem >= step - rem };
+    let ghost q = below as int / step as int;
+    proof {
+        lemma_fundamental_div_mod(below as int, step as int);
+        assert(below as int + step as int == (q + 1) * step as int + 0) by (nonlinear_arith)
+            requires below as int == (step as int) * q + 0;
+        lemma_fundamental_div_mod_converse(below as int + step as int, step as int, q + 1, 0);
     }
-}
-
-/// Snap ANY signed integer `x` (not yet a multiple) to a valid multiple of `step`
-/// inside `[lo, hi]` whenever at least one multiple exists in `[lo, hi]`.
-pub fn snap_any_to_multiple_in_range(x: i64, lo: i64, hi: i64, step: i64) -> (r: i64)
-    requires
-        step > 0,
-        lo <= hi,
-        (lo as int) + (step as int) - 1 <= i64::MAX as int,
-        (hi as int) - (step as int) + 1 >= i64::MIN as int,
-        (x as int) - (step as int) + 1 >= i64::MIN as int,
-        exists|m: int| lo as int <= m <= hi as int && is_multiple_of(m, step as int),
-    ensures
-        lo <= r <= hi,
-        is_multiple_of(r as int, step as int),
-{
-    let snapped = floor_multiple(x, step);
-    snap_multiple_to_range(snapped, lo, hi, step)
+    let nearest = if rem != 0 && round_up { below + step } else { below };
+    let raised = if nearest < first { first } else { nearest };
+    let snapped = if raised > last { last } else { raised };
+    proof {
+        if lo <= n && n <= hi && is_multiple_of(n as int, step as int) {
+            assert(below == n);
+            assert(first <= n);
+            assert(n <= last);
+        }
+    }
+    Some(snapped)
 }
 
 /// Helper lemma proving that `lemma_mod_multiples_vanish` preserves divisibility

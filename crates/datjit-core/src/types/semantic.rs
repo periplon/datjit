@@ -24,68 +24,12 @@ impl SemanticType {
         }
     }
 
-    pub fn with_params(mut self, params: Vec<String>) -> Self {
-        self.params = params;
-        self
-    }
-
     /// Full dotted name, e.g., "person.full" or "email"
     pub fn full_name(&self) -> String {
         if self.tag.is_empty() {
             self.namespace.clone()
         } else {
             format!("{}.{}", self.namespace, self.tag)
-        }
-    }
-
-    /// Known semantic type namespaces
-    pub fn is_known_namespace(name: &str) -> bool {
-        matches!(
-            name,
-            "person"
-                | "email"
-                | "phone"
-                | "url"
-                | "ipv4"
-                | "ipv6"
-                | "mac"
-                | "address"
-                | "geo"
-                | "timezone"
-                | "currency"
-                | "credit_card"
-                | "iban"
-                | "swift"
-                | "text"
-                | "product"
-                | "company"
-                | "job"
-                | "color"
-                | "file"
-                | "sku"
-                | "slug"
-                | "code"
-                | "hash"
-                | "accounting"
-                | "erp"
-                | "ecommerce"
-                | "taxonomy"
-        )
-    }
-
-    /// Parse a dotted name like "person.full" or "email" into a SemanticType.
-    /// Returns None if the namespace is not recognized.
-    pub fn parse(input: &str) -> Option<Self> {
-        if let Some((ns, tag)) = input.split_once('.') {
-            if Self::is_known_namespace(ns) {
-                Some(Self::new(ns, tag))
-            } else {
-                None
-            }
-        } else if Self::is_known_namespace(input) {
-            Some(Self::new(input, ""))
-        } else {
-            None
         }
     }
 
@@ -120,7 +64,7 @@ mod tests {
 
     #[test]
     fn test_parse_dotted() {
-        let st = SemanticType::parse("person.full").unwrap();
+        let st = SemanticType::parse_open("person.full").unwrap();
         assert_eq!(st.namespace, "person");
         assert_eq!(st.tag, "full");
         assert_eq!(st.full_name(), "person.full");
@@ -128,53 +72,16 @@ mod tests {
 
     #[test]
     fn test_parse_top_level() {
-        let st = SemanticType::parse("email").unwrap();
+        let st = SemanticType::parse_open("email").unwrap();
         assert_eq!(st.namespace, "email");
         assert_eq!(st.tag, "");
         assert_eq!(st.full_name(), "email");
     }
 
     #[test]
-    fn test_parse_unknown() {
-        assert!(SemanticType::parse("foobar").is_none());
-        assert!(SemanticType::parse("unknown.tag").is_none());
-    }
-
-    #[test]
-    fn test_all_namespaces() {
-        let names = [
-            "person",
-            "email",
-            "phone",
-            "url",
-            "address",
-            "geo",
-            "timezone",
-            "currency",
-            "credit_card",
-            "iban",
-            "swift",
-            "text",
-            "product",
-            "company",
-            "job",
-            "color",
-            "file",
-            "sku",
-            "slug",
-            "code",
-            "hash",
-            "ipv4",
-            "ipv6",
-            "mac",
-            "accounting",
-            "taxonomy",
-        ];
-        for name in names {
-            assert!(
-                SemanticType::is_known_namespace(name),
-                "{name} should be known"
-            );
+    fn test_parse_rejects_non_identifiers() {
+        for bad in ["", "Person", "person..full", "1st", "a b"] {
+            assert!(SemanticType::parse_open(bad).is_none(), "{bad:?}");
         }
     }
 }

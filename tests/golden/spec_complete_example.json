@@ -1,0 +1,1332 @@
+{
+  "Organization": [
+    {
+      "id": "8e6ea525-14a0-42a4-8dfa-7909d14af473",
+      "name": "Vertex Logic Partners",
+      "slug": "vertex-logic-partners",
+      "plan": "enterprise",
+      "billing": {
+        "currency": "USD",
+        "seats": 115
+      },
+      "members": [
+        "5de60f46-a3fb-4080-bab9-339f3f2791bd",
+        "49a8f08f-2921-4791-8b30-e47b02b64628",
+        "db091a12-cb74-45eb-b70d-1ba14df4afd0",
+        "02896a57-b59b-48eb-813c-5626ecb53246",
+        "e339a366-fb1d-4b77-a582-103f7603d3bb",
+        "72171c5f-ecaf-49ad-8663-6a558959acec",
+        "3175a75b-0f94-4993-954b-d90521ea0dc1"
+      ],
+      "member_count": 7,
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "2a330852-665a-4d9e-98a3-be54e76bda8a",
+      "name": "Quantum Insights Ltd.",
+      "slug": "quantum-insights-ltd",
+      "plan": "team",
+      "billing": {
+        "currency": "EUR",
+        "seats": 215
+      },
+      "members": [
+        "8f064a9e-5cf8-4022-8384-4b574288c070",
+        "78e58cf0-5a5f-4b87-843c-263d7418d972",
+        "530209ee-1476-46e6-8269-f7b0a631af18",
+        "e810d26a-b507-4b09-8874-279f97668e19",
+        "9e03aecd-efc4-4184-91b5-908173c50672",
+        "c647a588-aea3-4e59-a00b-1435719e548c",
+        "232e5547-08bc-4424-a8cc-62f6806fd886"
+      ],
+      "member_count": 7,
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "5c9f34c6-4b94-47b1-a979-c237046a58e8",
+      "name": "Pinnacle Innovations Inc.",
+      "slug": "pinnacle-innovations-inc",
+      "plan": "business",
+      "billing": {
+        "currency": "EUR",
+        "seats": 25
+      },
+      "members": [
+        "9e876169-474e-4007-8dfc-00ba03f6da37",
+        "2583e0c5-bb5a-4712-8a46-761b76fe3d08",
+        "e6def4df-b632-4269-98e2-4c57c0f75863",
+        "2ae3d0b5-e3c9-403f-937d-c5c6240c1f15"
+      ],
+      "member_count": 4,
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    }
+  ],
+  "User": [
+    {
+      "id": "5de60f46-a3fb-4080-bab9-339f3f2791bd",
+      "org": "8e6ea525-14a0-42a4-8dfa-7909d14af473",
+      "name": "Karen Lewis",
+      "email": "karen.lewis@demo.co",
+      "avatar": "https://i.pravatar.cc/150?u=2929",
+      "role": "member",
+      "last_login": "2025-12-27T19:25:17",
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00",
+      "deleted_at": null
+    },
+    {
+      "id": "8f064a9e-5cf8-4022-8384-4b574288c070",
+      "org": "2a330852-665a-4d9e-98a3-be54e76bda8a",
+      "name": "Stephen Thomas",
+      "email": "stephen.thomas@demo.co",
+      "avatar": "https://i.pravatar.cc/150?u=7997",
+      "role": "member",
+      "last_login": "2025-10-25T14:47:51",
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00",
+      "deleted_at": null
+    },
+    {
+      "id": "49a8f08f-2921-4791-8b30-e47b02b64628",
+      "org": "8e6ea525-14a0-42a4-8dfa-7909d14af473",
+      "name": "Deborah Chen",
+      "email": "deborah.chen@example.com",
+      "avatar": null,
+      "role": "member",
+      "last_login": "2025-11-05T01:37:41",
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00",
+      "deleted_at": null
+    },
+    {
+      "id": "78e58cf0-5a5f-4b87-843c-263d7418d972",
+      "org": "2a330852-665a-4d9e-98a3-be54e76bda8a",
+      "name": "Maria Johnson",
+      "email": "maria.johnson@example.com",
+      "avatar": "https://i.pravatar.cc/150?u=23",
+      "role": "member",
+      "last_login": null,
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00",
+      "deleted_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "9e876169-474e-4007-8dfc-00ba03f6da37",
+      "org": "5c9f34c6-4b94-47b1-a979-c237046a58e8",
+      "name": "Jennifer Brown",
+      "email": "jennifer.brown@acme.io",
+      "avatar": "https://i.pravatar.cc/150?u=5895",
+      "role": "member",
+      "last_login": "2025-11-27T03:57:00",
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00",
+      "deleted_at": null
+    },
+    {
+      "id": "2583e0c5-bb5a-4712-8a46-761b76fe3d08",
+      "org": "5c9f34c6-4b94-47b1-a979-c237046a58e8",
+      "name": "Angela Zhang",
+      "email": "angela.zhang@acme.io",
+      "avatar": "https://i.pravatar.cc/150?u=5637",
+      "role": "member",
+      "last_login": "2025-12-28T09:45:17",
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00",
+      "deleted_at": null
+    },
+    {
+      "id": "530209ee-1476-46e6-8269-f7b0a631af18",
+      "org": "2a330852-665a-4d9e-98a3-be54e76bda8a",
+      "name": "Maria Hill",
+      "email": "maria.hill@acme.io",
+      "avatar": "https://i.pravatar.cc/150?u=446",
+      "role": "manager",
+      "last_login": "2025-11-09T03:57:50",
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00",
+      "deleted_at": null
+    },
+    {
+      "id": "e6def4df-b632-4269-98e2-4c57c0f75863",
+      "org": "5c9f34c6-4b94-47b1-a979-c237046a58e8",
+      "name": "Frank Davis",
+      "email": "frank.davis@demo.co",
+      "avatar": null,
+      "role": "manager",
+      "last_login": null,
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00",
+      "deleted_at": null
+    },
+    {
+      "id": "db091a12-cb74-45eb-b70d-1ba14df4afd0",
+      "org": "8e6ea525-14a0-42a4-8dfa-7909d14af473",
+      "name": "Jerry Jackson",
+      "email": "jerry.jackson@demo.co",
+      "avatar": "https://i.pravatar.cc/150?u=7283",
+      "role": "viewer",
+      "last_login": "2026-01-03T20:15:34",
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00",
+      "deleted_at": null
+    },
+    {
+      "id": "e810d26a-b507-4b09-8874-279f97668e19",
+      "org": "2a330852-665a-4d9e-98a3-be54e76bda8a",
+      "name": "Robert Miller",
+      "email": "robert.miller@workmail.net",
+      "avatar": "https://i.pravatar.cc/150?u=8017",
+      "role": "member",
+      "last_login": "2026-01-08T22:09:32",
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00",
+      "deleted_at": null
+    },
+    {
+      "id": "02896a57-b59b-48eb-813c-5626ecb53246",
+      "org": "8e6ea525-14a0-42a4-8dfa-7909d14af473",
+      "name": "Rachel Scott",
+      "email": "rachel.scott@acme.io",
+      "avatar": "https://i.pravatar.cc/150?u=3341",
+      "role": "member",
+      "last_login": "2026-01-12T06:29:14",
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00",
+      "deleted_at": null
+    },
+    {
+      "id": "9e03aecd-efc4-4184-91b5-908173c50672",
+      "org": "2a330852-665a-4d9e-98a3-be54e76bda8a",
+      "name": "Jonathan Patel",
+      "email": "jonathan.patel@acme.io",
+      "avatar": "https://i.pravatar.cc/150?u=2363",
+      "role": "manager",
+      "last_login": "2025-12-26T08:50:24",
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00",
+      "deleted_at": null
+    },
+    {
+      "id": "e339a366-fb1d-4b77-a582-103f7603d3bb",
+      "org": "8e6ea525-14a0-42a4-8dfa-7909d14af473",
+      "name": "Jessica White",
+      "email": "jessica.white@mail.example.org",
+      "avatar": "https://i.pravatar.cc/150?u=4733",
+      "role": "member",
+      "last_login": "2025-11-03T10:49:04",
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00",
+      "deleted_at": null
+    },
+    {
+      "id": "2ae3d0b5-e3c9-403f-937d-c5c6240c1f15",
+      "org": "5c9f34c6-4b94-47b1-a979-c237046a58e8",
+      "name": "John Hernandez",
+      "email": "john.hernandez@demo.co",
+      "avatar": "https://i.pravatar.cc/150?u=7607",
+      "role": "member",
+      "last_login": null,
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00",
+      "deleted_at": null
+    },
+    {
+      "id": "72171c5f-ecaf-49ad-8663-6a558959acec",
+      "org": "8e6ea525-14a0-42a4-8dfa-7909d14af473",
+      "name": "Elizabeth Chen",
+      "email": "elizabeth.chen@mail.example.org",
+      "avatar": "https://i.pravatar.cc/150?u=488",
+      "role": "admin",
+      "last_login": "2025-12-07T01:57:08",
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00",
+      "deleted_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "c647a588-aea3-4e59-a00b-1435719e548c",
+      "org": "2a330852-665a-4d9e-98a3-be54e76bda8a",
+      "name": "Kevin Miller",
+      "email": "kevin.miller@acme.io",
+      "avatar": "https://i.pravatar.cc/150?u=5026",
+      "role": "member",
+      "last_login": null,
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00",
+      "deleted_at": null
+    },
+    {
+      "id": "3175a75b-0f94-4993-954b-d90521ea0dc1",
+      "org": "8e6ea525-14a0-42a4-8dfa-7909d14af473",
+      "name": "Michelle Singh",
+      "email": "michelle.singh@acme.io",
+      "avatar": "https://i.pravatar.cc/150?u=4522",
+      "role": "viewer",
+      "last_login": "2025-12-07T09:56:14",
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00",
+      "deleted_at": null
+    },
+    {
+      "id": "232e5547-08bc-4424-a8cc-62f6806fd886",
+      "org": "2a330852-665a-4d9e-98a3-be54e76bda8a",
+      "name": "Susan Liu",
+      "email": "susan.liu@example.com",
+      "avatar": "https://i.pravatar.cc/150?u=9403",
+      "role": "member",
+      "last_login": "2025-10-24T16:45:47",
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00",
+      "deleted_at": "2026-01-15T10:30:00"
+    }
+  ],
+  "Project": [
+    {
+      "id": "41316581-b751-40f4-aac4-e462f1bf63d2",
+      "org": "5c9f34c6-4b94-47b1-a979-c237046a58e8",
+      "name": "Engine legacy start runtime email view",
+      "key": "XGB",
+      "description": "A product is rarely judged by a single feature. Instead, users form opinions based on the accumulated weight of countless tiny interactions. Get the small things right, and the big things have room to shine.",
+      "lead": "9e876169-474e-4007-8dfc-00ba03f6da37",
+      "status": "planning",
+      "start_date": "2026-03-17",
+      "target_date": "2026-11-06",
+      "tasks": [
+        "4cb4f5c3-bc77-4abb-9a13-63bbc099c043",
+        "174c9cde-34ca-462a-bb8e-09e6c11145cd",
+        "e7c6be98-c375-4d5f-b989-af2e0afacf3e"
+      ],
+      "task_count": 3,
+      "planned_hours": 11.46,
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00",
+      "deleted_at": null
+    },
+    {
+      "id": "79e0edc3-955d-4bb6-b9e1-05dfed9aa778",
+      "org": "2a330852-665a-4d9e-98a3-be54e76bda8a",
+      "name": "Path domain initial main app",
+      "key": "KTY",
+      "description": "Time spent listening to users is rarely wasted. They will tell you, in their own words, where your product breaks down. The craft is in translating their frustrations into features that actually help.",
+      "lead": "530209ee-1476-46e6-8269-f7b0a631af18",
+      "status": "planning",
+      "start_date": "2025-05-05",
+      "target_date": "2026-02-05",
+      "tasks": [
+        "5a6b3195-e282-4e46-b7a8-ce498a65601f",
+        "b00a7eda-0db0-4d06-8f69-7cbc8edb5339",
+        "289b6f66-6ccf-4ab2-94f0-5e36a364fd29",
+        "74dc176a-bc4d-4668-a1f3-3607e4dca8d8"
+      ],
+      "task_count": 4,
+      "planned_hours": 9.38,
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00",
+      "deleted_at": null
+    },
+    {
+      "id": "f023c04d-460c-496e-a7d8-fb3cbb91ba65",
+      "org": "2a330852-665a-4d9e-98a3-be54e76bda8a",
+      "name": "Sample vendor host manual billing health cluster note",
+      "key": "ZCW",
+      "description": "Teams that feel safe ask better questions. When people believe they can admit confusion without penalty, the whole group learns faster. Psychological safety is not a nice-to-have; it is the substrate of effective collaboration.",
+      "lead": "c647a588-aea3-4e59-a00b-1435719e548c",
+      "status": "active",
+      "start_date": "2025-10-06",
+      "target_date": "2026-02-26",
+      "tasks": [
+        "1f87fb9b-bdd0-46b2-b3d3-4abc0024b574",
+        "dee1a2c8-c59f-437a-a147-86dd639eb46e",
+        "23eefcc8-4b81-4302-ad63-09ed47ed68d1"
+      ],
+      "task_count": 3,
+      "planned_hours": 13.22,
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00",
+      "deleted_at": null
+    },
+    {
+      "id": "548a0f49-53cc-41ce-94f3-3c8344e06daa",
+      "org": "8e6ea525-14a0-42a4-8dfa-7909d14af473",
+      "name": "Path host secure",
+      "key": "PQW",
+      "description": "Time spent listening to users is rarely wasted. They will tell you, in their own words, where your product breaks down. The craft is in translating their frustrations into features that actually help.",
+      "lead": "5de60f46-a3fb-4080-bab9-339f3f2791bd",
+      "status": "active",
+      "start_date": "2025-05-03",
+      "target_date": "2025-06-11",
+      "tasks": [
+        "cfb0b591-bed9-4fa4-bdbf-79e45fb10650",
+        "1cafd742-97ea-4514-b893-7e0704e287f6",
+        "7db11dcd-2c63-4274-b9f1-b91849d54770",
+        "1df401a4-e2cb-451c-9aae-f11ee4a0ad83",
+        "8b520ad9-6316-4798-9b0d-5a258e99063e",
+        "d2d9873f-8bcf-4f12-9868-d4e46eade558"
+      ],
+      "task_count": 6,
+      "planned_hours": 60.1,
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00",
+      "deleted_at": null
+    },
+    {
+      "id": "b1b55374-35af-4a06-a23d-d173c22f201c",
+      "org": "2a330852-665a-4d9e-98a3-be54e76bda8a",
+      "name": "Team profile label draft path log",
+      "key": "UPJ",
+      "description": "In the long run, boring technology is a superpower. Established tools come with documentation, community, and hard-won stability. Novelty has its place, but reliability is what earns trust across years of operation.",
+      "lead": "9e03aecd-efc4-4184-91b5-908173c50672",
+      "status": "planning",
+      "start_date": "2026-01-03",
+      "target_date": "2026-03-23",
+      "tasks": [
+        "f7b8bd2e-a9f1-450c-b2d0-b50bfccab45f",
+        "d69d2341-215f-42a2-852d-c63aaf95861b",
+        "3d2df9ac-c2ec-4eaf-887b-f4a7ad744280",
+        "033e420a-8a7e-4fc8-807b-5c066ef90d4f"
+      ],
+      "task_count": 4,
+      "planned_hours": 21.1,
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00",
+      "deleted_at": null
+    },
+    {
+      "id": "67b8ac05-523f-4bf4-a848-26de6d0b1a69",
+      "org": "8e6ea525-14a0-42a4-8dfa-7909d14af473",
+      "name": "Mobile limit default object main",
+      "key": "GZS",
+      "description": "Data is a starting point, not a conclusion. Numbers give us a map, but judgment picks the route. The best teams pair rigorous measurement with thoughtful interpretation, treating insights as hypotheses rather than verdicts.",
+      "lead": "49a8f08f-2921-4791-8b30-e47b02b64628",
+      "status": "completed",
+      "start_date": "2025-03-15",
+      "target_date": null,
+      "tasks": [
+        "e1332a3e-94c6-46f3-8de4-0986c9672c85",
+        "08ce75aa-785a-4c79-869f-cd9c7257b63d",
+        "a387eb5c-3ea7-4f7e-a6b3-13442dcd25ce",
+        "69e969d1-1cb4-4b65-be6e-d9e0b72fd4d1"
+      ],
+      "task_count": 4,
+      "planned_hours": 19.06,
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00",
+      "deleted_at": null
+    }
+  ],
+  "Task": [
+    {
+      "id": "5a6b3195-e282-4e46-b7a8-ce498a65601f",
+      "project": "79e0edc3-955d-4bb6-b9e1-05dfed9aa778",
+      "key": "KTY-1",
+      "title": "Support node profile engine runtime",
+      "description": null,
+      "status": "in_progress",
+      "priority": "high",
+      "assignee": null,
+      "reporter": "9e03aecd-efc4-4184-91b5-908173c50672",
+      "estimate_hours": 3.18,
+      "actual_hours": 22.19,
+      "due_date": "2025-09-04",
+      "parent": null,
+      "labels": [
+        "c6edfa08-988a-402f-a339-e3ab061a0948",
+        "74be5339-f332-494b-a085-c54ce441f480",
+        "1241be30-a6fa-469f-a1a8-452bf187e881",
+        "ac274386-45da-4e3e-b63f-61e2bd4db538"
+      ],
+      "comments": [
+        "8f0bb2fb-197d-4116-b851-a6a54ff42089",
+        "2452f463-9a3d-4772-92ad-d462084d98ea"
+      ],
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "cfb0b591-bed9-4fa4-bdbf-79e45fb10650",
+      "project": "548a0f49-53cc-41ce-94f3-3c8344e06daa",
+      "key": "PQW-2",
+      "title": "Version",
+      "description": "In the long run, boring technology is a superpower. Established tools come with documentation, community, and hard-won stability. Novelty has its place, but reliability is what earns trust across years of operation.",
+      "status": "in_progress",
+      "priority": "medium",
+      "assignee": "02896a57-b59b-48eb-813c-5626ecb53246",
+      "reporter": "3175a75b-0f94-4993-954b-d90521ea0dc1",
+      "estimate_hours": 13.64,
+      "actual_hours": 54.41,
+      "due_date": "2025-05-18",
+      "parent": null,
+      "labels": [
+        "5132cb88-b4e7-4a33-8c71-7f193067968d",
+        "c6edfa08-988a-402f-a339-e3ab061a0948"
+      ],
+      "comments": [],
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "1cafd742-97ea-4514-b893-7e0704e287f6",
+      "project": "548a0f49-53cc-41ce-94f3-3c8344e06daa",
+      "key": "PQW-3",
+      "title": "Task internal initial output route app build initial record build public share",
+      "description": "Good interfaces vanish into the task at hand. Users should feel that the software is an extension of their intent, not an obstacle to it. Every extra click, every confusing label, chips away at that illusion.",
+      "status": "in_progress",
+      "priority": "low",
+      "assignee": "02896a57-b59b-48eb-813c-5626ecb53246",
+      "reporter": "49a8f08f-2921-4791-8b30-e47b02b64628",
+      "estimate_hours": 6.24,
+      "actual_hours": 37.93,
+      "due_date": "2025-05-30",
+      "parent": null,
+      "labels": [],
+      "comments": [
+        "0c55168e-419c-4f8b-bcb0-f24284ec3671",
+        "d9a581da-9043-4839-8cc4-9f5cb3ddebb0",
+        "7705e4e6-23b6-483f-8f08-e0a164879f9b"
+      ],
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "e1332a3e-94c6-46f3-8de4-0986c9672c85",
+      "project": "67b8ac05-523f-4bf4-a848-26de6d0b1a69",
+      "key": "GZS-4",
+      "title": "Account setup option log script static stage load verify draft region profile",
+      "description": "Time spent listening to users is rarely wasted. They will tell you, in their own words, where your product breaks down. The craft is in translating their frustrations into features that actually help.",
+      "status": "todo",
+      "priority": "critical",
+      "assignee": null,
+      "reporter": "e339a366-fb1d-4b77-a582-103f7603d3bb",
+      "estimate_hours": 3.86,
+      "actual_hours": 37.55,
+      "due_date": "2025-04-10",
+      "parent": null,
+      "labels": [
+        "7cbaf06e-ea7b-47ec-b70c-708a715ce538",
+        "07f55d70-36c3-4292-9015-9d37f9359e31",
+        "1241be30-a6fa-469f-a1a8-452bf187e881",
+        "ac274386-45da-4e3e-b63f-61e2bd4db538"
+      ],
+      "comments": [
+        "964c7483-4f05-4b28-bcc2-f5dfc97efe2a",
+        "87c8ced1-7862-4e5d-bfab-d92239f5c887",
+        "b9cb7f10-e606-45e2-bc68-fe10909a8029"
+      ],
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "08ce75aa-785a-4c79-869f-cd9c7257b63d",
+      "project": "67b8ac05-523f-4bf4-a848-26de6d0b1a69",
+      "key": "GZS-5",
+      "title": "Link reset state export migrate",
+      "description": null,
+      "status": "backlog",
+      "priority": "medium",
+      "assignee": "5de60f46-a3fb-4080-bab9-339f3f2791bd",
+      "reporter": "5de60f46-a3fb-4080-bab9-339f3f2791bd",
+      "estimate_hours": 1.5,
+      "actual_hours": 3.59,
+      "due_date": "2025-03-25",
+      "parent": "1cafd742-97ea-4514-b893-7e0704e287f6",
+      "labels": [
+        "07f55d70-36c3-4292-9015-9d37f9359e31",
+        "ac274386-45da-4e3e-b63f-61e2bd4db538",
+        "c6edfa08-988a-402f-a339-e3ab061a0948",
+        "74be5339-f332-494b-a085-c54ce441f480"
+      ],
+      "comments": [
+        "c9f5cb8a-a65e-466d-aebe-c24bc2112b50"
+      ],
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "a387eb5c-3ea7-4f7e-a6b3-13442dcd25ce",
+      "project": "67b8ac05-523f-4bf4-a848-26de6d0b1a69",
+      "key": "GZS-6",
+      "title": "Task object audit static project key remote standard event auto design index review widget sync fix",
+      "description": null,
+      "status": "todo",
+      "priority": "medium",
+      "assignee": "49a8f08f-2921-4791-8b30-e47b02b64628",
+      "reporter": "02896a57-b59b-48eb-813c-5626ecb53246",
+      "estimate_hours": 2.49,
+      "actual_hours": 27.7,
+      "due_date": "2025-03-26",
+      "parent": "08ce75aa-785a-4c79-869f-cd9c7257b63d",
+      "labels": [
+        "cb7ddc50-17e8-494f-bb8b-0f687042dee4",
+        "07f55d70-36c3-4292-9015-9d37f9359e31",
+        "1241be30-a6fa-469f-a1a8-452bf187e881",
+        "c6edfa08-988a-402f-a339-e3ab061a0948"
+      ],
+      "comments": [],
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "7db11dcd-2c63-4274-b9f1-b91849d54770",
+      "project": "548a0f49-53cc-41ce-94f3-3c8344e06daa",
+      "key": "PQW-7",
+      "title": "Export analytics search token input",
+      "description": null,
+      "status": "in_progress",
+      "priority": "medium",
+      "assignee": "db091a12-cb74-45eb-b70d-1ba14df4afd0",
+      "reporter": "db091a12-cb74-45eb-b70d-1ba14df4afd0",
+      "estimate_hours": 16.13,
+      "actual_hours": 53.92,
+      "due_date": "2025-05-12",
+      "parent": null,
+      "labels": [
+        "88999525-784f-4fe1-879c-91a0cca75231",
+        "5132cb88-b4e7-4a33-8c71-7f193067968d",
+        "cb7ddc50-17e8-494f-bb8b-0f687042dee4"
+      ],
+      "comments": [
+        "5a8d763d-804c-47f0-8e4b-c25ce155dfdf",
+        "ee614f84-80aa-446a-a2f8-8a7be5850cca",
+        "b4cf8d16-71b9-4e5e-947b-fb0a4bf3df08"
+      ],
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "1df401a4-e2cb-451c-9aae-f11ee4a0ad83",
+      "project": "548a0f49-53cc-41ce-94f3-3c8344e06daa",
+      "key": "PQW-8",
+      "title": "Service auto path sync state match standard team role filter backup start action level standard list app job alert",
+      "description": "The best systems are designed to be understood. Every file, every function, every name is an opportunity to make a future reader's life a little easier. Favor clarity over cleverness and your future self will thank you.",
+      "status": "todo",
+      "priority": "medium",
+      "assignee": "49a8f08f-2921-4791-8b30-e47b02b64628",
+      "reporter": "02896a57-b59b-48eb-813c-5626ecb53246",
+      "estimate_hours": 12.88,
+      "actual_hours": 52.23,
+      "due_date": "2025-05-03",
+      "parent": "7db11dcd-2c63-4274-b9f1-b91849d54770",
+      "labels": [
+        "74be5339-f332-494b-a085-c54ce441f480",
+        "c6edfa08-988a-402f-a339-e3ab061a0948",
+        "7cbaf06e-ea7b-47ec-b70c-708a715ce538"
+      ],
+      "comments": [
+        "a0221869-bf35-4b35-b4cf-18f61e5ee854",
+        "87896603-6f43-442b-936c-f980a3f52cdb",
+        "8a727bef-d390-4df5-9db5-d2ec9a96a56c",
+        "93381f57-27ff-45d1-ab5f-53226688a65b"
+      ],
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "4cb4f5c3-bc77-4abb-9a13-63bbc099c043",
+      "project": "41316581-b751-40f4-aac4-e462f1bf63d2",
+      "key": "XGB-9",
+      "title": "Test scope submit debug package trigger migrate transfer",
+      "description": null,
+      "status": "cancelled",
+      "priority": "critical",
+      "assignee": "e6def4df-b632-4269-98e2-4c57c0f75863",
+      "reporter": "e6def4df-b632-4269-98e2-4c57c0f75863",
+      "estimate_hours": 2.87,
+      "actual_hours": 25.41,
+      "due_date": null,
+      "parent": "cfb0b591-bed9-4fa4-bdbf-79e45fb10650",
+      "labels": [
+        "88999525-784f-4fe1-879c-91a0cca75231"
+      ],
+      "comments": [
+        "e4f35da5-382b-4a33-bd91-1329d9ecd63f"
+      ],
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "f7b8bd2e-a9f1-450c-b2d0-b50bfccab45f",
+      "project": "b1b55374-35af-4a06-a23d-d173c22f201c",
+      "key": "UPJ-10",
+      "title": "Custom cloud sample driver",
+      "description": null,
+      "status": "in_progress",
+      "priority": "low",
+      "assignee": null,
+      "reporter": "232e5547-08bc-4424-a8cc-62f6806fd886",
+      "estimate_hours": 4.13,
+      "actual_hours": 33.75,
+      "due_date": "2026-02-09",
+      "parent": null,
+      "labels": [
+        "c6edfa08-988a-402f-a339-e3ab061a0948",
+        "ac274386-45da-4e3e-b63f-61e2bd4db538",
+        "7cbaf06e-ea7b-47ec-b70c-708a715ce538"
+      ],
+      "comments": [
+        "b604b25e-9af1-4c52-8a55-2bfeb1ed91cc",
+        "75760111-c8f2-4cc8-a9c3-87891ca36f71"
+      ],
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "1f87fb9b-bdd0-46b2-b3d3-4abc0024b574",
+      "project": "f023c04d-460c-496e-a7d8-fb3cbb91ba65",
+      "key": "ZCW-11",
+      "title": "Release global submit archive action analytics analytics main reset single sync search key",
+      "description": null,
+      "status": "in_progress",
+      "priority": "medium",
+      "assignee": null,
+      "reporter": "232e5547-08bc-4424-a8cc-62f6806fd886",
+      "estimate_hours": 1.96,
+      "actual_hours": 13.0,
+      "due_date": "2026-01-15",
+      "parent": null,
+      "labels": [
+        "c6edfa08-988a-402f-a339-e3ab061a0948"
+      ],
+      "comments": [],
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "b00a7eda-0db0-4d06-8f69-7cbc8edb5339",
+      "project": "79e0edc3-955d-4bb6-b9e1-05dfed9aa778",
+      "key": "KTY-12",
+      "title": "Option network check service open list panel file data",
+      "description": null,
+      "status": "done",
+      "priority": "low",
+      "assignee": "78e58cf0-5a5f-4b87-843c-263d7418d972",
+      "reporter": "e810d26a-b507-4b09-8874-279f97668e19",
+      "estimate_hours": 3.76,
+      "actual_hours": 24.01,
+      "due_date": null,
+      "parent": null,
+      "labels": [
+        "1241be30-a6fa-469f-a1a8-452bf187e881",
+        "cb7ddc50-17e8-494f-bb8b-0f687042dee4",
+        "7cbaf06e-ea7b-47ec-b70c-708a715ce538",
+        "5132cb88-b4e7-4a33-8c71-7f193067968d"
+      ],
+      "comments": [
+        "83d94d47-b8d7-445a-86d1-1729b9d690a5"
+      ],
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "174c9cde-34ca-462a-bb8e-09e6c11145cd",
+      "project": "41316581-b751-40f4-aac4-e462f1bf63d2",
+      "key": "XGB-13",
+      "title": "Media",
+      "description": null,
+      "status": "review",
+      "priority": "low",
+      "assignee": "9e876169-474e-4007-8dfc-00ba03f6da37",
+      "reporter": "2583e0c5-bb5a-4712-8a46-761b76fe3d08",
+      "estimate_hours": 7.47,
+      "actual_hours": 46.89,
+      "due_date": "2026-08-08",
+      "parent": null,
+      "labels": [
+        "c6edfa08-988a-402f-a339-e3ab061a0948",
+        "7cbaf06e-ea7b-47ec-b70c-708a715ce538",
+        "88999525-784f-4fe1-879c-91a0cca75231"
+      ],
+      "comments": [
+        "d7629e4d-16c7-44b5-ba64-3e9957fe287f"
+      ],
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "69e969d1-1cb4-4b65-be6e-d9e0b72fd4d1",
+      "project": "67b8ac05-523f-4bf4-a848-26de6d0b1a69",
+      "key": "GZS-14",
+      "title": "Profile billing file share server metric group build runtime config network level setup migrate file fix",
+      "description": null,
+      "status": "in_progress",
+      "priority": "low",
+      "assignee": null,
+      "reporter": "e339a366-fb1d-4b77-a582-103f7603d3bb",
+      "estimate_hours": 11.21,
+      "actual_hours": 42.89,
+      "due_date": "2025-03-17",
+      "parent": null,
+      "labels": [
+        "ac274386-45da-4e3e-b63f-61e2bd4db538",
+        "c6edfa08-988a-402f-a339-e3ab061a0948"
+      ],
+      "comments": [
+        "77a5d175-44cd-45b7-9272-2c1de991cd38"
+      ],
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "8b520ad9-6316-4798-9b0d-5a258e99063e",
+      "project": "548a0f49-53cc-41ce-94f3-3c8344e06daa",
+      "key": "PQW-15",
+      "title": "Network secure source cluster fix",
+      "description": "Data is a starting point, not a conclusion. Numbers give us a map, but judgment picks the route. The best teams pair rigorous measurement with thoughtful interpretation, treating insights as hypotheses rather than verdicts.",
+      "status": "done",
+      "priority": "low",
+      "assignee": "72171c5f-ecaf-49ad-8663-6a558959acec",
+      "reporter": "e339a366-fb1d-4b77-a582-103f7603d3bb",
+      "estimate_hours": 8.14,
+      "actual_hours": 39.09,
+      "due_date": null,
+      "parent": "1f87fb9b-bdd0-46b2-b3d3-4abc0024b574",
+      "labels": [
+        "5132cb88-b4e7-4a33-8c71-7f193067968d"
+      ],
+      "comments": [],
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "dee1a2c8-c59f-437a-a147-86dd639eb46e",
+      "project": "f023c04d-460c-496e-a7d8-fb3cbb91ba65",
+      "key": "ZCW-16",
+      "title": "Monitor driver log audit source domain secure data content key initial version panel feature setup asset step",
+      "description": "When a team aligns on the problem, solutions begin to converge. Most disagreements are really disagreements about what is being solved in the first place. Start with the question, not the answer.",
+      "status": "todo",
+      "priority": "low",
+      "assignee": "e810d26a-b507-4b09-8874-279f97668e19",
+      "reporter": "e810d26a-b507-4b09-8874-279f97668e19",
+      "estimate_hours": 8.62,
+      "actual_hours": 43.69,
+      "due_date": null,
+      "parent": null,
+      "labels": [
+        "74be5339-f332-494b-a085-c54ce441f480",
+        "1241be30-a6fa-469f-a1a8-452bf187e881"
+      ],
+      "comments": [
+        "a8df0e48-78ef-4361-a7ec-5b634e4461ff"
+      ],
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "d69d2341-215f-42a2-852d-c63aaf95861b",
+      "project": "b1b55374-35af-4a06-a23d-d173c22f201c",
+      "key": "UPJ-17",
+      "title": "Product output review session note metric style data market simple app",
+      "description": "Teams that feel safe ask better questions. When people believe they can admit confusion without penalty, the whole group learns faster. Psychological safety is not a nice-to-have; it is the substrate of effective collaboration.",
+      "status": "todo",
+      "priority": "medium",
+      "assignee": "78e58cf0-5a5f-4b87-843c-263d7418d972",
+      "reporter": "232e5547-08bc-4424-a8cc-62f6806fd886",
+      "estimate_hours": 4.65,
+      "actual_hours": 31.23,
+      "due_date": "2026-01-22",
+      "parent": "dee1a2c8-c59f-437a-a147-86dd639eb46e",
+      "labels": [
+        "74be5339-f332-494b-a085-c54ce441f480",
+        "5132cb88-b4e7-4a33-8c71-7f193067968d"
+      ],
+      "comments": [],
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "d2d9873f-8bcf-4f12-9868-d4e46eade558",
+      "project": "548a0f49-53cc-41ce-94f3-3c8344e06daa",
+      "key": "PQW-18",
+      "title": "Layer project item step signal job test process admin update vendor template",
+      "description": null,
+      "status": "done",
+      "priority": "medium",
+      "assignee": "db091a12-cb74-45eb-b70d-1ba14df4afd0",
+      "reporter": "3175a75b-0f94-4993-954b-d90521ea0dc1",
+      "estimate_hours": 3.07,
+      "actual_hours": 16.99,
+      "due_date": null,
+      "parent": null,
+      "labels": [
+        "7cbaf06e-ea7b-47ec-b70c-708a715ce538",
+        "5132cb88-b4e7-4a33-8c71-7f193067968d",
+        "07f55d70-36c3-4292-9015-9d37f9359e31"
+      ],
+      "comments": [
+        "2109c63f-6ee3-464c-a6a0-e067965d0bf1"
+      ],
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "3d2df9ac-c2ec-4eaf-887b-f4a7ad744280",
+      "project": "b1b55374-35af-4a06-a23d-d173c22f201c",
+      "key": "UPJ-19",
+      "title": "Remote alpha",
+      "description": "Time spent listening to users is rarely wasted. They will tell you, in their own words, where your product breaks down. The craft is in translating their frustrations into features that actually help.",
+      "status": "backlog",
+      "priority": "low",
+      "assignee": "c647a588-aea3-4e59-a00b-1435719e548c",
+      "reporter": "e810d26a-b507-4b09-8874-279f97668e19",
+      "estimate_hours": 6.1,
+      "actual_hours": 35.69,
+      "due_date": "2026-02-16",
+      "parent": null,
+      "labels": [
+        "7cbaf06e-ea7b-47ec-b70c-708a715ce538",
+        "c6edfa08-988a-402f-a339-e3ab061a0948",
+        "1241be30-a6fa-469f-a1a8-452bf187e881"
+      ],
+      "comments": [
+        "cf89089a-6e87-4a5d-afbe-43dd033fc0ee"
+      ],
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "23eefcc8-4b81-4302-ad63-09ed47ed68d1",
+      "project": "f023c04d-460c-496e-a7d8-fb3cbb91ba65",
+      "key": "ZCW-20",
+      "title": "Handler single token volume market policy mobile single main status legacy account profile proxy internal fix",
+      "description": "Trust compounds like interest. Every interaction either deposits or withdraws, and the balance determines how far your ideas can travel. Consistency in small things is what makes the big things possible.",
+      "status": "in_progress",
+      "priority": "low",
+      "assignee": "e810d26a-b507-4b09-8874-279f97668e19",
+      "reporter": "9e03aecd-efc4-4184-91b5-908173c50672",
+      "estimate_hours": 2.64,
+      "actual_hours": 12.91,
+      "due_date": null,
+      "parent": null,
+      "labels": [],
+      "comments": [],
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "033e420a-8a7e-4fc8-807b-5c066ef90d4f",
+      "project": "b1b55374-35af-4a06-a23d-d173c22f201c",
+      "key": "UPJ-21",
+      "title": "User label key beta",
+      "description": null,
+      "status": "in_progress",
+      "priority": "medium",
+      "assignee": null,
+      "reporter": "e810d26a-b507-4b09-8874-279f97668e19",
+      "estimate_hours": 6.22,
+      "actual_hours": 52.22,
+      "due_date": null,
+      "parent": null,
+      "labels": [
+        "07f55d70-36c3-4292-9015-9d37f9359e31"
+      ],
+      "comments": [
+        "059c9564-4ad8-4ca5-ba6c-fcf7a8459837"
+      ],
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "289b6f66-6ccf-4ab2-94f0-5e36a364fd29",
+      "project": "79e0edc3-955d-4bb6-b9e1-05dfed9aa778",
+      "key": "KTY-22",
+      "title": "Limit account user item test notify core profile profile fix",
+      "description": null,
+      "status": "todo",
+      "priority": "medium",
+      "assignee": "9e03aecd-efc4-4184-91b5-908173c50672",
+      "reporter": "c647a588-aea3-4e59-a00b-1435719e548c",
+      "estimate_hours": 1.25,
+      "actual_hours": 10.79,
+      "due_date": "2025-08-09",
+      "parent": null,
+      "labels": [
+        "1241be30-a6fa-469f-a1a8-452bf187e881",
+        "5132cb88-b4e7-4a33-8c71-7f193067968d",
+        "07f55d70-36c3-4292-9015-9d37f9359e31"
+      ],
+      "comments": [
+        "9a55abba-d937-4bed-8a62-ca546858e551",
+        "6e41e9dc-d1bb-4673-8eba-6602ab7b7943"
+      ],
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "74dc176a-bc4d-4668-a1f3-3607e4dca8d8",
+      "project": "79e0edc3-955d-4bb6-b9e1-05dfed9aa778",
+      "key": "KTY-23",
+      "title": "Auto volume backup region style limit plugin snapshot simple support batch option account install label",
+      "description": null,
+      "status": "review",
+      "priority": "high",
+      "assignee": "9e03aecd-efc4-4184-91b5-908173c50672",
+      "reporter": "9e03aecd-efc4-4184-91b5-908173c50672",
+      "estimate_hours": 1.19,
+      "actual_hours": 6.47,
+      "due_date": null,
+      "parent": null,
+      "labels": [
+        "ac274386-45da-4e3e-b63f-61e2bd4db538",
+        "cb7ddc50-17e8-494f-bb8b-0f687042dee4",
+        "1241be30-a6fa-469f-a1a8-452bf187e881",
+        "74be5339-f332-494b-a085-c54ce441f480"
+      ],
+      "comments": [],
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "e7c6be98-c375-4d5f-b989-af2e0afacf3e",
+      "project": "41316581-b751-40f4-aac4-e462f1bf63d2",
+      "key": "XGB-24",
+      "title": "Daily package backup edge upload rule label load patch fix",
+      "description": "Progress feels slow in the moment and obvious in retrospect. The challenge is to keep showing up even when the work feels invisible. Direction matters more than speed, especially over years.",
+      "status": "done",
+      "priority": "medium",
+      "assignee": "2583e0c5-bb5a-4712-8a46-761b76fe3d08",
+      "reporter": "2583e0c5-bb5a-4712-8a46-761b76fe3d08",
+      "estimate_hours": 1.12,
+      "actual_hours": 6.41,
+      "due_date": "2026-07-15",
+      "parent": null,
+      "labels": [
+        "5132cb88-b4e7-4a33-8c71-7f193067968d"
+      ],
+      "comments": [
+        "02d2dbba-7ae4-4f88-baeb-a0b53a0afffa",
+        "43647a83-e6ec-4669-a217-ca7c7dbceb5f"
+      ],
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    }
+  ],
+  "Label": [
+    {
+      "id": "88999525-784f-4fe1-879c-91a0cca75231",
+      "project": "67b8ac05-523f-4bf4-a848-26de6d0b1a69",
+      "name": "ux",
+      "color": "#FFA500"
+    },
+    {
+      "id": "c6edfa08-988a-402f-a339-e3ab061a0948",
+      "project": "67b8ac05-523f-4bf4-a848-26de6d0b1a69",
+      "name": "bug",
+      "color": "#708090"
+    },
+    {
+      "id": "07f55d70-36c3-4292-9015-9d37f9359e31",
+      "project": "79e0edc3-955d-4bb6-b9e1-05dfed9aa778",
+      "name": "docs",
+      "color": "#FFFFFF"
+    },
+    {
+      "id": "7cbaf06e-ea7b-47ec-b70c-708a715ce538",
+      "project": "f023c04d-460c-496e-a7d8-fb3cbb91ba65",
+      "name": "ux",
+      "color": "#F5F5DC"
+    },
+    {
+      "id": "ac274386-45da-4e3e-b63f-61e2bd4db538",
+      "project": "41316581-b751-40f4-aac4-e462f1bf63d2",
+      "name": "perf",
+      "color": "#FA8072"
+    },
+    {
+      "id": "5132cb88-b4e7-4a33-8c71-7f193067968d",
+      "project": "41316581-b751-40f4-aac4-e462f1bf63d2",
+      "name": "perf",
+      "color": "#A52A2A"
+    },
+    {
+      "id": "74be5339-f332-494b-a085-c54ce441f480",
+      "project": "41316581-b751-40f4-aac4-e462f1bf63d2",
+      "name": "bug",
+      "color": "#00FF00"
+    },
+    {
+      "id": "1241be30-a6fa-469f-a1a8-452bf187e881",
+      "project": "548a0f49-53cc-41ce-94f3-3c8344e06daa",
+      "name": "improvement",
+      "color": "#FFC0CB"
+    },
+    {
+      "id": "cb7ddc50-17e8-494f-bb8b-0f687042dee4",
+      "project": "67b8ac05-523f-4bf4-a848-26de6d0b1a69",
+      "name": "ux",
+      "color": "#FF0000"
+    }
+  ],
+  "Comment": [
+    {
+      "id": "a0221869-bf35-4b35-b4cf-18f61e5ee854",
+      "task": "1df401a4-e2cb-451c-9aae-f11ee4a0ad83",
+      "author": "3175a75b-0f94-4993-954b-d90521ea0dc1",
+      "body": "Clear thinking leads to clear writing, and clear writing leads to clear thinking. They reinforce each other in a loop that grows stronger with practice. Invest in the basics and the rest takes care of itself.",
+      "edited": false,
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "d7629e4d-16c7-44b5-ba64-3e9957fe287f",
+      "task": "174c9cde-34ca-462a-bb8e-09e6c11145cd",
+      "author": "2583e0c5-bb5a-4712-8a46-761b76fe3d08",
+      "body": "When a team aligns on the problem, solutions begin to converge. Most disagreements are really disagreements about what is being solved in the first place. Start with the question, not the answer.",
+      "edited": false,
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "0c55168e-419c-4f8b-bcb0-f24284ec3671",
+      "task": "1cafd742-97ea-4514-b893-7e0704e287f6",
+      "author": "72171c5f-ecaf-49ad-8663-6a558959acec",
+      "body": "Every line of production code is a promise to maintain it. Think carefully before adding, and more carefully before removing. Respect the work that came before, even as you improve upon it.",
+      "edited": false,
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "5a8d763d-804c-47f0-8e4b-c25ce155dfdf",
+      "task": "7db11dcd-2c63-4274-b9f1-b91849d54770",
+      "author": "49a8f08f-2921-4791-8b30-e47b02b64628",
+      "body": "Good interfaces vanish into the task at hand. Users should feel that the software is an extension of their intent, not an obstacle to it. Every extra click, every confusing label, chips away at that illusion.",
+      "edited": false,
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "c9f5cb8a-a65e-466d-aebe-c24bc2112b50",
+      "task": "08ce75aa-785a-4c79-869f-cd9c7257b63d",
+      "author": "e339a366-fb1d-4b77-a582-103f7603d3bb",
+      "body": "Building reliable software is less about heroics and more about habits. Engineers who write tests, document assumptions, and leave the code better than they found it compound their impact across years.",
+      "edited": true,
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "83d94d47-b8d7-445a-86d1-1729b9d690a5",
+      "task": "b00a7eda-0db0-4d06-8f69-7cbc8edb5339",
+      "author": "9e03aecd-efc4-4184-91b5-908173c50672",
+      "body": "A product is rarely judged by a single feature. Instead, users form opinions based on the accumulated weight of countless tiny interactions. Get the small things right, and the big things have room to shine.",
+      "edited": true,
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "87896603-6f43-442b-936c-f980a3f52cdb",
+      "task": "1df401a4-e2cb-451c-9aae-f11ee4a0ad83",
+      "author": "72171c5f-ecaf-49ad-8663-6a558959acec",
+      "body": "Building reliable software is less about heroics and more about habits. Engineers who write tests, document assumptions, and leave the code better than they found it compound their impact across years.",
+      "edited": false,
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "b604b25e-9af1-4c52-8a55-2bfeb1ed91cc",
+      "task": "f7b8bd2e-a9f1-450c-b2d0-b50bfccab45f",
+      "author": "530209ee-1476-46e6-8269-f7b0a631af18",
+      "body": "Every line of production code is a promise to maintain it. Think carefully before adding, and more carefully before removing. Respect the work that came before, even as you improve upon it.",
+      "edited": false,
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "964c7483-4f05-4b28-bcc2-f5dfc97efe2a",
+      "task": "e1332a3e-94c6-46f3-8de4-0986c9672c85",
+      "author": "72171c5f-ecaf-49ad-8663-6a558959acec",
+      "body": "When a team aligns on the problem, solutions begin to converge. Most disagreements are really disagreements about what is being solved in the first place. Start with the question, not the answer.",
+      "edited": false,
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "87c8ced1-7862-4e5d-bfab-d92239f5c887",
+      "task": "e1332a3e-94c6-46f3-8de4-0986c9672c85",
+      "author": "db091a12-cb74-45eb-b70d-1ba14df4afd0",
+      "body": "Every line of production code is a promise to maintain it. Think carefully before adding, and more carefully before removing. Respect the work that came before, even as you improve upon it.",
+      "edited": false,
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "8f0bb2fb-197d-4116-b851-a6a54ff42089",
+      "task": "5a6b3195-e282-4e46-b7a8-ce498a65601f",
+      "author": "c647a588-aea3-4e59-a00b-1435719e548c",
+      "body": "The best systems are designed to be understood. Every file, every function, every name is an opportunity to make a future reader's life a little easier. Favor clarity over cleverness and your future self will thank you.",
+      "edited": false,
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "a8df0e48-78ef-4361-a7ec-5b634e4461ff",
+      "task": "dee1a2c8-c59f-437a-a147-86dd639eb46e",
+      "author": "e810d26a-b507-4b09-8874-279f97668e19",
+      "body": "Building reliable software is less about heroics and more about habits. Engineers who write tests, document assumptions, and leave the code better than they found it compound their impact across years.",
+      "edited": false,
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "059c9564-4ad8-4ca5-ba6c-fcf7a8459837",
+      "task": "033e420a-8a7e-4fc8-807b-5c066ef90d4f",
+      "author": "8f064a9e-5cf8-4022-8384-4b574288c070",
+      "body": "Collaboration across disciplines produces results that no single team could achieve. Designers surface user needs, engineers ground ideas in reality, and product managers hold the tension between vision and execution. When it works, the whole is far greater than the sum of its parts.",
+      "edited": false,
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "2452f463-9a3d-4772-92ad-d462084d98ea",
+      "task": "5a6b3195-e282-4e46-b7a8-ce498a65601f",
+      "author": "8f064a9e-5cf8-4022-8384-4b574288c070",
+      "body": "When a team aligns on the problem, solutions begin to converge. Most disagreements are really disagreements about what is being solved in the first place. Start with the question, not the answer.",
+      "edited": true,
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "77a5d175-44cd-45b7-9272-2c1de991cd38",
+      "task": "69e969d1-1cb4-4b65-be6e-d9e0b72fd4d1",
+      "author": "02896a57-b59b-48eb-813c-5626ecb53246",
+      "body": "Data is a starting point, not a conclusion. Numbers give us a map, but judgment picks the route. The best teams pair rigorous measurement with thoughtful interpretation, treating insights as hypotheses rather than verdicts.",
+      "edited": false,
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "8a727bef-d390-4df5-9db5-d2ec9a96a56c",
+      "task": "1df401a4-e2cb-451c-9aae-f11ee4a0ad83",
+      "author": "49a8f08f-2921-4791-8b30-e47b02b64628",
+      "body": "In the long run, boring technology is a superpower. Established tools come with documentation, community, and hard-won stability. Novelty has its place, but reliability is what earns trust across years of operation.",
+      "edited": false,
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "93381f57-27ff-45d1-ab5f-53226688a65b",
+      "task": "1df401a4-e2cb-451c-9aae-f11ee4a0ad83",
+      "author": "3175a75b-0f94-4993-954b-d90521ea0dc1",
+      "body": "Teams that feel safe ask better questions. When people believe they can admit confusion without penalty, the whole group learns faster. Psychological safety is not a nice-to-have; it is the substrate of effective collaboration.",
+      "edited": false,
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "e4f35da5-382b-4a33-bd91-1329d9ecd63f",
+      "task": "4cb4f5c3-bc77-4abb-9a13-63bbc099c043",
+      "author": "e6def4df-b632-4269-98e2-4c57c0f75863",
+      "body": "Clear thinking leads to clear writing, and clear writing leads to clear thinking. They reinforce each other in a loop that grows stronger with practice. Invest in the basics and the rest takes care of itself.",
+      "edited": false,
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "9a55abba-d937-4bed-8a62-ca546858e551",
+      "task": "289b6f66-6ccf-4ab2-94f0-5e36a364fd29",
+      "author": "e810d26a-b507-4b09-8874-279f97668e19",
+      "body": "Building reliable software is less about heroics and more about habits. Engineers who write tests, document assumptions, and leave the code better than they found it compound their impact across years.",
+      "edited": false,
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "ee614f84-80aa-446a-a2f8-8a7be5850cca",
+      "task": "7db11dcd-2c63-4274-b9f1-b91849d54770",
+      "author": "72171c5f-ecaf-49ad-8663-6a558959acec",
+      "body": "Careful observation beats clever prediction. The world rewards those who pay attention to what is really happening rather than what they expected. Notice the anomalies, and you will often find the next opportunity.",
+      "edited": false,
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "d9a581da-9043-4839-8cc4-9f5cb3ddebb0",
+      "task": "1cafd742-97ea-4514-b893-7e0704e287f6",
+      "author": "3175a75b-0f94-4993-954b-d90521ea0dc1",
+      "body": "The best systems are designed to be understood. Every file, every function, every name is an opportunity to make a future reader's life a little easier. Favor clarity over cleverness and your future self will thank you.",
+      "edited": false,
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "75760111-c8f2-4cc8-a9c3-87891ca36f71",
+      "task": "f7b8bd2e-a9f1-450c-b2d0-b50bfccab45f",
+      "author": "c647a588-aea3-4e59-a00b-1435719e548c",
+      "body": "Writing code is easy compared with writing the right code. The hardest engineering work happens in the conversations, the decisions, and the willingness to delete what is not working. Code is cheap; judgment is expensive.",
+      "edited": false,
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "cf89089a-6e87-4a5d-afbe-43dd033fc0ee",
+      "task": "3d2df9ac-c2ec-4eaf-887b-f4a7ad744280",
+      "author": "232e5547-08bc-4424-a8cc-62f6806fd886",
+      "body": "Teams that feel safe ask better questions. When people believe they can admit confusion without penalty, the whole group learns faster. Psychological safety is not a nice-to-have; it is the substrate of effective collaboration.",
+      "edited": false,
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "02d2dbba-7ae4-4f88-baeb-a0b53a0afffa",
+      "task": "e7c6be98-c375-4d5f-b989-af2e0afacf3e",
+      "author": "e6def4df-b632-4269-98e2-4c57c0f75863",
+      "body": "Trust compounds like interest. Every interaction either deposits or withdraws, and the balance determines how far your ideas can travel. Consistency in small things is what makes the big things possible.",
+      "edited": true,
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "b9cb7f10-e606-45e2-bc68-fe10909a8029",
+      "task": "e1332a3e-94c6-46f3-8de4-0986c9672c85",
+      "author": "5de60f46-a3fb-4080-bab9-339f3f2791bd",
+      "body": "The best systems are designed to be understood. Every file, every function, every name is an opportunity to make a future reader's life a little easier. Favor clarity over cleverness and your future self will thank you.",
+      "edited": false,
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "7705e4e6-23b6-483f-8f08-e0a164879f9b",
+      "task": "1cafd742-97ea-4514-b893-7e0704e287f6",
+      "author": "72171c5f-ecaf-49ad-8663-6a558959acec",
+      "body": "The best systems are designed to be understood. Every file, every function, every name is an opportunity to make a future reader's life a little easier. Favor clarity over cleverness and your future self will thank you.",
+      "edited": false,
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "2109c63f-6ee3-464c-a6a0-e067965d0bf1",
+      "task": "d2d9873f-8bcf-4f12-9868-d4e46eade558",
+      "author": "3175a75b-0f94-4993-954b-d90521ea0dc1",
+      "body": "Trust compounds like interest. Every interaction either deposits or withdraws, and the balance determines how far your ideas can travel. Consistency in small things is what makes the big things possible.",
+      "edited": false,
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "b4cf8d16-71b9-4e5e-947b-fb0a4bf3df08",
+      "task": "7db11dcd-2c63-4274-b9f1-b91849d54770",
+      "author": "02896a57-b59b-48eb-813c-5626ecb53246",
+      "body": "In the long run, boring technology is a superpower. Established tools come with documentation, community, and hard-won stability. Novelty has its place, but reliability is what earns trust across years of operation.",
+      "edited": false,
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "43647a83-e6ec-4669-a217-ca7c7dbceb5f",
+      "task": "e7c6be98-c375-4d5f-b989-af2e0afacf3e",
+      "author": "e6def4df-b632-4269-98e2-4c57c0f75863",
+      "body": "Time spent listening to users is rarely wasted. They will tell you, in their own words, where your product breaks down. The craft is in translating their frustrations into features that actually help.",
+      "edited": false,
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    },
+    {
+      "id": "6e41e9dc-d1bb-4673-8eba-6602ab7b7943",
+      "task": "289b6f66-6ccf-4ab2-94f0-5e36a364fd29",
+      "author": "530209ee-1476-46e6-8269-f7b0a631af18",
+      "body": "Building reliable software is less about heroics and more about habits. Engineers who write tests, document assumptions, and leave the code better than they found it compound their impact across years.",
+      "edited": false,
+      "created_at": "2026-01-15T10:30:00",
+      "updated_at": "2026-01-15T10:30:00"
+    }
+  ]
+}

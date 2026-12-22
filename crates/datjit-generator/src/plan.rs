@@ -1,11 +1,11 @@
 //! Entity generation planning: delegates topological ordering to
-//! [`datjit_core::plan::topological_sort`] and resolves per-entity volumes.
+//! [`datjit_core::plan::topological_sort`] and [`datjit_core::plan::resolve_volumes`].
 
 use indexmap::IndexMap;
 
 use datjit_core::error::DatjitError;
 use datjit_core::model::DdlDocument;
-use datjit_core::plan::{resolve_entity_volume, topological_sort};
+use datjit_core::plan::{resolve_volumes, topological_sort};
 use datjit_core::ports::GenerateOptions;
 
 /// A plan for generating data: entity order and resolved volumes.
@@ -17,34 +17,19 @@ pub struct GenerationPlan {
 }
 
 impl GenerationPlan {
-    /// Build a generation plan from a document with default options.
-    pub fn from_document(doc: &DdlDocument) -> Result<Self, DatjitError> {
-        Self::from_document_with_options(doc, &GenerateOptions::default())
-    }
-
     /// Build a generation plan from a document and explicit runtime options.
     pub fn from_document_with_options(
         doc: &DdlDocument,
         opts: &GenerateOptions,
     ) -> Result<Self, DatjitError> {
         let entity_order = topological_sort(doc)?;
-        let volumes = resolve_volumes(doc, opts);
+        let volumes = resolve_volumes(doc, &opts.volumes);
 
         Ok(Self {
             entity_order,
             volumes,
         })
     }
-}
-
-/// Resolve volumes via [`resolve_entity_volume`] (`opts.volumes` > `doc.volume` > default).
-fn resolve_volumes(doc: &DdlDocument, opts: &GenerateOptions) -> IndexMap<String, usize> {
-    let mut volumes = IndexMap::with_capacity(doc.entities.len());
-    for name in doc.entities.keys() {
-        let vol = resolve_entity_volume(doc, name, &opts.volumes);
-        volumes.insert(name.clone(), vol);
-    }
-    volumes
 }
 
 #[cfg(test)]
@@ -87,7 +72,8 @@ mod tests {
     #[test]
     fn test_topological_sort() {
         let doc = make_doc_with_ref();
-        let plan = GenerationPlan::from_document(&doc).unwrap();
+        let plan =
+            GenerationPlan::from_document_with_options(&doc, &GenerateOptions::default()).unwrap();
         let user_idx = plan.entity_order.iter().position(|n| n == "User").unwrap();
         let order_idx = plan.entity_order.iter().position(|n| n == "Order").unwrap();
         assert!(user_idx < order_idx);
@@ -119,14 +105,16 @@ mod tests {
         doc.entities.insert("User".into(), Entity::new("User"));
         doc.entities.insert("Org".into(), Entity::new("Org"));
 
-        let plan = GenerationPlan::from_document(&doc).unwrap();
+        let plan =
+            GenerationPlan::from_document_with_options(&doc, &GenerateOptions::default()).unwrap();
         assert_eq!(plan.entity_order, vec!["User", "Org", "Comment"]);
     }
 
     #[test]
     fn test_default_volumes_and_overrides() {
         let doc = make_doc_with_ref();
-        let plan = GenerationPlan::from_document(&doc).unwrap();
+        let plan =
+            GenerationPlan::from_document_with_options(&doc, &GenerateOptions::default()).unwrap();
         assert_eq!(plan.volumes["User"], 100);
         assert_eq!(plan.volumes["Order"], 100);
 

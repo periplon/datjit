@@ -22,6 +22,8 @@ pub struct RunOptions {
     pub entity: Option<String>,
     pub profile: Option<GenerationProfile>,
     pub dirty_rate: Option<f64>,
+    /// Optional limit on generation work; see [`GenerateOptions::max_work`].
+    pub max_work: Option<u64>,
     /// Optional cooperative cancellation flag checked before validation and before generation.
     pub cancel: Option<Arc<AtomicBool>>,
 }
@@ -71,6 +73,11 @@ impl RunOptions {
         self
     }
 
+    pub fn with_max_work(mut self, steps: u64) -> Self {
+        self.max_work = Some(steps);
+        self
+    }
+
     pub fn with_cancel(mut self, cancel: Arc<AtomicBool>) -> Self {
         self.cancel = Some(cancel);
         self
@@ -86,6 +93,9 @@ pub struct RowsRequest<'a> {
     pub locale: Option<String>,
     pub volumes: IndexMap<String, usize>,
     pub profile: Option<GenerationProfile>,
+    pub dirty_rate: Option<f64>,
+    /// Optional limit on generation work; see [`GenerateOptions::max_work`].
+    pub max_work: Option<u64>,
     pub cancel: Option<Arc<AtomicBool>>,
 }
 
@@ -98,6 +108,8 @@ impl<'a> RowsRequest<'a> {
             locale: None,
             volumes: IndexMap::new(),
             profile: None,
+            dirty_rate: None,
+            max_work: None,
             cancel: None,
         }
     }
@@ -120,6 +132,8 @@ pub struct ValueRequest {
     pub unique_key: Option<String>,
     /// Optional generation profile.
     pub profile: Option<GenerationProfile>,
+    /// Optional limit on generation work; see [`GenerateOptions::max_work`].
+    pub max_work: Option<u64>,
     /// Optional cooperative cancellation flag.
     pub cancel: Option<Arc<AtomicBool>>,
 }
@@ -187,6 +201,8 @@ pub trait Runtime: Send + Sync {
 
     /// Compile a temporary 1-entity, 1-field document (volume 1) and run it through
     /// the real validation and generation pipeline to produce a single [`Value`].
+    ///
+    /// Service-wide dirty-data rates do not apply: the value is always clean.
     fn generate_value(&self, req: &ValueRequest) -> Result<Value, DatjitError>;
 }
 
@@ -295,6 +311,7 @@ impl Runtime for DatjitRuntime {
             dirty_rate: opts.dirty_rate,
             dirty_kinds: Vec::new(),
             entity_filter,
+            max_work: opts.max_work,
         };
 
         self.service.generate_with_options(doc, &gen_opts)
@@ -329,7 +346,8 @@ impl Runtime for DatjitRuntime {
             volumes: req.volumes.clone(),
             entity: Some(req.entity.clone()),
             profile: req.profile,
-            dirty_rate: None,
+            dirty_rate: req.dirty_rate,
+            max_work: req.max_work,
             cancel: req.cancel.clone(),
         };
         self.generate_entity(req.doc, &req.entity, &opts)
@@ -369,11 +387,18 @@ impl Runtime for DatjitRuntime {
             volumes: IndexMap::from([("value_request".into(), 1)]),
             entity: Some("value_request".into()),
             profile: req.profile,
-            dirty_rate: None,
+            dirty_rate: Some(0.0),
+            max_work: req.max_work,
             cancel: req.cancel.clone(),
         };
 
-        let rows = self.generate_entity(&doc, "value_request", &opts)?;
+        // The location inside the synthetic document means nothing to the caller.
+        let rows = self
+            .generate_entity(&doc, "value_request", &opts)
+            .map_err(|e| match e {
+                DatjitError::Validation { message, .. } => DatjitError::validation(message),
+                other => other,
+            })?;
         let first = rows
             .into_iter()
             .next()
@@ -459,6 +484,44 @@ entities:
     }
 
     #[test]
+    fn max_work_reaches_the_generator_from_every_request_type() {
+        #[derive(Default)]
+        struct Recorder(std::sync::Mutex<Vec<Option<u64>>>);
+        impl datjit_core::ports::DataGenerator for Recorder {
+            fn generate_with_options(
+                &self,
+                _doc: &DdlDocument,
+                opts: &GenerateOptions,
+            ) -> Result<GeneratedDataSet, DatjitError> {
+                self.0.lock().expect("lock").push(opts.max_work);
+                Err(DatjitError::Generation("recorded".into()))
+            }
+        }
+        let recorder = Arc::new(Recorder::default());
+        let svc = DatjitService::builder()
+            .with_generator(recorder.clone())
+            .build()
+            .expect("build");
+        let doc = svc.parse(DOC_YAML).expect("parse");
+        let rt = DatjitRuntime::new(svc);
+
+        let _ = rt.generate_document(&doc, &RunOptions::new());
+        let _ = rt.generate_document(&doc, &RunOptions::new().with_max_work(1));
+        let _ = rt.generate_rows(&RowsRequest {
+            max_work: Some(2),
+            ..RowsRequest::new(&doc, "User")
+        });
+        let _ = rt.generate_value(&ValueRequest {
+            max_work: Some(3),
+            ..ValueRequest::semantic("email")
+        });
+        assert_eq!(
+            *recorder.0.lock().expect("lock"),
+            [None, Some(1), Some(2), Some(3)]
+        );
+    }
+
+    #[test]
     fn runtime_honors_cancellation_flag() {
         let rt = DatjitRuntime::new_default();
         let doc = rt.service().parse(DOC_YAML).expect("parse");
@@ -509,6 +572,31 @@ entities:
             })
             .expect("generate_value with volume override");
         assert!(val.as_str().is_some_and(|s| s.contains('@')));
+    }
+
+    #[test]
+    fn dirty_rate_reaches_generate_rows_but_never_generate_value() {
+        let dirty = DatjitRuntime::new(
+            DatjitService::builder()
+                .with_dirty_rate(1.0)
+                .build()
+                .expect("build service"),
+        );
+        let clean = DatjitRuntime::new_default();
+        for seed in 0..8 {
+            let mut req = ValueRequest::semantic("email");
+            req.seed = Some(seed);
+            assert_eq!(
+                dirty.generate_value(&req).expect("dirty service"),
+                clean.generate_value(&req).expect("clean service")
+            );
+        }
+
+        let doc = clean.service().parse(DOC_YAML).expect("parse");
+        let mut req = RowsRequest::new(&doc, "User");
+        let baseline = clean.generate_rows(&req).expect("clean rows");
+        req.dirty_rate = Some(1.0);
+        assert_ne!(clean.generate_rows(&req).expect("dirty rows"), baseline);
     }
 
     #[test]

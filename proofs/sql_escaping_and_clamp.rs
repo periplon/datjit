@@ -1,8 +1,15 @@
-//! Formal verification of SQL string/identifier quoting (injection freedom & round-trip
-//! bijection), identifier byte clamping, and batch-insert partitioning.
+//! Formal verification of SQL string/identifier quoting (literals cannot be left early &
+//! round-trip), identifier byte clamping, and batch-insert partitioning.
 //!
 //! Models `crates/datjit-output/src/sql_writer.rs`
 //! (`escape_sql_string`, `quote_identifier`, `clamp_ident`, `write_entity_sql` chunking).
+//!
+//! Two literal rules are modelled. Properties 1 and 2 cover backends where only the
+//! delimiter is special: PostgreSQL (with `standard_conforming_strings = on`) and SQLite
+//! strings, and identifiers in all dialects. Property 5 covers MySQL strings, where `\` is
+//! special too (without `NO_BACKSLASH_ESCAPES`). The theorems are about these lexer models,
+//! not about the servers, and say nothing about raw SQL from the schema (index `where` and
+//! `method`), which `datjit_core::sql_fragment` checks and the writer then copies verbatim.
 //!
 //! Proven properties:
 //! 1. **SQL quoting outer delimiters & zero unescaped interior delimiters**:
@@ -19,6 +26,10 @@
 //! 4. **Batch insert partitioning**: `batch_insert_partition(n, batch_size)` yields exact
 //!    batch count `ceil(n / batch_size)`, every batch in `1..=batch_size`, and exact row
 //!    conservation `sum(batches) == n`.
+//! 5. **MySQL string literals**: `escape_mysql(s)` doubles `'` and `\`, and the MySQL lexer
+//!    model decodes the result to exactly `s` without ending the literal early
+//!    (`lemma_mysql_escape_roundtrip`). `lemma_quote_doubling_is_unsafe_for_mysql` shows that
+//!    doubling only `'` does not have this property.
 
 use crate::json_bounded_and_utf8::{clamp_utf8_boundary, is_utf8_char_boundary};
 use vstd::prelude::*;
@@ -226,7 +237,7 @@ pub proof fn lemma_quote_unquote_bijection(s: Seq<u8>, delim: u8)
     assert(q.subrange(1, q.len() - 1) =~= escape_interior_spec(s, delim));
 }
 
-/// Executable SQL delimiter quoting (`'` for string literals, `"` for Postgres/SQLite idents,
+/// Executable SQL delimiter quoting (`'` for Postgres/SQLite string literals, `"` for their idents,
 /// `` ` `` for MySQL idents).
 pub fn quote_delimited(input: &Vec<u8>, delim: u8) -> (out: Vec<u8>)
     requires
@@ -361,6 +372,183 @@ pub fn unquote_delimited(quoted: &Vec<u8>, delim: u8) -> (res: Option<Vec<u8>>)
     }
 
     Some(decoded)
+}
+
+// --- MySQL string literals ---
+
+/// Bytes that `escape_sql_string` doubles for MySQL.
+pub open spec fn is_mysql_special(b: u8) -> bool {
+    b == b'\'' || b == b'\\'
+}
+
+/// Pure specification of the MySQL branch of `escape_sql_string` (literal interior).
+pub open spec fn escape_mysql_spec(s: Seq<u8>) -> Seq<u8>
+    decreases s.len(),
+{
+    if s.len() == 0 {
+        Seq::empty()
+    } else {
+        let rest = escape_mysql_spec(s.drop_last());
+        let b = s.last();
+        if is_mysql_special(b) {
+            rest.push(b).push(b)
+        } else {
+            rest.push(b)
+        }
+    }
+}
+
+/// Bytes that the MySQL escape sequence `\` + `b` stands for.
+pub open spec fn mysql_escape_value(b: u8) -> Seq<u8> {
+    if b == b'0' {
+        seq![0u8]
+    } else if b == b'b' {
+        seq![8u8]
+    } else if b == b'n' {
+        seq![b'\n']
+    } else if b == b'r' {
+        seq![b'\r']
+    } else if b == b't' {
+        seq![b'\t']
+    } else if b == b'Z' {
+        seq![26u8]
+    } else if b == b'%' || b == b'_' {
+        seq![b'\\', b]
+    } else {
+        seq![b]
+    }
+}
+
+/// MySQL lexer model for the interior of a `'...'` literal. `None` means that the literal
+/// does not end at its last quote: a lone `'` ends it early, and a final `\` escapes the
+/// closing quote.
+pub open spec fn unescape_mysql_spec(interior: Seq<u8>) -> Option<Seq<u8>>
+    decreases interior.len(),
+{
+    if interior.len() == 0 {
+        Some(Seq::empty())
+    } else if is_mysql_special(interior[0]) {
+        if interior.len() < 2 || (interior[0] == b'\'' && interior[1] != b'\'') {
+            None
+        } else {
+            let decoded = if interior[0] == b'\'' {
+                seq![b'\'']
+            } else {
+                mysql_escape_value(interior[1])
+            };
+            match unescape_mysql_spec(interior.subrange(2, interior.len() as int)) {
+                Some(rest) => Some(decoded + rest),
+                None => None,
+            }
+        }
+    } else {
+        match unescape_mysql_spec(interior.subrange(1, interior.len() as int)) {
+            Some(rest) => Some(seq![interior[0]] + rest),
+            None => None,
+        }
+    }
+}
+
+proof fn lemma_escape_mysql_concat(a: Seq<u8>, b: Seq<u8>)
+    ensures
+        escape_mysql_spec(a + b) =~= escape_mysql_spec(a) + escape_mysql_spec(b),
+    decreases b.len(),
+{
+    if b.len() == 0 {
+        assert(a + b =~= a);
+    } else {
+        assert((a + b).drop_last() =~= a + b.drop_last());
+        assert((a + b).last() == b.last());
+        lemma_escape_mysql_concat(a, b.drop_last());
+    }
+}
+
+/// Escaping for MySQL and lexing the literal again yields exactly the original bytes, so no
+/// value can end its literal early or change under MySQL's backslash rules.
+pub proof fn lemma_mysql_escape_roundtrip(s: Seq<u8>)
+    ensures
+        unescape_mysql_spec(escape_mysql_spec(s)) == Some(s),
+    decreases s.len(),
+{
+    if s.len() == 0 {
+        assert(escape_mysql_spec(s) =~= Seq::empty());
+    } else {
+        let head = seq![s[0]];
+        let tail = s.subrange(1, s.len() as int);
+        assert(s =~= head + tail);
+        lemma_escape_mysql_concat(head, tail);
+        lemma_mysql_escape_roundtrip(tail);
+        assert(head.drop_last() =~= Seq::empty());
+        reveal_with_fuel(escape_mysql_spec, 2);
+        let esc = escape_mysql_spec(s);
+        let esc_tail = escape_mysql_spec(tail);
+        if is_mysql_special(s[0]) {
+            assert(escape_mysql_spec(head) =~= seq![s[0], s[0]]);
+            assert(esc[0] == s[0] && esc[1] == s[0]);
+            assert(esc.subrange(2, esc.len() as int) =~= esc_tail);
+            assert(mysql_escape_value(b'\\') =~= seq![b'\\']);
+        } else {
+            assert(escape_mysql_spec(head) =~= seq![s[0]]);
+            assert(esc[0] == s[0]);
+            assert(esc.subrange(1, esc.len() as int) =~= esc_tail);
+        }
+        assert(seq![s[0]] + tail =~= s);
+    }
+}
+
+/// Doubling only the quote is not enough for MySQL: a value ending in `\` escapes its own
+/// closing quote.
+pub proof fn lemma_quote_doubling_is_unsafe_for_mysql()
+    ensures
+        unescape_mysql_spec(escape_interior_spec(seq![b'\\'], b'\'')).is_none(),
+{
+    let s = seq![b'\\'];
+    reveal_with_fuel(escape_interior_spec, 2);
+    assert(s.drop_last() =~= Seq::empty());
+    assert(escape_interior_spec(s, b'\'') =~= s);
+}
+
+/// Executable MySQL literal quoting mirroring the MySQL branch of `escape_sql_string`.
+pub fn escape_mysql(input: &Vec<u8>) -> (out: Vec<u8>)
+    ensures
+        out@.len() >= 2,
+        out@[0] == b'\'',
+        out@[out@.len() - 1] == b'\'',
+        out@.subrange(1, out@.len() - 1) =~= escape_mysql_spec(input@),
+        unescape_mysql_spec(out@.subrange(1, out@.len() - 1)) == Some(input@),
+{
+    let mut out: Vec<u8> = Vec::new();
+    out.push(b'\'');
+    let mut i: usize = 0;
+
+    while i < input.len()
+        invariant
+            0 <= i <= input@.len(),
+            out@ =~= seq![b'\''] + escape_mysql_spec(input@.subrange(0, i as int)),
+        decreases input@.len() - i,
+    {
+        let b = input[i];
+        proof {
+            let next = input@.subrange(0, (i + 1) as int);
+            assert(next.drop_last() =~= input@.subrange(0, i as int));
+            assert(next.last() == b);
+        }
+        if b == b'\'' || b == b'\\' {
+            out.push(b);
+        }
+        out.push(b);
+        i = i + 1;
+    }
+
+    out.push(b'\'');
+
+    proof {
+        assert(input@.subrange(0, input@.len() as int) =~= input@);
+        assert(out@.subrange(1, out@.len() - 1) =~= escape_mysql_spec(input@));
+        lemma_mysql_escape_roundtrip(input@);
+    }
+
+    out
 }
 
 /// Verified identifier byte clamping mirroring `sql_writer.rs::clamp_ident`.

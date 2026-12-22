@@ -2,7 +2,10 @@
 //! CDF selection, and linear-scan weighted selection (with zero-weight skipping).
 //!
 //! Models `crates/datjit-corpus/src/overlay.rs::sample_weighted_entries` and
-//! `crates/datjit-generator/src/distribution.rs::sample_weighted_index`.
+//! `crates/datjit-generator/src/distribution.rs`: the linear scan of `sample_weighted_index`,
+//! and the binary search over prefix sums of `WeightedIndex::sample`, which must choose the same
+//! index. The weights here are integers. With floating point the two can differ next to a sum,
+//! where `WeightedIndex::sample` falls back to the scan; that is tested, not proved.
 //!
 //! Proven properties:
 //! 1. **Strict & non-decreasing CDF monotonicity**: positive weights produce a strictly
@@ -14,7 +17,7 @@
 //!    `(idx == 0 || cdf[idx - 1] <= draw) && draw < cdf[idx]`, and `idx` is unique even
 //!    for non-decreasing CDFs with zero weights!
 //! 5. **Linear-scan equivalence, zero-weight skipping & `last_positive` fallback**:
-//!    `select_by_linear_scan` (matching `distribution.rs::sample_weighted_index` lines 21-33)
+//!    `select_by_linear_scan` (matching `distribution.rs::scan`, which also skips weights of zero)
 //!    - ALWAYS guarantees `weights[idx] > 0`, even when `draw >= sum_weights(weights)`
 //!      (via `last_positive` fallback to the last positive entry)!
 //!    - For `draw < sum_weights(weights)`, lands in the exact half-open prefix-sum interval
@@ -287,8 +290,8 @@ pub fn select_by_cdf_nonneg(cdf: &Vec<u64>, draw: u64) -> (idx: usize)
     lo
 }
 
-/// Linear-scan weighted selection directly matching `distribution.rs::sample_weighted_index`
-/// lines 21-33 (with zero-weight skipping AND `last_positive` fallback):
+/// Linear-scan weighted selection directly matching `distribution.rs::scan` as called by
+/// `sample_weighted_index` (with zero-weight skipping AND `last_positive` fallback):
 ///
 /// ```text
 /// let mut last_positive = 0;

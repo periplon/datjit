@@ -768,7 +768,7 @@ fn test_fixture_indexes_sql_modes() {
     assert!(sql_manual.contains("by_email"));
     assert!(sql_manual.contains("by_org_recent"));
     assert!(sql_manual.contains("USING btree"));
-    assert!(sql_manual.contains("WHERE deleted_at IS NULL"));
+    assert!(sql_manual.contains("WHERE created_at IS NOT NULL"));
     let manual_idx_count = sql_manual
         .lines()
         .filter(|l| l.starts_with("CREATE INDEX") || l.starts_with("CREATE UNIQUE INDEX"))

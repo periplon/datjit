@@ -1,28 +1,17 @@
 use indexmap::IndexMap;
 
+use datjit_core::arguments::{is_time_literal, relative_offset_secs};
 use datjit_core::error::DatjitError;
 use datjit_core::expr;
 use datjit_core::model::decorator::*;
 
-use crate::type_parser::{split_top_level, strip_quotes};
+use crate::type_parser::{split_top_level, strip_quotes, unquote};
 
 /// Split a field definition string into the type portion and decorator tokens.
 ///
 /// Quote-aware (`"..."` / `'...'` with `\` escapes) and bracket-aware (`()`, `[]`, `{}`).
-/// For syntax error checking on unbalanced brackets or unterminated quotes, use
-/// [`split_type_and_decorators_checked`].
-pub fn split_type_and_decorators(input: &str) -> (String, Vec<String>) {
-    match split_type_and_decorators_checked(input) {
-        Ok(pair) => pair,
-        Err(_) => {
-            // Preserve non-panicking behavior for callers using the unchecked API.
-            (input.trim().to_string(), Vec::new())
-        }
-    }
-}
-
-/// Checked variant of [`split_type_and_decorators`] returning a parse error on
-/// unbalanced brackets or unterminated string literals.
+/// Unbalanced brackets, unterminated strings and text after the first decorator that is not
+/// itself a decorator are parse errors.
 pub fn split_type_and_decorators_checked(
     input: &str,
 ) -> Result<(String, Vec<String>), DatjitError> {
@@ -40,6 +29,13 @@ pub fn split_type_and_decorators_checked(
     let mut escaped = false;
 
     for ch in input.chars() {
+        let is_stray = !in_decorator && !decorators.is_empty() && ch != '@';
+        if is_stray && !ch.is_whitespace() {
+            return Err(DatjitError::parse(
+                "decorator",
+                format!("unexpected text after a decorator in {input:?}"),
+            ));
+        }
         if let Some(q) = in_quote {
             if in_decorator {
                 current_decorator.push(ch);
@@ -134,208 +130,296 @@ pub fn split_type_and_decorators_checked(
 }
 
 /// Parse a single decorator string like `@range(1..5000)` into a [`Decorator`].
+///
+/// A known decorator with missing, surplus or malformed arguments is an error; an unknown
+/// one becomes [`Decorator::Custom`] and is reported by `lint_document`.
 pub fn parse_decorator(input: &str) -> Result<Decorator, DatjitError> {
     let input = input.trim();
     let Some(rest) = input.strip_prefix('@') else {
-        return Err(DatjitError::parse(
-            "decorator",
-            format!("expected '@', got: {input}"),
-        ));
+        return Err(error(format!("expected '@', got: {input}")));
     };
-
-    // Simple decorators (no args)
-    let Some(paren_start) = rest.find('(') else {
-        return parse_bare_decorator(rest.trim());
+    let (name, args) = match rest.split_once('(') {
+        None => (rest.trim(), None),
+        Some((name, args)) => match args.strip_suffix(')') {
+            Some(args) => (name.trim(), Some(args)),
+            None => return Err(error(format!("unclosed decorator arguments: @{rest}"))),
+        },
     };
-
-    if !rest.ends_with(')') {
-        return Err(DatjitError::parse(
-            "decorator",
-            format!("unclosed decorator arguments: @{rest}"),
-        ));
+    if name.is_empty() {
+        return Err(error("empty decorator name"));
     }
 
-    let name = rest[..paren_start].trim();
-    let args_str = &rest[paren_start + 1..rest.len() - 1];
-
+    if let Some(decorator) = parse_flag(name) {
+        return match args {
+            None => Ok(decorator),
+            Some(_) => Err(error(format!("@{name} takes no arguments"))),
+        };
+    }
     match name {
-        "range" => parse_range(args_str),
-        "min" => Ok(Decorator::Min {
-            value: parse_bound_target(args_str.trim())?,
-            exclusive: false,
-        }),
-        "max" => Ok(Decorator::Max {
-            value: parse_bound_target(args_str.trim())?,
-            exclusive: false,
-        }),
-        "emin" => Ok(Decorator::Min {
-            value: parse_bound_target(args_str.trim())?,
-            exclusive: true,
-        }),
-        "emax" => Ok(Decorator::Max {
-            value: parse_bound_target(args_str.trim())?,
-            exclusive: true,
-        }),
-        "multiple_of" => {
-            let step: f64 = args_str.trim().parse().map_err(|_| {
-                DatjitError::parse("decorator", format!("invalid multiple_of: {args_str}"))
-            })?;
-            Ok(Decorator::MultipleOf(step))
+        "compute" | "default_chain" => {
+            return Err(error(format!(
+                "@{name} is not a decorator: use the mapping form of the field with a '{name}:' key"
+            )));
         }
-        "len" => parse_len(args_str),
-        "pattern" => {
-            let pat = strip_quotes(args_str.trim()).to_string();
-            if pat.contains('{') && pat.contains('}') {
-                Ok(Decorator::Pattern(PatternKind::Template(pat)))
-            } else {
-                Ok(Decorator::Pattern(PatternKind::Regex(pat)))
+        "probability" => {
+            return Err(error(
+                "@probability is a rule modifier, not a field decorator",
+            ));
+        }
+        _ => {}
+    }
+    match args {
+        Some(args) => parse_with_args(name, args),
+        None => match name {
+            "dirty" => Ok(Decorator::Dirty {
+                rate: None,
+                kinds: Vec::new(),
+            }),
+            "render" => parse_with_args(name, "text"),
+            "coverage" => parse_with_args(name, "all"),
+            "profile" => parse_with_args(name, "realistic"),
+            _ if DECORATORS_WITH_ARGS.contains(&name) => {
+                Err(error(format!("@{name} requires arguments")))
             }
-        }
-        "values" => {
-            let parts = split_top_level(args_str, ',')?;
-            let values: Vec<String> = parts
-                .iter()
-                .map(|s| strip_quotes(s.trim()).to_string())
-                .filter(|s| !s.is_empty())
-                .collect();
-            Ok(Decorator::Values(values))
-        }
-        "default" => Ok(Decorator::Default(parse_literal_value(args_str.trim()))),
-        "dist" => parse_distribution(args_str),
-        "null_rate" => {
-            let rate: f64 = args_str.trim().parse().map_err(|_| {
-                DatjitError::parse("decorator", format!("invalid null_rate: {args_str}"))
-            })?;
-            Ok(Decorator::NullRate(rate))
-        }
-        "count" => parse_count(args_str),
-        "from" => {
-            let parts = split_top_level(args_str, ',')?;
-            let fields: Vec<String> = parts
-                .iter()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect();
-            Ok(Decorator::From(fields))
-        }
-        "after" => parse_date_rel(args_str, true),
-        "before" => parse_date_rel(args_str, false),
-        "within" => {
-            let parts = split_top_level(args_str, ',')?;
-            if parts.len() != 2 {
-                return Err(DatjitError::parse(
-                    "decorator",
-                    "@within requires (duration, field)",
-                ));
-            }
-            Ok(Decorator::Within(
-                DurationLiteral {
-                    value: strip_quotes(parts[0].trim()).to_string(),
-                },
-                FieldPath::parse(parts[1].trim()),
-            ))
-        }
-        "correlated" => {
-            let parts = split_top_level(args_str, ',')?;
-            if parts.len() < 2 {
-                return Err(DatjitError::parse(
-                    "decorator",
-                    "@correlated requires (field, r=value)",
-                ));
-            }
-            let field = parts[0].trim().to_string();
-            let r_str = parts[1].trim();
-            let r_val = r_str
-                .strip_prefix("r=")
-                .or_else(|| r_str.strip_prefix("r:"))
-                .unwrap_or(r_str)
-                .trim();
-            let r: f64 = r_val.parse().map_err(|_| {
-                DatjitError::parse("decorator", format!("invalid correlation: {r_str}"))
-            })?;
-            Ok(Decorator::Correlated(field, r))
-        }
-        "derived" => {
-            let parsed = expr::parse_expr(args_str.trim())?;
-            Ok(Decorator::Derived(parsed))
-        }
-        "paginated" => {
-            let size: usize = args_str.trim().parse().map_err(|_| {
-                DatjitError::parse("decorator", format!("invalid page size: {args_str}"))
-            })?;
-            Ok(Decorator::Paginated(size))
-        }
-        "cacheable" => {
-            let ttl: u64 = args_str
-                .trim()
-                .parse()
-                .map_err(|_| DatjitError::parse("decorator", format!("invalid ttl: {args_str}")))?;
-            Ok(Decorator::Cacheable(ttl))
-        }
-        "dependent_required" => {
-            let parts = split_top_level(args_str, ',')?;
-            let fields: Vec<String> = parts
-                .iter()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect();
-            Ok(Decorator::DependentRequired(fields))
-        }
-        "examples" => {
-            let parts = split_top_level(args_str, ',')?;
-            let values: Vec<String> = parts
-                .iter()
-                .map(|s| strip_quotes(s.trim()).to_string())
-                .filter(|s| !s.is_empty())
-                .collect();
-            Ok(Decorator::Examples(values))
-        }
-        "domain" => Ok(Decorator::Domain(strip_quotes(args_str.trim()).to_string())),
-        "locale" => Ok(Decorator::Locale(strip_quotes(args_str.trim()).to_string())),
-        "render" => Ok(Decorator::Render {
-            mode: strip_quotes(args_str.trim()).to_string(),
-        }),
-        "lookup" => parse_lookup(args_str),
-        "coverage" => Ok(Decorator::Coverage {
-            mode: strip_quotes(args_str.trim()).to_string(),
-        }),
-        "map" => parse_map(args_str),
-        "series" => parse_series(args_str),
-        "walk" => parse_walk(args_str),
-        "chain" => parse_chain(args_str),
-        "dirty" => parse_dirty(args_str),
-        "profile" => Ok(Decorator::Profile(
-            strip_quotes(args_str.trim()).to_string(),
-        )),
-        "llm" => parse_llm(args_str),
-        "llm_values" => parse_llm_values(args_str),
-        "probability" => Err(DatjitError::parse(
-            "decorator",
-            "@probability is a rule modifier, not a field decorator",
-        )),
-        other => {
-            let parts = if args_str.trim().is_empty() {
-                Vec::new()
-            } else {
-                split_top_level(args_str, ',')?
-                    .into_iter()
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-                    .collect()
-            };
-            Ok(Decorator::Custom {
-                name: other.to_string(),
-                raw_args: parts,
-            })
-        }
+            _ => Ok(Decorator::Custom {
+                name: name.to_string(),
+                raw_args: Vec::new(),
+            }),
+        },
     }
 }
 
-fn parse_bare_decorator(name: &str) -> Result<Decorator, DatjitError> {
-    if name.is_empty() {
-        return Err(DatjitError::parse("decorator", "empty decorator name"));
+fn error(message: impl Into<String>) -> DatjitError {
+    DatjitError::parse("decorator", message)
+}
+
+/// Checks compare the decorators of a field with each other, so their number is limited.
+const MAX_DECORATORS: usize = 64;
+
+const DECORATORS_WITH_ARGS: &[&str] = &[
+    "range",
+    "min",
+    "max",
+    "emin",
+    "emax",
+    "multiple_of",
+    "len",
+    "pattern",
+    "values",
+    "default",
+    "dist",
+    "null_rate",
+    "count",
+    "from",
+    "after",
+    "before",
+    "within",
+    "correlated",
+    "derived",
+    "paginated",
+    "cacheable",
+    "dependent_required",
+    "examples",
+    "domain",
+    "locale",
+    "lookup",
+    "map",
+    "series",
+    "walk",
+    "chain",
+    "llm",
+    "llm_values",
+];
+
+fn parse_with_args(name: &str, args: &str) -> Result<Decorator, DatjitError> {
+    let one = || -> Result<String, DatjitError> { Ok(split_args(name, args, 1, 1)?.remove(0)) };
+    let list = || split_args(name, args, 1, usize::MAX);
+    let texts =
+        || -> Result<Vec<String>, DatjitError> { Ok(list()?.iter().map(|s| unquote(s)).collect()) };
+    let mode = |allowed: &str| -> Result<String, DatjitError> {
+        let mode = unquote(&one()?);
+        if mode == allowed {
+            Ok(mode)
+        } else {
+            Err(error(format!(
+                "@{name}({mode}): unknown mode (expected {allowed})"
+            )))
+        }
+    };
+
+    Ok(match name {
+        "range" => parse_range(args)?,
+        "min" | "emin" => Decorator::Min {
+            value: parse_bound_target(&one()?)?,
+            exclusive: name == "emin",
+        },
+        "max" | "emax" => Decorator::Max {
+            value: parse_bound_target(&one()?)?,
+            exclusive: name == "emax",
+        },
+        "multiple_of" => Decorator::MultipleOf(parse_number(name, &one()?)?),
+        "len" => {
+            let (lo, hi) = parse_size_range(name, &one()?)?;
+            Decorator::Len(lo, hi)
+        }
+        "pattern" => {
+            if args.trim().is_empty() {
+                return Err(error("@pattern requires arguments"));
+            }
+            Decorator::Pattern(PatternKind::parse(&read_pattern(args))?)
+        }
+        "values" => Decorator::Values(texts()?),
+        "default" => Decorator::Default(parse_literal_value(&one()?)),
+        "dist" => Decorator::Dist(parse_distribution(args)?),
+        "null_rate" => Decorator::NullRate(parse_number(name, &one()?)?),
+        "count" => {
+            let arg = one()?;
+            let (lo, hi) = parse_size_range(name, &arg)?;
+            Decorator::Count(if arg.contains("..") {
+                CountSpec::Range(lo, hi)
+            } else {
+                CountSpec::Exact(lo)
+            })
+        }
+        "from" => Decorator::From(list()?),
+        "after" => parse_date_rel(name, args)?,
+        "before" => parse_date_rel(name, args)?,
+        "within" => {
+            let parts = split_args(name, args, 2, 2)?;
+            Decorator::Within(
+                DurationLiteral {
+                    value: unquote(&parts[0]),
+                },
+                FieldPath::parse(&parts[1]),
+            )
+        }
+        "correlated" => {
+            let mut parts = split_args(name, args, 2, 2)?;
+            let coefficient = parts.remove(1);
+            let r = match split_kv(&coefficient) {
+                Some(("r", value)) => value,
+                Some(_) => return Err(error("@correlated requires (field, r=value)")),
+                None => coefficient.as_str(),
+            };
+            Decorator::Correlated(parts.remove(0), parse_number(name, r)?)
+        }
+        "derived" => Decorator::Derived(expr::parse_expr(args.trim())?),
+        "paginated" => Decorator::Paginated(parse_integer(name, &one()?)?),
+        "cacheable" => Decorator::Cacheable(parse_integer(name, &one()?)?),
+        "dependent_required" => Decorator::DependentRequired(list()?),
+        "examples" => Decorator::Examples(texts()?),
+        "domain" => Decorator::Domain(unquote(&one()?)),
+        "locale" => Decorator::Locale(unquote(&one()?)),
+        "render" => Decorator::Render {
+            mode: mode("text")?,
+        },
+        "coverage" => Decorator::Coverage { mode: mode("all")? },
+        "profile" => Decorator::Profile(mode("realistic")?),
+        "lookup" => {
+            let mut parts = split_args(name, args, 2, 2)?;
+            Decorator::Lookup {
+                take_field: parts.remove(1),
+                ref_field: parts.remove(0),
+            }
+        }
+        "map" => parse_map(args)?,
+        "series" => parse_series(args)?,
+        "walk" => parse_walk(args)?,
+        "chain" => parse_chain(args)?,
+        "dirty" => parse_dirty(args)?,
+        "llm" => parse_llm(args)?,
+        "llm_values" => parse_llm_values(args)?,
+        other => Decorator::Custom {
+            name: other.to_string(),
+            raw_args: split_args(name, args, 0, usize::MAX)?,
+        },
+    })
+}
+
+/// The text of a pattern: `\"` stands for a quote, all other escapes belong to the pattern.
+fn read_pattern(args: &str) -> String {
+    let mut out = String::with_capacity(args.len());
+    let mut chars = strip_quotes(args).chars();
+    while let Some(c) = chars.next() {
+        match (c, chars.clone().next()) {
+            ('\\', Some('"')) => out.extend(chars.next()),
+            ('\\', Some(next)) => {
+                out.extend([c, next]);
+                chars.next();
+            }
+            _ => out.push(c),
+        }
     }
-    let dec = match name {
+    out
+}
+
+/// Split comma-separated arguments and check how many there are. A trailing comma is
+/// allowed; any other empty argument is an error.
+fn split_args(name: &str, args: &str, min: usize, max: usize) -> Result<Vec<String>, DatjitError> {
+    let mut parts: Vec<String> = split_top_level(args, ',')?
+        .iter()
+        .map(|part| part.trim().to_string())
+        .collect();
+    if parts.last().is_some_and(String::is_empty) {
+        parts.pop();
+    }
+    if parts.iter().any(String::is_empty) {
+        return Err(error(format!("@{name} has an empty argument")));
+    }
+    if parts.is_empty() && min > 0 {
+        return Err(error(format!("@{name} requires arguments")));
+    }
+    if parts.len() < min || parts.len() > max {
+        let expected = if parts.len() < min { min } else { max };
+        return Err(error(format!(
+            "@{name} takes {}{expected} argument(s), got {}",
+            match (min == max, parts.len() < min) {
+                (true, _) => "",
+                (false, true) => "at least ",
+                (false, false) => "at most ",
+            },
+            parts.len()
+        )));
+    }
+    Ok(parts)
+}
+
+fn parse_number(name: &str, text: &str) -> Result<f64, DatjitError> {
+    unquote(text)
+        .parse::<f64>()
+        .ok()
+        .filter(|n| n.is_finite())
+        .ok_or_else(|| error(format!("@{name}: {text} is not a number")))
+}
+
+fn parse_integer<T: std::str::FromStr>(name: &str, text: &str) -> Result<T, DatjitError> {
+    text.trim()
+        .parse()
+        .map_err(|_| error(format!("@{name}: {text} is not a non-negative integer")))
+}
+
+/// Parse `n`, `lo..hi`, `lo<..hi`, `lo..<hi` or `lo<..<hi` into inclusive bounds.
+fn parse_size_range(name: &str, text: &str) -> Result<(usize, usize), DatjitError> {
+    if !text.contains("..") {
+        let n = parse_integer(name, text)?;
+        return Ok((n, n));
+    }
+    let (lo, hi, lo_exclusive, hi_exclusive) = split_range(text)?;
+    let lo: usize = parse_integer(name, &lo)?;
+    let hi: usize = parse_integer(name, &hi)?;
+    let bounds = (
+        lo.checked_add(usize::from(lo_exclusive)),
+        hi.checked_sub(usize::from(hi_exclusive)),
+    );
+    match bounds {
+        (Some(lo), Some(hi)) if lo <= hi => Ok((lo, hi)),
+        _ => Err(error(format!("@{name}({text}) is an empty range"))),
+    }
+}
+
+/// Decorators that never take arguments.
+fn parse_flag(name: &str) -> Option<Decorator> {
+    Some(match name {
         "auto" => Decorator::Auto,
         "unique" => Decorator::Unique,
         "primary" => Decorator::Primary,
@@ -363,118 +447,60 @@ fn parse_bare_decorator(name: &str) -> Result<Decorator, DatjitError> {
         "write_only" => Decorator::WriteOnly,
         "timestamps" => Decorator::Timestamps,
         "versioned" => Decorator::Versioned,
-        "dirty" => Decorator::Dirty {
-            rate: None,
-            kinds: Vec::new(),
-        },
-        "render" => Decorator::Render {
-            mode: "text".to_string(),
-        },
-        other => Decorator::Custom {
-            name: other.to_string(),
-            raw_args: Vec::new(),
-        },
-    };
-    Ok(dec)
+        _ => return None,
+    })
 }
 
 /// Parse decorators from a list of strings.
 pub fn parse_decorators(inputs: &[String]) -> Result<Vec<Decorator>, DatjitError> {
+    if inputs.len() > MAX_DECORATORS {
+        return Err(error(format!(
+            "more than {MAX_DECORATORS} decorators in one place"
+        )));
+    }
     inputs.iter().map(|s| parse_decorator(s)).collect()
 }
 
-fn parse_len(args_str: &str) -> Result<Decorator, DatjitError> {
-    let trimmed = args_str.trim();
-    if trimmed.contains("..") {
-        let (lo, hi) = parse_range_pair(trimmed)?;
-        let lo: usize = lo
-            .parse()
-            .map_err(|_| DatjitError::parse("decorator", format!("invalid len lo: {lo}")))?;
-        let hi: usize = hi
-            .parse()
-            .map_err(|_| DatjitError::parse("decorator", format!("invalid len hi: {hi}")))?;
-        Ok(Decorator::Len(lo, hi))
-    } else {
-        let exact: usize = trimmed
-            .parse()
-            .map_err(|_| DatjitError::parse("decorator", format!("invalid len: {trimmed}")))?;
-        Ok(Decorator::Len(exact, exact))
-    }
-}
-
-fn parse_count(args_str: &str) -> Result<Decorator, DatjitError> {
-    if args_str.contains("..") {
-        let (lo, hi) = parse_range_pair(args_str)?;
-        let lo: usize = lo
-            .parse()
-            .map_err(|_| DatjitError::parse("decorator", format!("invalid count lo: {lo}")))?;
-        let hi: usize = hi
-            .parse()
-            .map_err(|_| DatjitError::parse("decorator", format!("invalid count hi: {hi}")))?;
-        Ok(Decorator::Count(CountSpec::Range(lo, hi)))
-    } else {
-        let n: usize = args_str
-            .trim()
-            .parse()
-            .map_err(|_| DatjitError::parse("decorator", format!("invalid count: {args_str}")))?;
-        Ok(Decorator::Count(CountSpec::Exact(n)))
-    }
-}
-
-fn parse_date_rel(args_str: &str, is_after: bool) -> Result<Decorator, DatjitError> {
-    let parts = split_top_level(args_str, ',')?;
-    let target_raw = parts
-        .first()
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| DatjitError::parse("decorator", "missing target field"))?;
-    let target = FieldPath::parse(target_raw);
-
-    let day_range = if let Some(second) = parts.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()) {
-        if let Some((lo_s, hi_s)) = second.split_once("..") {
-            let lo: i64 = lo_s.trim().parse().map_err(|_| {
-                DatjitError::parse("decorator", format!("invalid day range lo: {lo_s}"))
-            })?;
-            let hi: i64 = hi_s.trim().parse().map_err(|_| {
-                DatjitError::parse("decorator", format!("invalid day range hi: {hi_s}"))
-            })?;
-            Some((lo, hi))
-        } else {
-            let days: i64 = second.parse().map_err(|_| {
-                DatjitError::parse("decorator", format!("invalid day offset: {second}"))
-            })?;
-            Some((days, days))
+/// Parse the decorators of a field that holds text: a `@default` keeps its spelling, so
+/// that `02134`, `1.50` and `true` are not read as numbers or booleans.
+pub(crate) fn parse_text_field_decorators(
+    inputs: &[String],
+) -> Result<Vec<Decorator>, DatjitError> {
+    let mut decorators = parse_decorators(inputs)?;
+    for (input, decorator) in inputs.iter().zip(&mut decorators) {
+        let Decorator::Default(value) = decorator else {
+            continue;
+        };
+        let argument = input
+            .split_once('(')
+            .and_then(|(_, rest)| rest.trim_end().strip_suffix(')'))
+            .unwrap_or_default();
+        if *value != LiteralValue::Null {
+            *value = LiteralValue::String(unquote(&split_args("default", argument, 1, 1)?[0]));
         }
-    } else {
-        None
-    };
-
-    if is_after {
-        Ok(Decorator::After { target, day_range })
-    } else {
-        Ok(Decorator::Before { target, day_range })
     }
+    Ok(decorators)
 }
 
-fn parse_lookup(args_str: &str) -> Result<Decorator, DatjitError> {
-    let parts = split_top_level(args_str, ',')?;
-    if parts.len() != 2 {
-        return Err(DatjitError::parse(
-            "decorator",
-            "@lookup requires (ref_field, take_field)",
-        ));
-    }
-    let ref_field = parts[0].trim().to_string();
-    let take_field = parts[1].trim().to_string();
-    if ref_field.is_empty() || take_field.is_empty() {
-        return Err(DatjitError::parse(
-            "decorator",
-            "@lookup requires non-empty (ref_field, take_field)",
-        ));
-    }
-    Ok(Decorator::Lookup {
-        ref_field,
-        take_field,
+fn parse_date_rel(name: &str, args: &str) -> Result<Decorator, DatjitError> {
+    let parts = split_args(name, args, 1, 2)?;
+    let target = FieldPath::parse(&parts[0]);
+    let days = |text: &str| -> Result<i64, DatjitError> {
+        text.trim()
+            .parse()
+            .map_err(|_| error(format!("@{name}: {text} is not a number of days")))
+    };
+    let day_range = match parts.get(1) {
+        None => None,
+        Some(range) => Some(match range.split_once("..") {
+            Some((lo, hi)) => (days(lo)?, days(hi)?),
+            None => (days(range)?, days(range)?),
+        }),
+    };
+    Ok(if name == "after" {
+        Decorator::After { target, day_range }
+    } else {
+        Decorator::Before { target, day_range }
     })
 }
 
@@ -484,7 +510,7 @@ fn parse_map(args_str: &str) -> Result<Decorator, DatjitError> {
 
     let source_field = non_empty
         .next()
-        .map(|s| strip_quotes(s).to_string())
+        .map(unquote)
         .ok_or_else(|| DatjitError::parse("decorator", "@map requires a source field"))?;
 
     let mut entries = IndexMap::new();
@@ -504,8 +530,8 @@ fn parse_map(args_str: &str) -> Result<Decorator, DatjitError> {
                 format!("@map entry missing key before '=': {part}"),
             ));
         }
-        let key = strip_quotes(raw_key).to_string();
-        let val = strip_quotes(part[eq_idx + 1..].trim()).to_string();
+        let key = unquote(raw_key);
+        let val = unquote(&part[eq_idx + 1..]);
         if key == "default" {
             default = Some(val);
         } else {
@@ -537,7 +563,7 @@ fn parse_series(args_str: &str) -> Result<Decorator, DatjitError> {
                 format!("@series expects key=value args, got: {trimmed}"),
             ));
         };
-        let val = strip_quotes(v).to_string();
+        let val = unquote(v);
         match k {
             "start" => start = val,
             "interval" => interval = val,
@@ -577,9 +603,7 @@ fn parse_walk(args_str: &str) -> Result<Decorator, DatjitError> {
                 format!("@walk expects key=value args, got: {trimmed}"),
             ));
         };
-        let f: f64 = strip_quotes(v).parse().map_err(|_| {
-            DatjitError::parse("decorator", format!("@walk: {k} is not a number: {v}"))
-        })?;
+        let f = parse_number("walk", v)?;
         match k {
             "start" => start = Some(f),
             "drift" => drift = f,
@@ -622,13 +646,13 @@ fn parse_chain(args_str: &str) -> Result<Decorator, DatjitError> {
         ));
     }
 
-    let transitions = strip_quotes(non_empty[0]).to_string();
+    let transitions = unquote(non_empty[0]);
     let mut start = None;
 
     for part in &non_empty[1..] {
         if let Some((k, v)) = split_kv(part) {
             if k == "start" {
-                start = Some(strip_quotes(v).to_string());
+                start = Some(unquote(v));
                 continue;
             }
         }
@@ -640,6 +664,15 @@ fn parse_chain(args_str: &str) -> Result<Decorator, DatjitError> {
 
     Ok(Decorator::Chain { transitions, start })
 }
+
+const DIRTY_KINDS: &[&str] = &[
+    "typo",
+    "case",
+    "whitespace",
+    "null",
+    "format_mix",
+    "duplicate",
+];
 
 fn parse_dirty(args_str: &str) -> Result<Decorator, DatjitError> {
     let parts = split_top_level(args_str, ',')?;
@@ -653,14 +686,24 @@ fn parse_dirty(args_str: &str) -> Result<Decorator, DatjitError> {
         }
         if let Some((k, v)) = split_kv(trimmed) {
             if k == "rate" {
-                let r: f64 = strip_quotes(v).parse().map_err(|_| {
-                    DatjitError::parse("decorator", format!("@dirty: invalid rate: {v}"))
-                })?;
+                let r = parse_number("dirty", v)?;
+                if !(0.0..=1.0).contains(&r) {
+                    return Err(error(format!(
+                        "@dirty: rate must be between 0 and 1, got {r}"
+                    )));
+                }
                 rate = Some(r);
                 continue;
             }
         }
-        kinds.push(strip_quotes(trimmed).to_string());
+        let kind = unquote(trimmed);
+        if !DIRTY_KINDS.contains(&kind.as_str()) {
+            return Err(error(format!(
+                "@dirty: unknown kind {kind} (expected {})",
+                DIRTY_KINDS.join(", ")
+            )));
+        }
+        kinds.push(kind);
     }
 
     Ok(Decorator::Dirty { rate, kinds })
@@ -677,7 +720,7 @@ fn parse_llm(args_str: &str) -> Result<Decorator, DatjitError> {
         return Err(DatjitError::parse("decorator", "@llm requires a prompt"));
     }
 
-    let prompt = strip_quotes(non_empty[0]).to_string();
+    let prompt = unquote(non_empty[0]);
     let overrides = parse_llm_overrides(&non_empty[1..])?;
     Ok(Decorator::Llm { prompt, overrides })
 }
@@ -703,7 +746,7 @@ fn parse_llm_values(args_str: &str) -> Result<Decorator, DatjitError> {
     if let Ok(count) = non_empty[0].parse::<usize>() {
         let prompt = non_empty
             .get(1)
-            .map(|s| strip_quotes(s).to_string())
+            .map(|s| unquote(s))
             .ok_or_else(|| DatjitError::parse("decorator", "@llm_values requires a prompt"))?;
         let overrides = parse_llm_overrides(&non_empty[2..])?;
         Ok(Decorator::LlmValues {
@@ -712,7 +755,7 @@ fn parse_llm_values(args_str: &str) -> Result<Decorator, DatjitError> {
             overrides,
         })
     } else {
-        let prompt = strip_quotes(non_empty[0]).to_string();
+        let prompt = unquote(non_empty[0]);
         let mut count: usize = 10;
         let mut rest = Vec::new();
         let mut start_idx = 1usize;
@@ -743,32 +786,26 @@ fn parse_llm_values(args_str: &str) -> Result<Decorator, DatjitError> {
 fn parse_llm_overrides(args: &[&str]) -> Result<LlmOverrides, DatjitError> {
     let mut overrides = LlmOverrides::default();
     for &arg in args {
-        let Some((k, v)) = split_kv(arg) else {
-            continue;
-        };
-        let val = strip_quotes(v);
-        match k {
-            "model" => overrides.model = Some(val.to_string()),
-            "temperature" => {
-                let t: f64 = val.parse().map_err(|_| {
-                    DatjitError::parse("decorator", format!("invalid temperature: {val}"))
-                })?;
-                overrides.temperature = Some(t);
+        match split_kv(arg) {
+            Some(("model", v)) => overrides.model = Some(unquote(v)),
+            Some(("temperature", v)) => {
+                overrides.temperature = Some(parse_number("llm temperature", v)?);
             }
-            "max_tokens" => {
-                let mt: usize = val.parse().map_err(|_| {
-                    DatjitError::parse("decorator", format!("invalid max_tokens: {val}"))
-                })?;
-                overrides.max_tokens = Some(mt);
+            Some(("max_tokens", v)) => {
+                overrides.max_tokens = Some(parse_integer("llm max_tokens", &unquote(v))?);
             }
-            _ => {}
+            _ => {
+                return Err(error(format!(
+                    "unexpected LLM argument {arg} (expected model, temperature or max_tokens)"
+                )));
+            }
         }
     }
     Ok(overrides)
 }
 
 fn parse_range(args: &str) -> Result<Decorator, DatjitError> {
-    let (lo_str, hi_str, lo_exclusive, hi_exclusive) = parse_range_pair_with_exclusivity(args)?;
+    let (lo_str, hi_str, lo_exclusive, hi_exclusive) = split_range(args)?;
     let lo = parse_range_value(&lo_str)?;
     let hi = parse_range_value(&hi_str)?;
     Ok(Decorator::Range {
@@ -779,14 +816,8 @@ fn parse_range(args: &str) -> Result<Decorator, DatjitError> {
     })
 }
 
-fn parse_range_pair(input: &str) -> Result<(String, String), DatjitError> {
-    let (lo, hi, _, _) = parse_range_pair_with_exclusivity(input)?;
-    Ok((lo, hi))
-}
-
-fn parse_range_pair_with_exclusivity(
-    input: &str,
-) -> Result<(String, String, bool, bool), DatjitError> {
+/// Split a range into its bounds and whether each one is exclusive.
+fn split_range(input: &str) -> Result<(String, String, bool, bool), DatjitError> {
     let (lo_exclusive, hi_exclusive, split_pos) = if let Some(pos) = input.find("<..<") {
         (true, true, pos)
     } else if let Some(pos) = input.find("<..") {
@@ -815,59 +846,34 @@ fn parse_range_pair_with_exclusivity(
     Ok((lo_str, hi_str, lo_exclusive, hi_exclusive))
 }
 
-fn parse_bound_target(s: &str) -> Result<BoundTarget, DatjitError> {
-    let s = s.trim();
-    if s.is_empty() {
-        return Err(DatjitError::parse("decorator", "empty bound target"));
+fn parse_bound_target(text: &str) -> Result<BoundTarget, DatjitError> {
+    match parse_range_value(text) {
+        Ok(value) => Ok(BoundTarget::Literal(value)),
+        Err(_) if is_ident(text) => Ok(BoundTarget::Field(text.to_string())),
+        Err(e) => Err(e),
     }
-    if s == "now" {
-        return Ok(BoundTarget::Literal(RangeValue::Now));
-    }
-    if s.starts_with("now+") || s.starts_with("now-") {
-        return Ok(BoundTarget::Literal(RangeValue::Relative(s.to_string())));
-    }
-    if let Ok(n) = s.parse::<i64>() {
-        return Ok(BoundTarget::Literal(RangeValue::Int(n)));
-    }
-    if let Ok(f) = s.parse::<f64>() {
-        if f.is_finite() {
-            return Ok(BoundTarget::Literal(RangeValue::Float(f)));
-        }
-    }
-    if looks_like_date(s) {
-        return Ok(BoundTarget::Literal(RangeValue::Date(s.to_string())));
-    }
-    if is_ident(s) {
-        return Ok(BoundTarget::Field(s.to_string()));
-    }
-    Ok(BoundTarget::Literal(RangeValue::Date(s.to_string())))
 }
 
-fn looks_like_date(s: &str) -> bool {
-    let b = s.as_bytes();
-    b.len() >= 10
-        && b[0..4].iter().all(u8::is_ascii_digit)
-        && b[4] == b'-'
-        && b[5..7].iter().all(u8::is_ascii_digit)
-        && b[7] == b'-'
-        && b[8..10].iter().all(u8::is_ascii_digit)
-}
-
-fn parse_range_value(s: &str) -> Result<RangeValue, DatjitError> {
-    let s = s.trim();
-    if s == "now" {
+fn parse_range_value(text: &str) -> Result<RangeValue, DatjitError> {
+    let value = unquote(text);
+    if value == "now" {
         return Ok(RangeValue::Now);
     }
-    if s.starts_with("now") {
-        return Ok(RangeValue::Relative(s.to_string()));
+    if relative_offset_secs(&value).is_some() {
+        return Ok(RangeValue::Relative(value));
     }
-    if let Ok(n) = s.parse::<i64>() {
+    if let Ok(n) = value.parse::<i64>() {
         return Ok(RangeValue::Int(n));
     }
-    if let Ok(n) = s.parse::<f64>() {
+    if let Some(n) = value.parse::<f64>().ok().filter(|n| n.is_finite()) {
         return Ok(RangeValue::Float(n));
     }
-    Ok(RangeValue::Date(s.to_string()))
+    if is_time_literal(&value) {
+        return Ok(RangeValue::Date(value));
+    }
+    Err(error(format!(
+        "invalid bound {text:?} (expected a number, now, now-30d, YYYY-MM-DD, an ISO 8601 date-time, HH:MM or HH:MM:SS)"
+    )))
 }
 
 fn parse_literal_value(s: &str) -> LiteralValue {
@@ -884,126 +890,133 @@ fn parse_literal_value(s: &str) -> LiteralValue {
     if let Ok(n) = s.parse::<i64>() {
         return LiteralValue::Int(n);
     }
-    if let Ok(n) = s.parse::<f64>() {
+    if let Some(n) = s.parse::<f64>().ok().filter(|n| n.is_finite()) {
         return LiteralValue::Float(n);
     }
-    LiteralValue::String(strip_quotes(s).to_string())
+    LiteralValue::String(unquote(s))
 }
 
-fn parse_distribution(args: &str) -> Result<Decorator, DatjitError> {
-    let args = args.trim();
-    let parts = split_top_level(args, ',')?;
-    let trimmed_parts: Vec<&str> = parts
-        .iter()
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .collect();
-    if trimmed_parts.is_empty() {
-        return Err(DatjitError::parse("decorator", "@dist requires arguments"));
-    }
+fn parse_distribution(args: &str) -> Result<Distribution, DatjitError> {
+    let parts = split_args("dist", args, 1, usize::MAX)?;
 
     // Categorical percentages: @dist(70, 25, 5)
-    if trimmed_parts.iter().all(|p| p.parse::<f64>().is_ok()) {
-        let probs: Vec<f64> = trimmed_parts
-            .iter()
-            .filter_map(|p| p.parse::<f64>().ok())
-            .collect();
-        return Ok(Decorator::Dist(Distribution::Categorical(probs)));
+    if let Ok(weights) = parts.iter().map(|p| parse_number("dist", p)).collect() {
+        return Ok(Distribution::Categorical(weights));
     }
 
-    let first = trimmed_parts[0];
-    let params: Vec<(&str, &str)> = trimmed_parts[1..]
-        .iter()
-        .filter_map(|p| split_kv(p))
-        .collect();
-
-    fn find_f64(params: &[(&str, &str)], keys: &[&str]) -> Option<f64> {
-        for key in keys {
-            if let Some((_, v)) = params.iter().find(|(k, _)| k == key) {
-                if let Ok(val) = strip_quotes(v).parse::<f64>() {
-                    return Some(val);
-                }
+    let (name, params) = (parts[0].as_str(), &parts[1..]);
+    Ok(match name {
+        "uniform" => {
+            dist_params(name, params, &[])?;
+            Distribution::Uniform
+        }
+        "normal" | "lognormal" => {
+            let allowed: &[&[&str]] = &[&["μ", "mu", "mean"], &["σ", "sigma", "sd", "std"]];
+            let values = dist_params(name, params, allowed)?;
+            let mu = values[0].unwrap_or(0.0);
+            let sigma = values[1].unwrap_or(1.0);
+            if name == "normal" {
+                Distribution::Normal { mu, sigma }
+            } else {
+                Distribution::LogNormal { mu, sigma }
             }
         }
-        None
-    }
-
-    fn find_u64(params: &[(&str, &str)], keys: &[&str]) -> Option<u64> {
-        for key in keys {
-            if let Some((_, v)) = params.iter().find(|(k, _)| k == key) {
-                if let Ok(val) = strip_quotes(v).parse::<u64>() {
-                    return Some(val);
-                }
-            }
-        }
-        None
-    }
-
-    match first {
-        "uniform" => Ok(Decorator::Dist(Distribution::Uniform)),
-        "normal" => {
-            let mu = find_f64(&params, &["μ", "mu", "mean"]).unwrap_or(0.0);
-            let sigma = find_f64(&params, &["σ", "sigma", "sd", "std"]).unwrap_or(1.0);
-            Ok(Decorator::Dist(Distribution::Normal { mu, sigma }))
-        }
-        "lognormal" => {
-            let mu = find_f64(&params, &["μ", "mu"]).unwrap_or(0.0);
-            let sigma = find_f64(&params, &["σ", "sigma"]).unwrap_or(1.0);
-            Ok(Decorator::Dist(Distribution::LogNormal { mu, sigma }))
-        }
-        "exponential" => {
-            let lambda = find_f64(&params, &["λ", "lambda"]).unwrap_or(1.0);
-            Ok(Decorator::Dist(Distribution::Exponential { lambda }))
-        }
-        "geometric" => {
-            let p = find_f64(&params, &["p"]).unwrap_or(0.5);
-            Ok(Decorator::Dist(Distribution::Geometric { p }))
-        }
+        "exponential" => Distribution::Exponential {
+            lambda: dist_params(name, params, &[&["λ", "lambda"]])?[0].unwrap_or(1.0),
+        },
+        "geometric" => Distribution::Geometric {
+            p: dist_params(name, params, &[&["p"]])?[0].unwrap_or(0.5),
+        },
         "zipf" => {
-            let s = find_f64(&params, &["s"]).unwrap_or(1.0);
-            let n = find_u64(&params, &["N", "n"]);
-            Ok(Decorator::Dist(Distribution::Zipf { s, n }))
-        }
-        "bimodal" => {
-            let peaks_str = args
-                .split("peaks=")
-                .nth(1)
-                .or_else(|| args.split("peaks:").nth(1))
-                .unwrap_or("0,1");
-            let peak_vals: Vec<f64> = peaks_str
-                .trim_matches(|c| c == '(' || c == ')' || c == '[' || c == ']')
-                .split(',')
-                .filter_map(|s| s.trim().parse().ok())
-                .collect();
-            let p1 = peak_vals.first().copied().unwrap_or(0.0);
-            let p2 = peak_vals.get(1).copied().unwrap_or(1.0);
-            Ok(Decorator::Dist(Distribution::Bimodal { peaks: (p1, p2) }))
-        }
-        "weighted" => {
-            let mut weighted = Vec::new();
-            if let Some(second) = trimmed_parts.get(1) {
-                if second.starts_with('{') && second.ends_with('}') {
-                    let body = &second[1..second.len() - 1];
-                    for entry in split_top_level(body, ',')? {
-                        if let Some((k, v)) = split_kv(entry.trim()) {
-                            let w = strip_quotes(v).parse::<f64>().unwrap_or(1.0);
-                            weighted.push((strip_quotes(k).to_string(), w));
-                        }
-                    }
-                    return Ok(Decorator::Dist(Distribution::Weighted(weighted)));
+            let values = dist_params(name, params, &[&["s"], &["N", "n"]])?;
+            let n = match values[1] {
+                Some(n) if n < 0.0 || n.fract() != 0.0 => {
+                    return Err(error("@dist(zipf): N must be a non-negative integer"));
                 }
+                n => n.map(|n| n as u64),
+            };
+            Distribution::Zipf {
+                s: values[0].unwrap_or(1.0),
+                n,
             }
-            for (k, v) in params {
-                let w = strip_quotes(v).parse::<f64>().unwrap_or(1.0);
-                weighted.push((strip_quotes(k).to_string(), w));
-            }
-            Ok(Decorator::Dist(Distribution::Weighted(weighted)))
         }
-        _ => Err(DatjitError::parse(
-            "decorator",
-            format!("unknown distribution: {first}"),
-        )),
+        "bimodal" => Distribution::Bimodal {
+            peaks: parse_peaks(params)?,
+        },
+        "weighted" => Distribution::Weighted(parse_weights(params)?),
+        _ => return Err(error(format!("unknown distribution: {name}"))),
+    })
+}
+
+/// Read numeric `key=value` parameters; `allowed` lists the spellings of each one.
+fn dist_params(
+    dist: &str,
+    params: &[String],
+    allowed: &[&[&str]],
+) -> Result<Vec<Option<f64>>, DatjitError> {
+    let mut values = vec![None; allowed.len()];
+    for param in params {
+        let known = split_kv(param).and_then(|(key, value)| {
+            let slot = allowed.iter().position(|names| names.contains(&key))?;
+            Some((slot, value))
+        });
+        let Some((slot, value)) = known else {
+            return Err(error(format!("@dist({dist}): unexpected argument {param}")));
+        };
+        if values[slot].replace(parse_number("dist", value)?).is_some() {
+            return Err(error(format!("@dist({dist}): {param} is given twice")));
+        }
     }
+    Ok(values)
+}
+
+/// Read `peaks=a,b`, `peaks=(a,b)` or `peaks=[a,b]`; the first form arrives as two arguments.
+fn parse_peaks(params: &[String]) -> Result<(f64, f64), DatjitError> {
+    if params.is_empty() {
+        return Ok((0.0, 1.0));
+    }
+    let joined = params.join(",");
+    let Some(("peaks", list)) = split_kv(&joined) else {
+        return Err(error("@dist(bimodal) takes peaks=a,b"));
+    };
+    let list = list
+        .strip_prefix('(')
+        .and_then(|l| l.strip_suffix(')'))
+        .or_else(|| list.strip_prefix('[').and_then(|l| l.strip_suffix(']')))
+        .unwrap_or(list);
+    let peaks = split_args("dist", list, 2, 2)?;
+    Ok((
+        parse_number("dist", &peaks[0])?,
+        parse_number("dist", &peaks[1])?,
+    ))
+}
+
+/// Read `{a: 1, b: 2}` or `a=1, b=2`, with quoted or bare value names.
+fn parse_weights(params: &[String]) -> Result<Vec<(String, f64)>, DatjitError> {
+    let entries = match params {
+        [body] if body.starts_with('{') && body.ends_with('}') => {
+            split_args("dist", &body[1..body.len() - 1], 1, usize::MAX)?
+        }
+        [] => return Err(error("@dist(weighted) requires value: weight pairs")),
+        entries => entries.to_vec(),
+    };
+    entries
+        .iter()
+        .map(|entry| {
+            let at = find_top_level_equals(entry)
+                .or_else(|| find_top_level_colon(entry))
+                .filter(|&at| at > 0)
+                .ok_or_else(|| {
+                    error(format!(
+                        "@dist(weighted): expected value: weight, got {entry}"
+                    ))
+                })?;
+            Ok((
+                unquote(&entry[..at]),
+                parse_number("dist", &entry[at + 1..])?,
+            ))
+        })
+        .collect()
 }
 
 /// Split an argument of the form `key=val` or `key: val` when the key is identifier-shaped
@@ -1116,7 +1129,9 @@ mod tests {
 
     #[test]
     fn test_split_type_and_decorators() {
-        let (ty, decs) = split_type_and_decorators("currency.usd @range(1..5000) @dist(lognormal)");
+        let (ty, decs) =
+            split_type_and_decorators_checked("currency.usd @range(1..5000) @dist(lognormal)")
+                .unwrap();
         assert_eq!(ty, "currency.usd");
         assert_eq!(decs, vec!["@range(1..5000)", "@dist(lognormal)"]);
     }
@@ -1136,14 +1151,16 @@ mod tests {
 
     #[test]
     fn test_split_no_decorators() {
-        let (ty, decs) = split_type_and_decorators("string");
+        let (ty, decs) = split_type_and_decorators_checked("string").unwrap();
         assert_eq!(ty, "string");
         assert!(decs.is_empty());
     }
 
     #[test]
     fn test_split_complex() {
-        let (ty, decs) = split_type_and_decorators("enum(free, pro, enterprise) @dist(70, 25, 5)");
+        let (ty, decs) =
+            split_type_and_decorators_checked("enum(free, pro, enterprise) @dist(70, 25, 5)")
+                .unwrap();
         assert_eq!(ty, "enum(free, pro, enterprise)");
         assert_eq!(decs, vec!["@dist(70, 25, 5)"]);
     }
@@ -1228,6 +1245,19 @@ mod tests {
                 exclusive: true,
             }
         );
+    }
+
+    #[test]
+    fn test_pattern_regex_quantifiers_are_not_templates() {
+        assert_eq!(
+            parse_decorator(r#"@pattern("[A-Z]{3}-\d{4}")"#).unwrap(),
+            Decorator::Pattern(PatternKind::Regex(r"[A-Z]{3}-\d{4}".into()))
+        );
+        assert_eq!(
+            parse_decorator(r#"@pattern("SKU-{AA}-{0000}")"#).unwrap(),
+            Decorator::Pattern(PatternKind::Template("SKU-{AA}-{0000}".into()))
+        );
+        assert!(parse_decorator(r#"@pattern("[A-Z")"#).is_err());
     }
 
     #[test]

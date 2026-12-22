@@ -1,41 +1,73 @@
 //! Hexagonal deterministic [`GenerationEngine`] implementing [`DataGenerator`].
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
+use chrono::{DateTime, Duration, Utc};
 use indexmap::IndexMap;
+use rand::Rng;
 
 use datjit_core::error::DatjitError;
 use datjit_core::model::decorator::Decorator;
 use datjit_core::model::entity::{Entity, Field};
+use datjit_core::model::rule::RuleExpression;
 use datjit_core::model::DdlDocument;
 use datjit_core::ports::generator::{DataGenerator, EntityData, GeneratedDataSet};
 use datjit_core::ports::{
-    Clock, CorpusProvider, FixedClock, GenerateOptions, LlmProvider, NoopWarningSink, WarningSink,
+    Clock, CorpusProvider, FixedClock, GenerateOptions, GenerationProfile, LlmProvider,
+    NoopWarningSink, WarningSink,
 };
 use datjit_core::stateful::{is_stateful, validate_stateful};
-use datjit_core::types::{PrimitiveType, TypeExpr};
+use datjit_core::types::{CompoundType, PrimitiveType, ReferenceType, TypeExpr};
 use datjit_core::value::Value;
 
-use crate::coherence::{derive_from_value, generate_coherence_groups};
+use crate::coherence::{derive_field, generate_coherence_groups, numbered};
 use crate::constraint::{
-    compile_rules, enforce_cross_row_rules, enforce_row_rules, enforce_warn_rules,
+    compile_rules, enforce_cross_row_rules, enforce_late_rules, enforce_row_rules,
+    enforce_unique_rules, enforce_warn_rules, rule_label, severity, CompiledRule, Culprit, Row,
+    RowRejection,
 };
 use crate::context::GenerationContext;
-use crate::expr_eval::{evaluate_expr, is_truthy, resolve_field_path};
-use crate::field_gen::generate_field;
-use crate::passes::bounds::{apply_date_offsets, apply_numeric_bounds};
-use crate::passes::coverage::apply_coverage;
+use crate::correlated::prepare_correlations;
+use crate::decorator_apply::{coerce_to_type, default_value};
+use crate::field_gen::{distinct_values, generate_field, room_for, FieldGenOutcome};
+use crate::keys::{listed_parents, ListedParents, RenderedKeys};
+use crate::llm::find_entity_llm;
+use crate::locale::warn_missing_locales;
+use crate::passes::coverage::Coverage;
+use crate::passes::deferred::{collections, Collection, Deferred};
 use crate::passes::dirty::apply_dirty;
-use crate::passes::lookup::{apply_lookups, reapply_lookups_for_refs};
-use crate::passes::maps::apply_value_maps;
-use crate::passes::render::{apply_render_text_row, apply_render_text_value, is_render_text};
-use crate::passes::stateful::apply_stateful_sequences;
+use crate::passes::evaluate::resolve_fields;
+use crate::passes::maps::apply_own_maps;
+use crate::passes::order::{evaluation_order, EvaluationOrder};
+use crate::passes::parse_temporal_utc;
+use crate::passes::recompute::Dependents;
+use crate::passes::render::{apply_render_text, apply_render_text_value};
+use crate::passes::stateful::{stateful_columns, warn_series_range};
 use crate::plan::GenerationPlan;
+use crate::repair::{Rejected, Repair, RowStreams};
 use crate::rng::{random_uuid_v4, SeededRng};
+use crate::work::Work;
 
-const MAX_RULE_RETRIES: usize = 10;
-const MAX_UNIQUE_ATTEMPTS: usize = 100;
+/// Retries of a row for `@strict` rules and for `@unique` on final values.
+const MAX_ROW_RETRIES: usize = 1000;
+/// Whole-row retries after which only fields that violated rules read are changed.
+const MAX_WHOLE_ROWS: usize = 10;
+/// Rows that only `@probability` rules and empty windows of dates turn down before one is let
+/// through with a warning.
+const MAX_SOFT_RETRIES: usize = 10;
+/// Redraws of a single `@unique` field. Large enough to find the last free value of a domain
+/// of about a thousand values.
+const MAX_UNIQUE_ATTEMPTS: usize = 20_000;
+/// Both budgets when every retry may be a request to a live LLM.
+const MAX_LLM_ROW_RETRIES: usize = 10;
+const MAX_LLM_UNIQUE_ATTEMPTS: usize = 100;
+
+/// Share of the rows of a `@soft_delete` entity that are deleted.
+const SOFT_DELETED_SHARE: f64 = 0.1;
+/// How far before the clock a row without `created_at` may have been deleted.
+const SOFT_DELETE_WINDOW: Duration = Duration::days(90);
 
 /// Immutable, `Send + Sync` synthetic data generation engine.
 ///
@@ -66,7 +98,7 @@ impl GenerationEngine {
         }
     }
 
-    /// Create a lightweight generation engine with no external corpus (uses built-in fallbacks).
+    /// Create a lightweight generation engine with no corpus; schemas with semantic types then fail to generate.
     pub fn without_corpus() -> Self {
         Self {
             corpus: None,
@@ -145,6 +177,21 @@ impl DataGenerator for GenerationEngine {
         doc: &DdlDocument,
         opts: &GenerateOptions,
     ) -> Result<GeneratedDataSet, DatjitError> {
+        let work = Rc::new(Work::new(opts.max_work));
+        let result = self.generate_within(doc, opts, work.clone());
+        // Whatever failed because it was cut short, this is why.
+        work.check()?;
+        result
+    }
+}
+
+impl GenerationEngine {
+    fn generate_within(
+        &self,
+        doc: &DdlDocument,
+        opts: &GenerateOptions,
+        work: Rc<Work>,
+    ) -> Result<GeneratedDataSet, DatjitError> {
         if let Some(filter_entity) = &opts.entity_filter {
             if !doc.entities.contains_key(filter_entity.as_str()) {
                 return Err(DatjitError::UnknownEntity(filter_entity.clone()));
@@ -158,7 +205,10 @@ impl DataGenerator for GenerationEngine {
         let locale = self.resolve_locale(doc, opts);
 
         let plan = GenerationPlan::from_document_with_options(doc, opts)?;
-        let compiled_rules = compile_rules(doc);
+        let deferred = Deferred::new(doc)?;
+        let (late_rules, compiled_rules): (Vec<_>, Vec<_>) = compile_rules(doc)
+            .into_iter()
+            .partition(|rule| deferred.defers_rule(doc, rule));
         let root_rng = SeededRng::new(seed);
 
         let mut ctx = GenerationContext::new(
@@ -169,9 +219,19 @@ impl DataGenerator for GenerationEngine {
             self.clock.clone(),
             self.warnings.clone(),
         )
-        .with_profile(opts.effective_profile());
+        .with_profile(opts.effective_profile())
+        .with_work(work);
+        let dependents = Dependents::new(doc, &late_rules, &ctx.referenced)?;
+        ctx.enter_rules(&compiled_rules);
+        ctx.enter_rules(&late_rules);
+        warn_missing_locales(&ctx);
 
         let mut dataset = GeneratedDataSet::new();
+        let mut filled_by: HashMap<&str, Vec<Collection<'_>>> = HashMap::new();
+        for collection in collections(doc) {
+            let child = collection.child.name.as_str();
+            filled_by.entry(child).or_default().push(collection);
+        }
 
         for entity_name in &plan.entity_order {
             let Some(entity) = doc.entities.get(entity_name.as_str()) else {
@@ -182,115 +242,231 @@ impl DataGenerator for GenerationEngine {
                 .get(entity_name)
                 .copied()
                 .unwrap_or(datjit_core::plan::DEFAULT_ENTITY_VOLUME);
-            let has_timestamps = entity
-                .meta
-                .iter()
-                .any(|d| matches!(d, Decorator::Timestamps));
+            ctx.work.start(entity_name);
+            ctx.work.spend(volume)?;
+            room_for::<IndexMap<String, Value>>(volume)
+                .map_err(|e| DatjitError::Generation(format!("{entity_name}: {e}")))?;
+            let implicit = implicit_columns(entity);
 
-            // Visible columns exclude `@internal` fields and append `@timestamps` columns.
+            // Visible columns exclude `@internal` fields and append those that `_meta` adds.
             let mut columns: Vec<String> = entity
                 .fields
                 .iter()
                 .filter(|(_, f)| !f.is_internal())
                 .map(|(k, _)| k.clone())
                 .collect();
-            if has_timestamps {
-                if !columns.iter().any(|c| c == "created_at") {
-                    columns.push("created_at".into());
-                }
-                if !columns.iter().any(|c| c == "updated_at") {
-                    columns.push("updated_at".into());
-                }
-            }
+            columns.extend(implicit.iter().map(|c| c.to_string()));
 
-            let mut entity_data = EntityData::new(entity_name.clone(), columns);
             let ent_rng = root_rng.substream(&format!("entity:{entity_name}"));
 
+            let live_llm = ctx.llm.is_some() && uses_llm(entity);
+            let listed: IndexMap<String, ListedParents> = entity
+                .fields
+                .iter()
+                .filter_map(|(name, field)| {
+                    Some((name.clone(), listed_parents(field, entity, &mut ctx)?))
+                })
+                .collect();
+            let mut plan = EntityPlan {
+                entity,
+                implicit,
+                order: evaluation_order(entity)?.without(|idx| {
+                    entity
+                        .fields
+                        .get_index(idx)
+                        .is_some_and(|(name, _)| deferred.contains(entity_name, name))
+                }),
+                initial: values_before_rules(doc, entity)?,
+                stateful: stateful_columns(entity, volume, &ent_rng, &doc.enums)?,
+                coverage: Coverage::new(
+                    entity,
+                    volume,
+                    &listed,
+                    filled_by
+                        .get(entity_name.as_str())
+                        .map_or(&[], Vec::as_slice),
+                    &ent_rng,
+                    &ctx,
+                ),
+                row_retries: if live_llm {
+                    MAX_LLM_ROW_RETRIES
+                } else {
+                    MAX_ROW_RETRIES
+                },
+                unique_attempts: if live_llm {
+                    MAX_LLM_UNIQUE_ATTEMPTS
+                } else {
+                    MAX_UNIQUE_ATTEMPTS
+                },
+            };
+
+            warn_series_range(entity, &plan.stateful, &ctx)?;
+            check_domains(&plan, volume, &ctx)?;
+            prepare_correlations(entity, &plan.stateful, volume, &mut ctx)?;
+
+            let mut repair: Option<Repair<'_>> = None;
             for row_idx in 0..volume {
                 let row_rng = ent_rng.substream(&format!("row:{row_idx}"));
-                let mut row = IndexMap::new();
-
-                for attempt in 0..=MAX_RULE_RETRIES {
-                    let unique_snapshot = ctx.snapshot_entity_unique(entity_name);
-                    let counter_snapshot = ctx.snapshot_entity_counters(entity_name);
-                    let mut attempt_rng = if attempt == 0 {
-                        row_rng.clone()
-                    } else {
-                        row_rng.substream(&format!("attempt:{attempt}"))
+                let mut streams = RowStreams::new(row_rng.clone());
+                let mut attempt = 0;
+                let mut soft_retries = 0;
+                // The least bad of the rows that nothing turned down for good, by what gave them.
+                let mut settled: Option<(u16, RowStreams)> = None;
+                let mut is_last = false;
+                let row = loop {
+                    let mut draft = Draft {
+                        plan: &plan,
+                        rules: &compiled_rules,
+                        row_idx,
+                        row_rng: &row_rng,
+                        only: None,
+                        soft_retries_left: !is_last,
                     };
-
-                    row = generate_row(entity, has_timestamps, &mut ctx, &mut attempt_rng)?;
-
-                    let mut rule_rng = row_rng.substream("rules");
-                    match enforce_row_rules(&compiled_rules, entity_name, &row, &ctx, &mut rule_rng)
-                    {
-                        Ok(()) => break,
-                        Err(e) => {
-                            ctx.restore_entity_unique(entity_name, unique_snapshot);
-                            ctx.restore_entity_counters(entity_name, counter_snapshot);
-                            if attempt == MAX_RULE_RETRIES {
-                                return Err(e);
-                            }
+                    let mut outcome = None;
+                    if attempt > 0 && !live_llm {
+                        // Settle the fields that the rules read before drawing the others. An LLM
+                        // would be asked for their texts twice.
+                        draft.only = repair.as_ref().and_then(Repair::decisive);
+                        if draft.only.is_some() {
+                            outcome = draft.check(&streams, &mut ctx)?.err();
+                            draft.only = None;
                         }
                     }
-                }
+                    let rejected = match outcome {
+                        Some(rejected) => rejected,
+                        None => match draft.check(&streams, &mut ctx)? {
+                            Ok(row) => break row,
+                            Err(rejected) => rejected,
+                        },
+                    };
+                    let (row, rejection) = *rejected;
+                    if let Some(severity) = rejection.soft {
+                        if settled.as_ref().is_none_or(|(least, _)| severity <= *least) {
+                            settled = Some((severity, streams.clone()));
+                        }
+                        soft_retries += 1;
+                    }
+                    let is_spent = attempt == plan.row_retries;
+                    if is_spent || soft_retries > MAX_SOFT_RETRIES {
+                        if let Some((_, settled)) = settled.take() {
+                            streams = settled;
+                            is_last = true;
+                            continue;
+                        }
+                    }
+                    if !rejection.retry || is_spent {
+                        return Err(give_up(rejection, &compiled_rules, row_idx, attempt + 1));
+                    }
+                    attempt += 1;
+                    let next_rng = row_rng.substream(&format!("attempt:{attempt}"));
+                    let repair = repair.get_or_insert_with(|| {
+                        Repair::new(entity, &compiled_rules, &listed, |field| {
+                            plan.stateful.contains_key(&field.name)
+                                || plan.initial.contains_key(field.name.as_str())
+                        })
+                    });
+                    let rejected = Rejected {
+                        row: &row,
+                        culprit: &rejection.culprit,
+                        for_good: rejection.soft.is_none(),
+                        misses: if settled.is_none() { attempt } else { 0 },
+                        ctx: &ctx,
+                    };
+                    let coverage = &mut plan.coverage;
+                    if live_llm || attempt <= MAX_WHOLE_ROWS {
+                        repair.redraw_row(&mut streams, rejected, coverage, &next_rng);
+                    } else {
+                        let repairs = attempt - MAX_WHOLE_ROWS - 1;
+                        repair.adjust(&mut streams, rejected, repairs, coverage, &next_rng);
+                    }
+                };
 
-                entity_data.rows.push(row.clone());
+                plan.coverage.commit(&row, &ctx.work);
+                ctx.commit_notices();
                 ctx.generated
                     .entry(entity_name.clone())
                     .or_default()
                     .push(row);
             }
+            plan.coverage.warn_uncovered(entity, &ctx);
+            ctx.flush_notices();
 
-            // Entity post-pass 1: stateful time-series sequences (`@series`, `@walk`, `@chain`).
-            if apply_stateful_sequences(entity, &mut entity_data.rows, &ent_rng, &ctx)? {
-                ctx.generated
-                    .insert(entity_name.clone(), entity_data.rows.clone());
-            }
-
-            // Entity post-pass 2: `@coverage(all)` single belongs-to reference coverage.
-            let reassigned_refs = apply_coverage(entity, &mut entity_data.rows, &ent_rng, &ctx);
-            if !reassigned_refs.is_empty() {
-                for row in &mut entity_data.rows {
-                    let updated_lookups =
-                        reapply_lookups_for_refs(entity, row, &mut ctx, &reassigned_refs);
-                    for fname in updated_lookups.iter().chain(reassigned_refs.iter()) {
-                        if let Some(field) = entity.fields.get(fname) {
-                            if !field.is_internal() && is_render_text(field) {
-                                if let Some(val) = row.get(fname).cloned() {
-                                    row.insert(fname.clone(), apply_render_text_value(val, field));
-                                }
-                            }
-                        }
-                    }
-                }
-                ctx.generated
-                    .insert(entity_name.clone(), entity_data.rows.clone());
-            }
-
-            // Entity post-pass 3: dataset-level `@warn` rules (no retry spam).
-            enforce_warn_rules(&compiled_rules, entity_name, &entity_data.rows, &ctx);
-
-            // Entity post-pass 4: cross-row rules (deterministic IndexMap grouping).
+            // Cross-row rules (deterministic IndexMap grouping).
             let mut cross_rng = ent_rng.substream("cross_row");
             enforce_cross_row_rules(
-                &doc.rules,
+                &compiled_rules,
                 entity_name,
-                &mut entity_data.rows,
-                &mut dataset,
                 &mut ctx,
                 &mut cross_rng,
-            );
-
-            // Entity post-pass 5: dirty-data injection (`@dirty` / `--dirty-rate`).
-            if apply_dirty(entity, &mut entity_data.rows, &ent_rng, opts, &mut ctx) {
-                ctx.generated
-                    .insert(entity_name.clone(), entity_data.rows.clone());
-            }
+                |set, ctx| {
+                    let rules = compiled_rules.iter();
+                    dependents.refresh(set, rules, Some(&deferred), ctx, &root_rng)
+                },
+            )?;
 
             // Mark entity complete so downstream lookups may safely memoize its index.
             ctx.mark_completed(entity_name);
-            dataset.entities.insert(entity_name.clone(), entity_data);
+            dataset.entities.insert(
+                entity_name.clone(),
+                EntityData::new(entity_name.clone(), columns),
+            );
+        }
+
+        if !deferred.is_empty() {
+            deferred.resolve(&mut ctx, &root_rng)?;
+            for entity in dataset
+                .entities
+                .keys()
+                .filter_map(|name| doc.entities.get(name))
+            {
+                let ent_rng = root_rng.substream(&format!("entity:{}", entity.name));
+                enforce_late_rules(&late_rules, &entity.name, &mut ctx, &ent_rng)?;
+                let mut cross_rng = ent_rng.substream("late_cross_row");
+                enforce_cross_row_rules(
+                    &late_rules,
+                    &entity.name,
+                    &mut ctx,
+                    &mut cross_rng,
+                    |set, ctx| {
+                        let rules = compiled_rules.iter().chain(&late_rules);
+                        dependents.refresh(set, rules, None, ctx, &root_rng)
+                    },
+                )?;
+            }
+        }
+
+        // Dataset-level `@warn` rules look at the values that the other rules left.
+        for name in dataset.entities.keys() {
+            for rules in [&compiled_rules, &late_rules] {
+                enforce_warn_rules(rules, name, ctx.entity_rows(name), &ctx);
+            }
+            if let Some(entity) = doc.entities.get(name) {
+                warn_missing_computed(entity, ctx.entity_rows(name), &ctx);
+            }
+        }
+
+        // Nothing reads the rows from here on, so `@dirty` / `--dirty-rate` cannot change others.
+        for entity in doc.entities.values() {
+            if let Some(mut rows) = ctx.generated.get_mut(&entity.name).map(std::mem::take) {
+                let ent_rng = root_rng.substream(&format!("entity:{}", entity.name));
+                apply_dirty(entity, &mut rows, &ent_rng, opts, &mut ctx);
+                ctx.generated.insert(entity.name.clone(), rows);
+            }
+        }
+        let keys = RenderedKeys::new(doc);
+        for (name, rows) in &mut ctx.generated {
+            if let Some(entity) = doc.entities.get(name) {
+                finish_rows(entity, rows, &keys);
+            }
+        }
+
+        // Rows move out only now: later entities read them, and cross-row rules may update them.
+        for (name, data) in &mut dataset.entities {
+            data.rows = ctx
+                .generated
+                .get_mut(name)
+                .map(std::mem::take)
+                .unwrap_or_default();
         }
 
         if let Some(filter_entity) = &opts.entity_filter {
@@ -305,52 +481,368 @@ impl DataGenerator for GenerationEngine {
     }
 }
 
-/// Generate a single row for `entity` before `@internal` stripping.
-fn generate_row(
-    entity: &Entity,
-    has_timestamps: bool,
+/// One attempt at a row.
+struct Draft<'d> {
+    plan: &'d EntityPlan<'d>,
+    rules: &'d [CompiledRule<'d>],
+    row_idx: usize,
+    row_rng: &'d SeededRng,
+    /// The fields to generate, if not all: enough to check the `@strict` rules, but not a row to
+    /// emit.
+    only: Option<&'d HashSet<usize>>,
+    soft_retries_left: bool,
+}
+
+impl Draft<'_> {
+    /// Generate the row that `streams` give and check it. A row that is rejected, or only a part
+    /// of one, leaves no trace in `ctx`.
+    fn check(
+        &self,
+        streams: &RowStreams,
+        ctx: &mut GenerationContext<'_>,
+    ) -> Result<Result<Row, Box<(Row, RowRejection)>>, DatjitError> {
+        let entity = self.plan.entity;
+        ctx.begin_attempt();
+        let counters = ctx.snapshot_entity_counters(&entity.name);
+        ctx.work.spend(1)?;
+        let row = generate_row(self.plan, self.row_idx, streams, self.only, ctx)?;
+
+        // Rules that are not `@strict` may read fields that are missing from a part of a row.
+        let soft_retries_left = self.soft_retries_left && self.only.is_none();
+        let empty_window = ctx.empty_window.take().filter(|_| soft_retries_left);
+        let verdict = enforce_row_rules(
+            self.rules,
+            &entity.name,
+            &row,
+            ctx,
+            &mut self.row_rng.substream("rules"),
+            soft_retries_left,
+        )
+        .and_then(|mut soft| {
+            if self.only.is_none() {
+                register_final_uniques(self.plan, &row, ctx)?;
+            }
+            let repeated = enforce_unique_rules(
+                self.rules,
+                &entity.name,
+                &row,
+                ctx,
+                self.row_rng,
+                soft_retries_left,
+            )?;
+            soft.extend(repeated);
+            let severity = severity(soft.len(), empty_window.is_some());
+            let rule = soft.first().map(|&rule| Culprit::Rule(rule));
+            let Some(culprit) = rule.or(empty_window.map(Culprit::Window)) else {
+                return Ok(());
+            };
+            Err(RowRejection {
+                error: DatjitError::Generation(format!("{}: no row fits", entity.name)),
+                culprit,
+                retry: true,
+                soft: Some(severity),
+            })
+        });
+        ctx.work.check()?;
+        if let (Ok(()), None) = (&verdict, self.only) {
+            check_primary_key(entity, &row, self.row_idx)?;
+        }
+        if verdict.is_err() || self.only.is_some() {
+            ctx.rollback_attempt();
+            ctx.restore_entity_counters(&entity.name, counters);
+        }
+        Ok(match verdict {
+            Ok(()) => Ok(row),
+            Err(rejection) => Err(Box::new((row, rejection))),
+        })
+    }
+}
+
+/// Fail if `row` has no primary key, for which there is no reason to try again.
+fn check_primary_key(entity: &Entity, row: &Row, row_idx: usize) -> Result<(), DatjitError> {
+    let is_null = |key: &&Field| row.get(&key.name).is_none_or(Value::is_null);
+    let mut keys = entity.fields.values().filter(|field| field.is_primary());
+    match keys.find(is_null) {
+        Some(key) => Err(DatjitError::validation_field(
+            &entity.name,
+            &key.name,
+            format!("the primary key of row {} is null", row_idx + 1),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// The error for a row that no attempt could make valid.
+fn give_up(
+    rejection: RowRejection,
+    rules: &[CompiledRule<'_>],
+    row_idx: usize,
+    attempts: usize,
+) -> DatjitError {
+    let (
+        DatjitError::ConstraintViolationAnnotated {
+            entity, message, ..
+        },
+        Culprit::Rule(idx),
+    ) = (&rejection.error, &rejection.culprit)
+    else {
+        return rejection.error;
+    };
+    if !rejection.retry {
+        return rejection.error;
+    }
+    let label = rule_label(rules[*idx].rule);
+    let detail = if message.contains(&label) {
+        String::new()
+    } else {
+        format!(" ({message})")
+    };
+    DatjitError::ConstraintViolationAnnotated {
+        entity: entity.clone(),
+        message: format!(
+            "@strict rule '{label}' still violated by row {} after {attempts} attempts{detail}",
+            row_idx + 1
+        ),
+        fields: vec![],
+    }
+}
+
+/// What is known about an entity before its rows are generated.
+struct EntityPlan<'e> {
+    entity: &'e Entity,
+    /// Columns that `_meta` adds to the declared fields.
+    implicit: Vec<&'static str>,
+    order: EvaluationOrder,
+    /// Fields that start at their `@default`, because a cross-row rule sets them on violation.
+    initial: IndexMap<&'e str, Value>,
+    /// Values of every `@series`/`@walk`/`@chain` field, by row.
+    stateful: IndexMap<String, Vec<Value>>,
+    coverage: Coverage,
+    row_retries: usize,
+    unique_attempts: usize,
+}
+
+/// The literal `@default` of every field of `entity` that a cross-row rule sets on violation.
+///
+/// Such a field tells violating rows from the others, so it must not be random. Fields that are
+/// computed or `@unique` keep their own value.
+fn values_before_rules<'e>(
+    doc: &DdlDocument,
+    entity: &'e Entity,
+) -> Result<IndexMap<&'e str, Value>, DatjitError> {
+    let mut initial = IndexMap::new();
+    let set_fields = doc.rules.iter().filter_map(|rule| match &rule.expression {
+        RuleExpression::CrossRow { on_violation, .. } => on_violation.as_ref(),
+        _ => None,
+    });
+    for (path, _) in set_fields.flat_map(|action| &action.set_fields) {
+        let [owner, name, ..] = path.segments.as_slice() else {
+            continue;
+        };
+        let Some(field) = entity.fields.get(name).filter(|_| owner == &entity.name) else {
+            continue;
+        };
+        if is_replaced(field) || field.is_default_chain() || field.is_unique() {
+            continue;
+        }
+        let default = field.decorators.iter().find_map(|d| match d {
+            Decorator::Default(literal) => Some(default_value(literal, &field.type_expr)),
+            _ => None,
+        });
+        if let Some(value) = default {
+            let value = coerce_to_type(value, &field.type_expr, doc)
+                .map_err(|e| DatjitError::validation_field(&entity.name, name, e.to_string()))?;
+            initial.insert(field.name.as_str(), value);
+        }
+    }
+    Ok(initial)
+}
+
+/// Whether generating a row of `entity` calls the LLM provider.
+fn uses_llm(entity: &Entity) -> bool {
+    find_entity_llm(entity).is_some()
+        || entity.fields.values().any(|f| {
+            f.decorators
+                .iter()
+                .any(|d| matches!(d, Decorator::Llm { .. } | Decorator::LlmValues { .. }))
+        })
+}
+
+/// Whether the value drawn for `field` always gives way to one computed from siblings.
+pub(crate) fn is_replaced(field: &Field) -> bool {
+    field.is_derived()
+        || field.decorators.iter().any(|d| {
+            matches!(
+                d,
+                Decorator::Lookup { .. } | Decorator::Map { .. } | Decorator::Compute(_)
+            )
+        })
+}
+
+/// Whether the emitted value of `field` can differ from the one drawn for it.
+fn is_adjusted(plan: &EntityPlan<'_>, field: &Field) -> bool {
+    is_replaced(field)
+        || field.is_default_chain()
+        || plan.stateful.contains_key(&field.name)
+        || field.is_render_text()
+        || field.decorators.iter().any(|d| {
+            matches!(
+                d,
+                Decorator::After { .. }
+                    | Decorator::Before { .. }
+                    | Decorator::Within(..)
+                    | Decorator::From(_)
+                    | Decorator::Correlated(..)
+                    | Decorator::Min { .. }
+                    | Decorator::Max { .. }
+            )
+        })
+}
+
+/// Fail if a `@unique` list has fewer values than `rows` need. Finding out by drawing would
+/// take thousands of whole lists. Other fields, which are cheap to draw, are left to that, and
+/// so are lists that may be null or come from elsewhere.
+fn check_domains(
+    plan: &EntityPlan<'_>,
+    rows: usize,
+    ctx: &GenerationContext<'_>,
+) -> Result<(), DatjitError> {
+    let is_list =
+        |field: &Field| matches!(field.type_expr, TypeExpr::Compound(CompoundType::List(_)));
+    let may_be_null = |field: &Field| {
+        field.decorators.iter().any(|d| {
+            matches!(
+                d,
+                Decorator::NullRate(_) | Decorator::Optional | Decorator::Default(_)
+            )
+        })
+    };
+    if ctx.profile != GenerationProfile::Realistic {
+        return Ok(());
+    }
+    for field in plan.entity.fields.values() {
+        if !field.is_unique() || !is_list(field) || is_adjusted(plan, field) || may_be_null(field) {
+            continue;
+        }
+        if let Some(values) = distinct_values(field, ctx).filter(|&n| n < rows as u128) {
+            return Err(DatjitError::ConstraintViolationAnnotated {
+                entity: plan.entity.name.clone(),
+                message: format!(
+                    "{}.{}: @unique needs {rows} different values, but there are only {values}",
+                    plan.entity.name, field.name
+                ),
+                fields: vec![field.name.clone()],
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Record `value` as drawn for the `@unique` field `field`; `false` if it was drawn before.
+///
+/// The set named after the field always holds emitted values. A field that is adjusted
+/// afterwards keeps its draws in a set of their own, so that a draw which was never emitted
+/// does not block an emitted value.
+fn claim_draw(
+    plan: &EntityPlan<'_>,
+    field: &Field,
+    value: &Value,
     ctx: &mut GenerationContext<'_>,
-    rng: &mut SeededRng,
+) -> bool {
+    let entity = plan.entity.name.as_str();
+    if is_replaced(field) {
+        true
+    } else if is_adjusted(plan, field) {
+        ctx.check_and_insert_unique(entity, &format!("{}\0drawn", field.name), value)
+    } else {
+        ctx.check_and_insert_unique(entity, &field.name, value)
+    }
+}
+
+/// Check and record the emitted value of every `@unique` field that was adjusted after its draw.
+fn register_final_uniques(
+    plan: &EntityPlan<'_>,
+    row: &IndexMap<String, Value>,
+    ctx: &mut GenerationContext<'_>,
+) -> Result<(), RowRejection> {
+    let entity = plan.entity;
+    for (name, field) in &entity.fields {
+        if !field.is_unique() || !is_adjusted(plan, field) {
+            continue;
+        }
+        // Different values may be emitted as the same text.
+        let value = row.get(name).cloned().unwrap_or(Value::Null);
+        let value = apply_render_text_value(value, field);
+        if !ctx.check_and_insert_unique(&entity.name, name, &value) {
+            return Err(RowRejection {
+                error: DatjitError::UniquenessExhausted {
+                    entity: entity.name.clone(),
+                    field: name.clone(),
+                    attempts: plan.row_retries + 1,
+                },
+                culprit: Culprit::Field(name.clone()),
+                retry: true,
+                soft: None,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Generate a single row, including its `@internal` fields, or only the given fields of it.
+fn generate_row(
+    plan: &EntityPlan<'_>,
+    row_idx: usize,
+    streams: &RowStreams,
+    only: Option<&HashSet<usize>>,
+    ctx: &mut GenerationContext<'_>,
 ) -> Result<IndexMap<String, Value>, DatjitError> {
+    let entity = plan.entity;
     let mut row = IndexMap::with_capacity(entity.fields.len());
 
     // Step 1: Coherence groups and on-demand `@from` sibling derivations
-    let mut coh_rng = rng.substream("coherence");
+    let mut coh_rng = streams.coherence().substream("coherence");
     let coherence_values = generate_coherence_groups(entity, ctx, &mut coh_rng)?;
     let coherence_field_set: HashSet<String> = coherence_values.keys().cloned().collect();
+    // Fields whose value is no longer the one that `@from` fields were derived from.
+    let mut replaced = HashSet::new();
     for (k, v) in coherence_values {
+        let drawn = v.clone();
+        let v = choose_parent(plan, streams, &k, v);
+        if v != drawn {
+            replaced.insert(k.clone());
+        }
         if let Some(field) = entity.fields.get(&k) {
             if field.is_unique() && !v.is_null() {
-                let mut val = v;
+                let mut val = v.clone();
                 let mut attempts = 0usize;
-                let field_rng = rng.substream(&format!("field:{k}"));
-                while !ctx.check_and_insert_unique(&entity.name, &k, &val) {
+                let field_rng = streams.field(&k).substream(&format!("field:{k}"));
+                while !claim_draw(plan, field, &val, ctx) {
                     attempts += 1;
-                    if attempts > MAX_UNIQUE_ATTEMPTS {
+                    ctx.work.check()?;
+                    if attempts > plan.unique_attempts {
                         return Err(DatjitError::UniquenessExhausted {
                             entity: entity.name.clone(),
                             field: k.clone(),
                             attempts,
                         });
                     }
+                    replaced.insert(k.clone());
                     let mut retry_rng = field_rng.substream(&format!("unique:{attempts}"));
                     // Preserve `@from` derivation semantics when disambiguating collisions
-                    if let Value::String(s) = &val {
-                        if let Some((local, domain)) = s.split_once('@') {
-                            val = Value::String(format!("{local}{attempts}@{domain}"));
-                            continue;
-                        }
+                    if let Some(next) = numbered(&v, field, attempts) {
+                        val = next;
+                        continue;
                     }
-                    if let Some(src_name) = field.decorators.iter().find_map(|d| match d {
-                        Decorator::From(srcs) => srcs.first().cloned(),
-                        _ => None,
-                    }) {
-                        if let Some(src_val) = row.get(&src_name) {
-                            val = derive_from_value(&k, src_val, &mut retry_rng);
-                            continue;
-                        }
+                    if field
+                        .decorators
+                        .iter()
+                        .any(|d| matches!(d, Decorator::From(_)))
+                    {
+                        val = derive_field(field, entity, &row, ctx, &mut retry_rng)?;
+                        continue;
                     }
-                    val = generate_field(field, entity, ctx, &mut retry_rng)?.value;
+                    val = generate_single_row_field(field, entity, ctx, &mut retry_rng)?.0;
                 }
                 row.insert(k, val);
                 continue;
@@ -360,7 +852,16 @@ fn generate_row(
     }
 
     // Step 2: Generate remaining non-derived fields in definition order with per-field substreams
-    for (field_name, field) in &entity.fields {
+    for (idx, (field_name, field)) in entity.fields.iter().enumerate() {
+        if only.is_some_and(|only| !only.contains(&idx)) {
+            continue;
+        }
+        if let Some(value) = plan.initial.get(field_name.as_str()) {
+            if row.insert(field_name.clone(), value.clone()).is_some() {
+                replaced.insert(field_name.clone());
+            }
+            continue;
+        }
         if coherence_field_set.contains(field_name) && row.contains_key(field_name) {
             continue;
         }
@@ -371,28 +872,38 @@ fn generate_row(
             continue;
         }
 
-        // Deferred evaluation fields and stateful sequence fields (populated in entity post-pass)
+        if let Some(column) = plan.stateful.get(field_name) {
+            let value = column.get(row_idx).cloned().unwrap_or(Value::Null);
+            row.insert(field_name.clone(), value);
+            continue;
+        }
+
+        // Fields evaluated later, from their siblings or from the rows of other entities
         if field.is_derived()
             || field.is_computed()
             || field.is_default_chain()
-            || is_stateful(field)
+            || field.inverse_field.is_some()
         {
             row.insert(field_name.clone(), Value::Null);
             continue;
         }
 
-        let mut field_rng = rng.substream(&format!("field:{field_name}"));
+        let mut field_rng = streams
+            .field(field_name)
+            .substream(&format!("field:{field_name}"));
         let (mut value, mut disc_update) =
             generate_single_row_field(field, entity, ctx, &mut field_rng)?;
+        value = choose_parent(plan, streams, field_name, value);
 
         // Enforce uniqueness (Value::Null is exempt inside `check_and_insert_unique`).
         // Derive a fresh per-attempt substream so substream-based generators (TypeDef, @llm)
         // produce distinct candidates on every retry.
         if field.is_unique() {
             let mut attempts = 0usize;
-            while !ctx.check_and_insert_unique(&entity.name, field_name, &value) {
+            while !claim_draw(plan, field, &value, ctx) {
                 attempts += 1;
-                if attempts > MAX_UNIQUE_ATTEMPTS {
+                ctx.work.check()?;
+                if attempts > plan.unique_attempts {
                     return Err(DatjitError::UniquenessExhausted {
                         entity: entity.name.clone(),
                         field: field_name.clone(),
@@ -402,6 +913,7 @@ fn generate_row(
                 let mut retry_rng = field_rng.substream(&format!("unique:{attempts}"));
                 let (next_val, next_disc) =
                     generate_single_row_field(field, entity, ctx, &mut retry_rng)?;
+                // The planned parent is taken, if there is one.
                 value = next_val;
                 disc_update = next_disc;
             }
@@ -413,202 +925,318 @@ fn generate_row(
         }
     }
 
-    // Step 2.5: Enforce `@dependent_required` (also honoring `@unique` on regenerated dependents)
-    for (field_name, field) in &entity.fields {
-        for dec in &field.decorators {
-            if let Decorator::DependentRequired(deps) = dec {
-                let is_present = row.get(field_name).map(|v| !v.is_null()).unwrap_or(false);
-                if !is_present {
-                    continue;
-                }
-                for dep_name in deps {
-                    let is_null = row.get(dep_name).map(Value::is_null).unwrap_or(false);
-                    if is_null {
-                        if let Some(dep_field) = entity.fields.get(dep_name) {
-                            let dep_base_rng = rng.substream(&format!("dep_req:{dep_name}"));
-                            let mut outcome =
-                                generate_field(dep_field, entity, ctx, &mut dep_base_rng.clone())?;
-                            for retry in 1..=8usize {
-                                if !outcome.value.is_null() {
-                                    break;
-                                }
-                                let mut r = dep_base_rng.substream(&format!("nonnull:{retry}"));
-                                outcome = generate_field(dep_field, entity, ctx, &mut r)?;
-                            }
-                            let mut final_val = if outcome.value.is_null() {
-                                Value::String("required".into())
-                            } else {
-                                outcome.value
-                            };
-                            let mut final_disc = outcome.discriminator;
-                            if dep_field.is_unique() {
-                                let mut attempts = 0usize;
-                                while !ctx.check_and_insert_unique(
-                                    &entity.name,
-                                    dep_name,
-                                    &final_val,
-                                ) {
-                                    attempts += 1;
-                                    if attempts > MAX_UNIQUE_ATTEMPTS {
-                                        return Err(DatjitError::UniquenessExhausted {
-                                            entity: entity.name.clone(),
-                                            field: dep_name.clone(),
-                                            attempts,
-                                        });
-                                    }
-                                    let mut r =
-                                        dep_base_rng.substream(&format!("unique:{attempts}"));
-                                    let next = generate_field(dep_field, entity, ctx, &mut r)?;
-                                    if !next.value.is_null() {
-                                        final_val = next.value;
-                                        final_disc = next.discriminator;
-                                    } else {
-                                        final_val = Value::String(format!("required_{attempts}"));
-                                        final_disc = None;
-                                    }
-                                }
-                            }
-                            row.insert(dep_name.clone(), final_val);
-                            if let Some((disc_name, disc_val)) = final_disc {
-                                row.insert(disc_name, disc_val);
-                            }
-                        }
-                    }
-                }
-            }
+    // Columns of `@timestamps`, `@versioned` and `@soft_delete`, which siblings may read
+    add_implicit_columns(plan, &mut row, ctx, streams.row());
+
+    // Step 3: Resolve lookups, date windows, bounds, maps and expressions in dependency order.
+    // A trigger of `@dependent_required` may itself be resolved here, so fill again afterwards.
+    replaced.extend(apply_own_maps(entity, &mut row));
+    let order = match only {
+        Some(only) => &plan.order.clone().without(|idx| !only.contains(&idx)),
+        None => &plan.order,
+    };
+    fill_required_dependents(plan, &mut row, ctx, streams)?;
+    loop {
+        resolve_fields(
+            entity,
+            order,
+            &mut row,
+            ctx,
+            streams,
+            std::mem::take(&mut replaced),
+        )?;
+        if !fill_required_dependents(plan, &mut row, ctx, streams)? {
+            break;
         }
     }
 
-    // Step 3: Schema-fidelity passes (pass 1) before derived / default_chain / compute
-    apply_lookups(entity, &mut row, ctx, Some(&coherence_field_set));
-    apply_date_offsets(entity, &mut row, ctx, rng, Some(&coherence_field_set));
-    apply_numeric_bounds(entity, &mut row, Some(&coherence_field_set));
-    apply_value_maps(entity, &mut row, Some(&coherence_field_set));
-
-    // Step 4a: Evaluate `@derived` fields
-    for (field_name, field) in &entity.fields {
-        if !field.is_derived() {
-            continue;
-        }
-        for dec in &field.decorators {
-            if let Decorator::Derived(expr) = dec {
-                let env = ctx.eval_env(Some(entity.name.as_str()), &row);
-                let derived_val = evaluate_expr(expr, &env)?;
-                row.insert(field_name.clone(), derived_val);
-                break;
-            }
-        }
+    if plan.implicit.contains(&"deleted_at") {
+        keep_deletion_last(&mut row, ctx);
     }
-
-    // Step 4b: Evaluate `@default_chain` fields
-    for (field_name, field) in &entity.fields {
-        if !field.is_default_chain() {
-            continue;
-        }
-        for dec in &field.decorators {
-            if let Decorator::DefaultChain {
-                sources,
-                when,
-                fallback,
-            } = dec
-            {
-                let should_eval = match when {
-                    Some(cond_expr) => {
-                        let env = ctx.eval_env(Some(entity.name.as_str()), &row);
-                        let cond = evaluate_expr(cond_expr, &env)?;
-                        is_truthy(&cond)
-                    }
-                    None => true,
-                };
-
-                if should_eval {
-                    let env = ctx.eval_env(Some(entity.name.as_str()), &row);
-                    let mut resolved = None;
-                    for source in sources {
-                        let val = resolve_field_path(source, &env);
-                        if !val.is_null() {
-                            resolved = Some(val);
-                            break;
-                        }
-                    }
-                    let val = match resolved {
-                        Some(v) => v,
-                        None => match fallback {
-                            Some(fb) => evaluate_expr(fb, &env).unwrap_or(Value::Null),
-                            None => Value::Null,
-                        },
-                    };
-                    row.insert(field_name.clone(), val);
-                }
-                break;
-            }
-        }
-    }
-
-    // Step 4c: Evaluate `@compute` fields
-    for (field_name, field) in &entity.fields {
-        if !field.is_computed() {
-            continue;
-        }
-        for dec in &field.decorators {
-            if let Decorator::Compute(branches) = dec {
-                let mut matched = false;
-                for branch in branches {
-                    let env = ctx.eval_env(Some(entity.name.as_str()), &row);
-                    if let Some(when_expr) = &branch.when {
-                        let cond = evaluate_expr(when_expr, &env)?;
-                        if is_truthy(&cond) {
-                            let val = evaluate_expr(&branch.value, &env)?;
-                            row.insert(field_name.clone(), val);
-                            matched = true;
-                            break;
-                        }
-                    } else {
-                        let val = evaluate_expr(&branch.value, &env)?;
-                        row.insert(field_name.clone(), val);
-                        matched = true;
-                        break;
-                    }
-                }
-                if !matched {
-                    row.insert(field_name.clone(), Value::Null);
-                }
-                break;
-            }
-        }
-    }
-
-    // Step 5: Re-apply numeric bounds and value maps (pass 2) after derived / default_chain / compute
-    apply_numeric_bounds(entity, &mut row, Some(&coherence_field_set));
-    apply_value_maps(entity, &mut row, Some(&coherence_field_set));
-
-    // Step 6: `@render(text)` stringification (after all typed passes)
-    apply_render_text_row(entity, &mut row);
-
-    // Step 7: Add `@timestamps` fields anchored to the injected `Clock`
-    if has_timestamps {
-        let ts = ctx.clock.now().format("%Y-%m-%dT%H:%M:%S").to_string();
-        row.entry("created_at".into())
-            .or_insert_with(|| Value::DateTime(ts.clone()));
-        row.entry("updated_at".into())
-            .or_insert_with(|| Value::DateTime(ts));
-    }
-
-    // Step 8: Strip `@internal` fields before `@strict` / `@probability` rules
-    strip_internal_fields(entity, &mut row);
 
     Ok(row)
 }
 
-fn strip_internal_fields(entity: &Entity, row: &mut IndexMap<String, Value>) {
-    for (field_name, field) in &entity.fields {
-        if field.is_internal() {
-            row.shift_remove(field_name);
+/// The reference that `field` holds in this row: the one chosen for the row, the next parent to
+/// cover, or `drawn`.
+fn choose_parent(plan: &EntityPlan<'_>, streams: &RowStreams, field: &str, drawn: Value) -> Value {
+    match streams.chosen(field) {
+        Some(parent) => parent.clone(),
+        None => plan.coverage.assign(field, drawn, streams.offer(field)),
+    }
+}
+
+/// Columns that the `_meta` decorators of `entity` add, each once, except those it declares
+/// itself.
+fn implicit_columns(entity: &Entity) -> Vec<&'static str> {
+    let mut columns = entity.implicit_columns();
+    let mut seen = HashSet::new();
+    columns.retain(|c| !entity.fields.contains_key(*c) && seen.insert(*c));
+    columns
+}
+
+/// Add the implicit columns to `row`: timestamps hold the injected clock, `version` is 1, and
+/// `deleted_at` is null except for a share of [`SOFT_DELETED_SHARE`].
+fn add_implicit_columns(
+    plan: &EntityPlan<'_>,
+    row: &mut IndexMap<String, Value>,
+    ctx: &GenerationContext<'_>,
+    rng: &SeededRng,
+) {
+    let now = ctx.clock.now();
+    for &column in &plan.implicit {
+        let value = match column {
+            "version" => Value::Int(1),
+            "deleted_at" => {
+                let mut rng = rng.substream("deleted_at");
+                if rng.gen_bool(SOFT_DELETED_SHARE) {
+                    let earliest = last_change(row).unwrap_or(now - SOFT_DELETE_WINDOW);
+                    let span = (now - earliest).num_seconds().max(0);
+                    datetime_value(earliest + Duration::seconds(rng.gen_range(0..=span)))
+                } else {
+                    Value::Null
+                }
+            }
+            _ => datetime_value(now),
+        };
+        row.insert(column.to_string(), value);
+    }
+}
+
+/// Move `deleted_at` forward if `created_at` or `updated_at` got a later value after its draw.
+fn keep_deletion_last(row: &mut IndexMap<String, Value>, ctx: &GenerationContext<'_>) {
+    let Some(last) = last_change(row) else {
+        return;
+    };
+    let deleted = temporal(row, "deleted_at");
+    if deleted.is_some_and(|d| d < last) {
+        let at = last.max(ctx.clock.now());
+        row.insert("deleted_at".into(), datetime_value(at));
+    }
+}
+
+/// The later of the row's `created_at` and `updated_at`.
+fn last_change(row: &IndexMap<String, Value>) -> Option<DateTime<Utc>> {
+    temporal(row, "created_at").max(temporal(row, "updated_at"))
+}
+
+fn temporal(row: &IndexMap<String, Value>, column: &str) -> Option<DateTime<Utc>> {
+    match row.get(column)?.unwrap_ref() {
+        Value::DateTime(s) | Value::Date(s) | Value::String(s) => {
+            parse_temporal_utc(s).map(|(at, _)| at)
+        }
+        _ => None,
+    }
+}
+
+fn datetime_value(at: DateTime<Utc>) -> Value {
+    Value::DateTime(at.format("%Y-%m-%dT%H:%M:%S").to_string())
+}
+
+/// Give every null dependent of a present `@dependent_required` field a value, transitively.
+///
+/// Returns whether any value was filled in. Dependents that are computed from siblings are
+/// left alone.
+fn fill_required_dependents(
+    plan: &EntityPlan<'_>,
+    row: &mut IndexMap<String, Value>,
+    ctx: &mut GenerationContext<'_>,
+    streams: &RowStreams,
+) -> Result<bool, DatjitError> {
+    let entity = plan.entity;
+    let mut filled = false;
+    loop {
+        let mut progress = false;
+        for (field_name, field) in &entity.fields {
+            for dec in &field.decorators {
+                let Decorator::DependentRequired(deps) = dec else {
+                    continue;
+                };
+                if row.get(field_name).is_none_or(Value::is_null) {
+                    continue;
+                }
+                ctx.work.glance(4 * deps.len());
+                for dep_name in deps {
+                    if !row.get(dep_name).is_some_and(Value::is_null) {
+                        continue;
+                    }
+                    let Some(dep) = null_source(entity, dep_name, row) else {
+                        continue;
+                    };
+                    let dep_name = &dep.name;
+                    if is_replaced(dep)
+                        || dep.is_default_chain()
+                        || plan.stateful.contains_key(dep_name)
+                    {
+                        continue;
+                    }
+                    if let Some(outcome) = generate_required(plan, dep, ctx, streams)? {
+                        row.insert(dep_name.clone(), outcome.value);
+                        if let Some((disc_name, disc_val)) = outcome.discriminator {
+                            row.insert(disc_name, disc_val);
+                        }
+                        progress = true;
+                    } else {
+                        ctx.note(format!(
+                            "{}.{dep_name}: no value available although {field_name} requires one",
+                            entity.name
+                        ));
+                    }
+                }
+            }
+        }
+        if !progress {
+            return Ok(filled);
+        }
+        filled = true;
+    }
+}
+
+/// The field to give a value so that the null field `name` gets one: itself, or the reference
+/// that its `@lookup` follows if that is null.
+fn null_source<'e>(
+    entity: &'e Entity,
+    name: &str,
+    row: &IndexMap<String, Value>,
+) -> Option<&'e Field> {
+    let mut field = entity.fields.get(name)?;
+    // Lookups that follow each other in a circle have no source.
+    for _ in 0..entity.fields.len() {
+        let reference = field.decorators.iter().find_map(|d| match d {
+            Decorator::Lookup { ref_field, .. } => Some(ref_field),
+            _ => None,
+        });
+        match reference.filter(|name| row.get(*name).is_some_and(Value::is_null)) {
+            Some(reference) => field = entity.fields.get(reference)?,
+            None => break,
+        }
+    }
+    Some(field)
+}
+
+/// Warn about the rows in which a field that `@dependent_required` names is null although it is
+/// computed: such a field cannot be given another value.
+fn warn_missing_computed(entity: &Entity, rows: &[Row], ctx: &GenerationContext<'_>) {
+    let is_computed = |field: &Field| {
+        is_replaced(field)
+            || field.is_default_chain()
+            || is_stateful(field)
+            || field.inverse_field.is_some()
+    };
+    let is_null = |row: &Row, name: &str| row.get(name).is_none_or(Value::is_null);
+    for (trigger, field) in &entity.fields {
+        for dec in &field.decorators {
+            let Decorator::DependentRequired(names) = dec else {
+                continue;
+            };
+            let computed = names
+                .iter()
+                .filter(|name| entity.fields.get(*name).is_some_and(is_computed));
+            for name in computed {
+                let is_missing = |row: &&Row| !is_null(row, trigger) && is_null(row, name);
+                let missing = rows.iter().filter(is_missing).count();
+                if missing > 0 {
+                    ctx.warnings.warn(&format!(
+                        "{}.{name} is null in {missing} row(s) although {trigger} requires a value: it is computed",
+                        entity.name
+                    ));
+                }
+            }
         }
     }
 }
 
-fn generate_single_row_field(
+/// Generate a non-null value for `dep`, or `None` when its type has none to offer (such as a
+/// self-reference on the first row).
+fn generate_required(
+    plan: &EntityPlan<'_>,
+    dep: &Field,
+    ctx: &mut GenerationContext<'_>,
+    streams: &RowStreams,
+) -> Result<Option<FieldGenOutcome>, DatjitError> {
+    let entity = plan.entity;
+    let base_rng = streams
+        .field(&dep.name)
+        .substream(&format!("dep_req:{}", dep.name));
+    let mut outcome = generate_field(dep, entity, ctx, &mut base_rng.clone())?;
+    for retry in 1..=8usize {
+        if !outcome.value.is_null() {
+            break;
+        }
+        let mut r = base_rng.substream(&format!("nonnull:{retry}"));
+        outcome = generate_field(dep, entity, ctx, &mut r)?;
+    }
+    let required = ctx.tables.required(dep, without_nulls);
+    if outcome.value.is_null() {
+        let mut r = base_rng.substream("required");
+        outcome = generate_field(&required, entity, ctx, &mut r)?;
+    }
+
+    outcome.value = choose_parent(plan, streams, &dep.name, outcome.value);
+    let mut attempts = 0usize;
+    loop {
+        if outcome.value.is_null() {
+            return Ok(None);
+        }
+        if !dep.is_unique() || claim_draw(plan, dep, &outcome.value, ctx) {
+            return Ok(Some(outcome));
+        }
+        attempts += 1;
+        if attempts > plan.unique_attempts {
+            return Err(DatjitError::UniquenessExhausted {
+                entity: entity.name.clone(),
+                field: dep.name.clone(),
+                attempts,
+            });
+        }
+        let mut r = base_rng.substream(&format!("unique:{attempts}"));
+        outcome = generate_field(dep, entity, ctx, &mut r)?;
+        if outcome.value.is_null() {
+            outcome = generate_field(&required, entity, ctx, &mut r)?;
+        }
+    }
+}
+
+/// A copy of `field` that cannot come out null by chance.
+pub(crate) fn without_nulls(field: &Field) -> Field {
+    let mut required = field.clone();
+    required
+        .decorators
+        .retain(|d| !matches!(d, Decorator::NullRate(_) | Decorator::Optional));
+    required.type_expr = field.type_expr.unwrap_nullable().clone();
+    if let TypeExpr::Reference(
+        ReferenceType::BelongsTo { optional, .. } | ReferenceType::SelfRef { optional, .. },
+    ) = &mut required.type_expr
+    {
+        *optional = false;
+    }
+    required
+}
+
+/// Turn the generated rows of `entity` into the ones to emit: without `@internal` fields, and
+/// with `@render(text)` applied, also to references to such a column.
+fn finish_rows(entity: &Entity, rows: &mut [Row], keys: &RenderedKeys<'_>) {
+    for field in entity.fields.values() {
+        if field.is_internal() {
+            for row in &mut *rows {
+                row.shift_remove(&field.name);
+            }
+            continue;
+        }
+        if !keys.is_empty() {
+            for value in rows.iter_mut().filter_map(|row| row.get_mut(&field.name)) {
+                keys.apply(value, &field.type_expr);
+            }
+        }
+        if field.is_render_text() {
+            for row in &mut *rows {
+                apply_render_text(field, row);
+            }
+        }
+    }
+}
+
+pub(crate) fn generate_single_row_field(
     field: &Field,
     entity: &Entity,
     ctx: &mut GenerationContext<'_>,
@@ -619,8 +1247,9 @@ fn generate_single_row_field(
         return Ok((val, None));
     }
     if field.is_auto() {
-        let val = generate_auto_field(field, entity, ctx, rng);
-        return Ok((val, None));
+        if let Some(val) = generate_auto_field(field, entity, ctx, rng) {
+            return Ok((val, None));
+        }
     }
     let outcome = generate_field(field, entity, ctx, rng)?;
     Ok((outcome.value, outcome.discriminator))
@@ -639,7 +1268,9 @@ fn generate_primary_key_field(
     rng: &mut SeededRng,
 ) -> Result<Value, DatjitError> {
     if field.is_auto() {
-        return Ok(generate_auto_field(field, entity, ctx, rng));
+        if let Some(val) = generate_auto_field(field, entity, ctx, rng) {
+            return Ok(val);
+        }
     }
 
     let has_value_override = field.decorators.iter().any(|d| {
@@ -671,33 +1302,39 @@ fn generate_primary_key_field(
     Ok(generate_field(field, entity, ctx, rng)?.value)
 }
 
+/// Generate the value of an `@auto` field: a counter, UUID or clock timestamp.
+///
+/// Returns `None` when `@auto` has no meaning for the declared type, which is then generated
+/// like any other field.
 fn generate_auto_field(
     field: &Field,
     entity: &Entity,
     ctx: &mut GenerationContext<'_>,
     rng: &mut SeededRng,
-) -> Value {
-    match field.name.as_str() {
-        "created_at" | "updated_at" => {
-            return Value::DateTime(ctx.clock.now().format("%Y-%m-%dT%H:%M:%S").to_string());
-        }
-        "version" => return Value::Int(1),
-        _ => {}
-    }
-    match &field.type_expr {
-        TypeExpr::Primitive(PrimitiveType::Int(_)) => {
+) -> Option<Value> {
+    let ty = field.type_expr.unwrap_nullable();
+    let val = match (ty, field.name.as_str()) {
+        (TypeExpr::Primitive(PrimitiveType::Int(_)), "version") => Value::Int(1),
+        (TypeExpr::Primitive(PrimitiveType::Int(_)), _) => {
             let key = format!("{}.{}", entity.name, field.name);
             Value::Int(ctx.next_counter(&key) as i64)
         }
-        TypeExpr::Primitive(PrimitiveType::Uuid) => Value::Uuid(random_uuid_v4(rng).to_string()),
-        TypeExpr::Primitive(PrimitiveType::DateTime) => {
+        (TypeExpr::Primitive(PrimitiveType::Uuid), _) => {
+            Value::Uuid(random_uuid_v4(rng).to_string())
+        }
+        (TypeExpr::Primitive(PrimitiveType::DateTime), _) => {
             Value::DateTime(ctx.clock.now().format("%Y-%m-%dT%H:%M:%S").to_string())
         }
-        TypeExpr::Primitive(PrimitiveType::Date) => {
+        (TypeExpr::Primitive(PrimitiveType::Date), _) => {
             Value::Date(ctx.clock.now().format("%Y-%m-%d").to_string())
         }
-        _ => Value::Null,
-    }
+        (_, "created_at" | "updated_at") => {
+            Value::DateTime(ctx.clock.now().format("%Y-%m-%dT%H:%M:%S").to_string())
+        }
+        (TypeExpr::Primitive(PrimitiveType::String(_)), "version") => Value::String("1".into()),
+        _ => return None,
+    };
+    Some(val)
 }
 
 #[cfg(test)]
@@ -773,7 +1410,7 @@ mod tests {
         doc.seed = Some(10);
         doc.generation.seed = Some(20);
 
-        let engine = GenerationEngine::without_corpus();
+        let engine = corpus_engine();
         // generation.seed beats doc.seed
         let ds_gen_seed = engine.generate(&doc).unwrap();
         let mut opts = GenerateOptions {
@@ -1051,7 +1688,7 @@ mod tests {
         doc.entities.insert("Customer".into(), customer);
         doc.volume.insert("Customer".into(), VolumeSpec::Exact(5));
 
-        let ds = GenerationEngine::without_corpus().generate(&doc).unwrap();
+        let ds = corpus_engine().generate(&doc).unwrap();
         for row in &ds.entities["Customer"].rows {
             match &row["billing"] {
                 Value::Map(pairs) => {

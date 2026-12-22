@@ -1,7 +1,7 @@
-//! Dirty-data injection entity post-pass (`@dirty` / `--dirty-rate`).
+//! Dirty-data injection (`@dirty` / `--dirty-rate`).
 //!
-//! Runs AFTER dataset `@warn` and cross-row rule enforcement, BEFORE marking
-//! `ctx.completed.insert(entity)`.
+//! Runs last, once all entities, rules and deferred fields are done: every value is computed
+//! from clean rows, so outside the damaged cells the output is that of a run without dirt.
 //!
 //! Precedence: field `@dirty` > entity `_meta: "@dirty(...)"` > global `opts.dirty_rate`.
 //! When no dirty configuration applies to an entity, returns immediately with **zero**
@@ -16,13 +16,15 @@ use chrono::{NaiveDate, NaiveTime};
 use indexmap::IndexMap;
 use rand::Rng;
 
+use datjit_core::kinds::{kinds, Kind};
 use datjit_core::model::decorator::Decorator;
 use datjit_core::model::entity::{Entity, Field};
 use datjit_core::ports::GenerateOptions;
-use datjit_core::types::{PrimitiveType, TypeExpr};
+use datjit_core::types::TypeExpr;
 use datjit_core::value::Value;
 
 use crate::context::GenerationContext;
+use crate::passes::render::apply_render_text_value;
 use crate::passes::{parse_temporal_utc, type_has_reference};
 use crate::rng::SeededRng;
 
@@ -108,8 +110,13 @@ struct DirtyPlan {
 /// Build the dirty plan for `entity` honoring precedence:
 /// field `@dirty` > entity `_meta` `@dirty` > global `opts.dirty_rate`.
 ///
+/// Columns that references hold values of are left alone, or the references would dangle.
 /// Returns `None` when nothing is configured (zero substreams / zero RNG draws).
-fn build_dirty_plan(entity: &Entity, opts: &GenerateOptions) -> Option<DirtyPlan> {
+fn build_dirty_plan(
+    entity: &Entity,
+    opts: &GenerateOptions,
+    ctx: &GenerationContext<'_>,
+) -> Option<DirtyPlan> {
     let entity_cfg: Option<DirtyConfig> = entity
         .meta
         .iter()
@@ -134,6 +141,10 @@ fn build_dirty_plan(entity: &Entity, opts: &GenerateOptions) -> Option<DirtyPlan
             }
         });
 
+    let referrer = |field: &str| {
+        let column = (entity.name.clone(), field.to_string());
+        ctx.referenced.get(&column)
+    };
     let mut plan = DirtyPlan {
         fields: Vec::new(),
         dup_rate: 0.0,
@@ -155,6 +166,13 @@ fn build_dirty_plan(entity: &Entity, opts: &GenerateOptions) -> Option<DirtyPlan
             // Explicit field-level `@dirty` overrides safety exemptions (except `@internal`).
             let cfg = parse_dirty_decorator(rate, raw_kinds);
             let kinds = filter_dirty_kinds(&cfg.kinds, &field.type_expr, false);
+            if let Some(user) = referrer(fname).filter(|_| cfg.rate > 0.0) {
+                ctx.warnings.warn(&format!(
+                    "@dirty on {}.{fname} ignored: {user} refers to its rows by it",
+                    entity.name
+                ));
+                continue;
+            }
             if cfg.rate > 0.0 && !kinds.is_empty() {
                 plan.fields.push(DirtyFieldPlan {
                     name: fname.clone(),
@@ -169,7 +187,7 @@ fn build_dirty_plan(entity: &Entity, opts: &GenerateOptions) -> Option<DirtyPlan
         let Some(ref ecfg) = entity_cfg else {
             continue;
         };
-        if dirty_exempt(field) {
+        if dirty_exempt(field) || referrer(fname).is_some() {
             continue;
         }
         let kinds = filter_dirty_kinds(&ecfg.kinds, &field.type_expr, unique);
@@ -186,7 +204,7 @@ fn build_dirty_plan(entity: &Entity, opts: &GenerateOptions) -> Option<DirtyPlan
     if let Some(ref ecfg) = entity_cfg {
         if ecfg.rate > 0.0 && ecfg.kinds.contains(&DirtyKind::Duplicate) {
             for (fname, field) in &entity.fields {
-                if dirty_exempt(field) || field.is_unique() {
+                if dirty_exempt(field) || field.is_unique() || referrer(fname).is_some() {
                     continue;
                 }
                 plan.copy_fields.push(fname.clone());
@@ -224,23 +242,21 @@ pub fn dirty_type_allows(ty: &TypeExpr, kind: DirtyKind) -> bool {
     if kind == DirtyKind::Duplicate {
         return false;
     }
-    let inner = ty.unwrap_nullable();
     if kind == DirtyKind::Null {
         return true;
     }
-    match inner {
-        TypeExpr::Primitive(PrimitiveType::String(_))
-        | TypeExpr::Semantic(_)
-        | TypeExpr::Enum(_) => {
-            matches!(
-                kind,
-                DirtyKind::Typo | DirtyKind::Case | DirtyKind::Whitespace
-            )
-        }
-        TypeExpr::Primitive(
-            PrimitiveType::Date | PrimitiveType::DateTime | PrimitiveType::Time,
-        ) => kind == DirtyKind::FormatMix,
-        TypeExpr::Primitive(_) | TypeExpr::Reference(_) => false,
+    let is_text = matches!(
+        kind,
+        DirtyKind::Typo | DirtyKind::Case | DirtyKind::Whitespace
+    );
+    match ty.unwrap_nullable() {
+        TypeExpr::Primitive(_) | TypeExpr::Semantic(_) => kinds(ty).iter().any(|k| match k {
+            Kind::Text => is_text,
+            Kind::Date | Kind::Time => kind == DirtyKind::FormatMix,
+            _ => false,
+        }),
+        TypeExpr::Enum(_) => is_text,
+        TypeExpr::Reference(_) => false,
         // Named/compound types are unknown statically; allow operators (runtime no-ops still draw).
         _ => true,
     }
@@ -270,6 +286,8 @@ fn filter_dirty_kinds(
 ///
 /// Returns `true` if a dirty plan was active (even if no individual row triggered),
 /// `false` if unconfigured (consuming **zero** substreams and **zero** RNG draws).
+///
+/// A field with `@render(text)` is corrupted as the text it is emitted as.
 pub fn apply_dirty(
     entity: &Entity,
     rows: &mut [IndexMap<String, Value>],
@@ -277,7 +295,7 @@ pub fn apply_dirty(
     opts: &GenerateOptions,
     ctx: &mut GenerationContext<'_>,
 ) -> bool {
-    let Some(plan) = build_dirty_plan(entity, opts) else {
+    let Some(plan) = build_dirty_plan(entity, opts, ctx) else {
         return false;
     };
 
@@ -287,8 +305,7 @@ pub fn apply_dirty(
         if plan.dup_rate > 0.0 {
             // Always draw 1 trigger per row (including row 0, where duplicate is a no-op).
             if sub.gen::<f64>() < plan.dup_rate && i > 0 {
-                let prev = rows[i - 1].clone();
-                dirty_duplicate_row(&mut rows[i], &prev, &plan, &mut sub);
+                dirty_duplicate_row(entity, rows, i, &plan, &mut sub);
             }
         }
 
@@ -297,8 +314,9 @@ pub fn apply_dirty(
                 continue;
             }
             let kind = fp.kinds[sub.gen_range(0..fp.kinds.len())];
-            let orig = rows[i].get(&fp.name).cloned().unwrap_or(Value::Null);
-            let corrupted = apply_dirty_op(kind, orig, &mut sub);
+            let Some(corrupted) = corrupt(entity, &rows[i], &fp.name, kind, &mut sub) else {
+                continue;
+            };
             if fp.unique && !corrupted.is_null() {
                 let key = (entity.name.clone(), fp.name.clone());
                 let set = ctx.unique_sets.entry(key).or_default();
@@ -315,15 +333,34 @@ pub fn apply_dirty(
     true
 }
 
+/// The value of `field` in `row` after `kind`, or `None` if that changes nothing.
+fn corrupt(
+    entity: &Entity,
+    row: &IndexMap<String, Value>,
+    field: &str,
+    kind: DirtyKind,
+    rng: &mut impl Rng,
+) -> Option<Value> {
+    let typed = row.get(field).cloned().unwrap_or(Value::Null);
+    let shown = match entity.fields.get(field) {
+        Some(field) => apply_render_text_value(typed, field),
+        None => typed,
+    };
+    let corrupted = apply_dirty_op(kind, shown.clone(), rng);
+    (corrupted != shown).then_some(corrupted)
+}
+
+/// Make row `idx` a near copy of the one before it.
 fn dirty_duplicate_row(
-    row: &mut IndexMap<String, Value>,
-    prev: &IndexMap<String, Value>,
+    entity: &Entity,
+    rows: &mut [IndexMap<String, Value>],
+    idx: usize,
     plan: &DirtyPlan,
     sub: &mut impl Rng,
 ) {
     for name in &plan.copy_fields {
-        if let Some(v) = prev.get(name) {
-            row.insert(name.clone(), v.clone());
+        if let Some(value) = rows[idx - 1].get(name).cloned() {
+            rows[idx].insert(name.clone(), value);
         }
     }
     let n = plan.corrupt_fields.len();
@@ -338,8 +375,9 @@ fn dirty_duplicate_row(
         } else {
             DirtyKind::Whitespace
         };
-        let orig = row.get(name).cloned().unwrap_or(Value::Null);
-        row.insert(name.clone(), apply_dirty_op(kind, orig, sub));
+        if let Some(value) = corrupt(entity, &rows[idx], name, kind, sub) {
+            rows[idx].insert(name.clone(), value);
+        }
     }
 }
 
@@ -487,7 +525,7 @@ mod tests {
 
     use datjit_core::model::{DdlDocument, Decorator, Entity, Field};
     use datjit_core::ports::{FixedClock, GenerateOptions, NoopWarningSink};
-    use datjit_core::types::{PrimitiveType, ReferenceType, TypeExpr};
+    use datjit_core::types::{PrimitiveType, ReferenceType, SemanticType, TypeExpr};
 
     use super::*;
 
@@ -629,7 +667,7 @@ mod tests {
             &mut rows,
             &rng,
             &GenerateOptions::default(),
-            &mut ctx
+            &mut ctx,
         ));
         // Collision must roll back to original value "aa"
         assert_eq!(rows[0]["code"], Value::String("aa".into()));
@@ -641,7 +679,7 @@ mod tests {
             &mut rows,
             &rng,
             &GenerateOptions::default(),
-            &mut ctx
+            &mut ctx,
         ));
     }
 
@@ -700,7 +738,7 @@ mod tests {
             &mut rows,
             &rng,
             &GenerateOptions::default(),
-            &mut ctx
+            &mut ctx,
         ));
 
         // id (@primary) and email (@unique) must NOT be copied from row 0
@@ -722,6 +760,17 @@ mod tests {
             &TypeExpr::Named("Custom".into()),
             DirtyKind::Duplicate
         ));
+
+        for (namespace, tag, text, date) in [
+            ("person", "dob", false, true),
+            ("person", "age", false, false),
+            ("currency", "usd", false, false),
+            ("person", "name", true, false),
+        ] {
+            let ty = TypeExpr::Semantic(SemanticType::new(namespace, tag));
+            assert_eq!(dirty_type_allows(&ty, DirtyKind::Typo), text, "{tag}");
+            assert_eq!(dirty_type_allows(&ty, DirtyKind::FormatMix), date, "{tag}");
+        }
 
         // Whitespace: always 2 draws across single-word, multi-word, and non-string
         for seed in 0..10u64 {

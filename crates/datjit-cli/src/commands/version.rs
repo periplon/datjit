@@ -1,6 +1,9 @@
+use std::io::Write;
+
 use crate::error::CliResult;
+use crate::output;
 
 pub fn run() -> CliResult {
-    println!("datjit v{}", env!("CARGO_PKG_VERSION"));
+    writeln!(output::stdout(), "datjit v{}", env!("CARGO_PKG_VERSION"))?;
     Ok(())
 }

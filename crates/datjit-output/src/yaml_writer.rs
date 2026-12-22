@@ -178,6 +178,8 @@ fn format_yaml_scalar(value: &Value) -> String {
         Value::Null => "null".to_string(),
         Value::Bool(b) => if *b { "true" } else { "false" }.to_string(),
         Value::Int(n) => n.to_string(),
+        // YAML can represent non-finite floats, so they are kept here although CSV, JSON
+        // and SQL have to write them as empty or null.
         Value::Float(f) => {
             if f.is_nan() {
                 ".nan".to_string()
@@ -188,7 +190,14 @@ fn format_yaml_scalar(value: &Value) -> String {
                     "-.inf".to_string()
                 }
             } else {
-                f.to_string()
+                // Without a fraction `5` would load as an integer. An exponent form is no
+                // alternative: YAML 1.1 reads `1e308` as a string.
+                let s = f.to_string();
+                if s.contains('.') {
+                    s
+                } else {
+                    s + ".0"
+                }
             }
         }
         // Emit Decimal verbatim as a bare YAML numeric scalar so exact scale is preserved
@@ -218,8 +227,12 @@ fn format_yaml_scalar(value: &Value) -> String {
 }
 
 /// Report whether a string must be double-quoted in YAML to prevent silent
-/// type coercion (YAML 1.1/1.2 booleans, nulls, numbers, leading/trailing
+/// type coercion (YAML 1.1/1.2 booleans, nulls, numbers, dates, leading/trailing
 /// whitespace, or YAML indicator syntax).
+///
+/// Everything starting with a digit, `+` or `.` is quoted rather than matched against
+/// number and date grammars, because YAML 1.1 loaders also retype `1_000`, `2024-07-29`
+/// and `+0b1`.
 pub fn yaml_needs_quoting(s: &str) -> bool {
     if s.is_empty() {
         return true;
@@ -231,20 +244,21 @@ pub fn yaml_needs_quoting(s: &str) -> bool {
 
     match trimmed.to_ascii_lowercase().as_str() {
         "true" | "false" | "null" | "~" | "yes" | "no" | "on" | "off" | "y" | "n" | ".inf"
-        | "+.inf" | "-.inf" | ".nan" | "---" | "..." => return true,
+        | "+.inf" | "-.inf" | ".nan" | "inf" | "infinity" | "nan" | "---" | "..." => return true,
         _ => {}
     }
 
-    // Numeric-looking strings (integers, floats, leading-zero octals, hex/bin/oct prefixes).
-    if looks_like_yaml_number(trimmed) {
-        return true;
-    }
-
-    // Leading YAML indicator characters.
+    // Leading YAML indicators, number and date starts, and the YAML 1.1 `=` and `<<` tags.
     if let Some(first) = s.chars().next() {
         if matches!(
             first,
-            '!' | '&'
+            '0'..='9'
+                | '+'
+                | '.'
+                | '='
+                | '<'
+                | '!'
+                | '&'
                 | '*'
                 | '-'
                 | '?'
@@ -274,15 +288,6 @@ pub fn yaml_needs_quoting(s: &str) -> bool {
             ':' | '#' | '\n' | '\r' | '\t' | '[' | ']' | '{' | '}' | ',' | '\u{2028}' | '\u{2029}'
         ) || c.is_control()
     })
-}
-
-fn looks_like_yaml_number(s: &str) -> bool {
-    let lower = s.to_ascii_lowercase();
-    lower.starts_with("0x")
-        || lower.starts_with("0o")
-        || lower.starts_with("0b")
-        || s.parse::<i64>().is_ok()
-        || s.parse::<f64>().is_ok()
 }
 
 fn quote_yaml_string(s: &str) -> String {
@@ -367,6 +372,23 @@ mod tests {
     }
 
     #[test]
+    fn test_yaml_floats_stay_floats() {
+        for (value, expected) in [
+            (5.0, "5.0"),
+            (-0.0, "-0.0"),
+            (0.25, "0.25"),
+            (f64::NAN, ".nan"),
+            (f64::INFINITY, ".inf"),
+            (f64::NEG_INFINITY, "-.inf"),
+        ] {
+            assert_eq!(format_yaml_scalar(&Value::Float(value)), expected);
+        }
+        let max = format_yaml_scalar(&Value::Float(f64::MAX));
+        assert!(max.ends_with(".0") && !max.contains('e'), "{max}");
+        assert_eq!(max.parse::<f64>().unwrap(), f64::MAX);
+    }
+
+    #[test]
     fn test_yaml_write_entity() {
         let dataset = sample_dataset();
         let writer = YamlWriter::new();
@@ -407,6 +429,15 @@ mod tests {
             "02101",
             "3.14",
             "line1\nline2",
+            "2024-07-29",
+            "1_000",
+            "+0b1",
+            "-0x1F",
+            ".5",
+            "=",
+            "<<",
+            "nan",
+            "Infinity",
         ] {
             assert!(
                 yaml_needs_quoting(risky),

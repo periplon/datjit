@@ -6,10 +6,10 @@ use std::path::PathBuf;
 use std::str::FromStr;
 
 use datjit::{
-    diff_schema_summaries, format_deps_dot, format_deps_mermaid, format_deps_text,
-    format_diff_text, load_schema_summary, parse_seed_str, schema_diff_to_json,
+    check_volume_overrides, diff_schema_summaries, format_deps_dot, format_deps_mermaid,
+    format_deps_text, format_diff_text, load_schema_summary, parse_seed_str, schema_diff_to_json,
     schema_summary_to_json, schema_summary_to_yaml, values_to_json_pretty, DatjitRuntime,
-    DatjitService, GenerateOptions, GenerationProfile, Runtime, SqlDialect, SqlIndexMode,
+    DatjitService, GenerateOptions, GenerationProfile, IndexMap, Runtime, SqlDialect, SqlIndexMode,
     ValueRequest, VolumeSpec, WriteOptions,
 };
 
@@ -30,13 +30,13 @@ pub enum DispatchOutcome {
 
 fn help_text(name: &str) -> Option<&'static str> {
     match name {
-        "load" => Some("load <path> - parse a schema file and make it the active document"),
+        "load" => Some("load <path> - parse a schema file and make it the active document (quote paths containing spaces)"),
         "reload" => Some("reload - re-parse the last loaded schema"),
         "show" => Some(
             "show schema|entities|enums|rules|volume - display a section of the loaded schema",
         ),
         "set" => Some(
-            "set <option> <value> - configure session state (seed/locale/format/volume/pretty/output/sql-dialect/sql-indexes/entity/profile/dirty-rate)",
+            "set <option> <value> - configure session state (seed/locale/format/volume/pretty/output/sql-dialect/sql-indexes/entity/profile/dirty-rate); `none` clears seed, locale, volume and entity; quote values containing spaces",
         ),
         "generate" => Some("generate - produce a dataset using the current session state"),
         "validate" => Some("validate - run static checks against the loaded schema"),
@@ -60,6 +60,72 @@ fn help_text(name: &str) -> Option<&'static str> {
     }
 }
 
+/// A command line split into words, possibly in the middle of one.
+pub(crate) struct Words {
+    /// Byte offset and unquoted text of each word.
+    pub(crate) words: Vec<(usize, String)>,
+    /// Quote character left open at the end of the line.
+    pub(crate) open_quote: Option<char>,
+}
+
+fn tokenize(line: &str) -> Result<Vec<String>, String> {
+    let split = split_words(line);
+    match split.open_quote {
+        Some(quote) => Err(format!("unterminated {quote} quote")),
+        None => Ok(split.words.into_iter().map(|(_, word)| word).collect()),
+    }
+}
+
+/// Quote `word` so that [`split_words`] reads it back as one word.
+pub(crate) fn quote_word(word: &str) -> String {
+    format!("\"{}\"", word.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// Split a command line on whitespace, keeping `'...'` and `"..."` sections together.
+/// Inside double quotes, `\"` and `\\` are escapes; other backslashes are literal.
+pub(crate) fn split_words(line: &str) -> Words {
+    let mut words = Vec::new();
+    let mut current: Option<(usize, String)> = None;
+    let mut open_quote = None;
+    let mut chars = line.char_indices().peekable();
+    while let Some((pos, c)) = chars.next() {
+        if c.is_whitespace() {
+            words.extend(current.take());
+            continue;
+        }
+        let (_, token) = current.get_or_insert_with(|| (pos, String::new()));
+        if c != '"' && c != '\'' {
+            token.push(c);
+            continue;
+        }
+        loop {
+            match chars.next().map(|(_, next)| next) {
+                None => {
+                    open_quote = Some(c);
+                    break;
+                }
+                Some(q) if q == c => break,
+                Some('\\') if c == '"' => match chars.next_if(|(_, n)| matches!(n, '"' | '\\')) {
+                    Some((_, escaped)) => token.push(escaped),
+                    None => token.push('\\'),
+                },
+                Some(other) => token.push(other),
+            }
+        }
+    }
+    words.extend(current);
+    Words { words, open_quote }
+}
+
+/// Report leftover arguments; returns `true` when `args` has at most `max` entries.
+fn accept_args(usage: &str, args: &[&str], max: usize, err: &mut dyn Write) -> bool {
+    let Some(extra) = args.get(max) else {
+        return true;
+    };
+    let _ = writeln!(err, "error: unexpected argument {extra:?} (usage: {usage})");
+    false
+}
+
 /// Dispatch one trimmed REPL line against `state` and `svc`.
 pub(crate) fn dispatch_line(
     line: &str,
@@ -75,25 +141,39 @@ pub(crate) fn dispatch_line(
 
     state.history.push(trimmed.to_string());
 
-    let mut parts = trimmed.split_whitespace();
-    let Some(cmd) = parts.next() else {
+    let tokens = match tokenize(trimmed) {
+        Ok(t) => t,
+        Err(e) => {
+            let _ = writeln!(err, "error: {e}");
+            return DispatchOutcome::Continue;
+        }
+    };
+    let parts: Vec<&str> = tokens.iter().map(String::as_str).collect();
+    let Some((&cmd, args)) = parts.split_first() else {
         return DispatchOutcome::Continue;
     };
-    let args: Vec<&str> = parts.collect();
+
+    let takes_no_args = matches!(
+        cmd,
+        "reload" | "generate" | "validate" | "formats" | "history" | "clear" | "exit" | "quit"
+    );
+    if takes_no_args && !accept_args(cmd, args, 0, err) {
+        return DispatchOutcome::Continue;
+    }
 
     match cmd {
-        "load" => cmd_load(state, svc, &args, out, err),
+        "load" => cmd_load(state, svc, args, out, err),
         "reload" => cmd_reload(state, svc, out, err),
-        "show" => cmd_show(state, &args, out, err),
-        "set" => cmd_set(state, svc, &args, out, err),
+        "show" => cmd_show(state, args, out, err),
+        "set" => cmd_set(state, svc, args, out, err),
         "generate" => cmd_generate(state, svc, out, err),
         "validate" => cmd_validate(state, svc, out, err),
-        "inspect" => cmd_inspect(state, svc, &args, out, err),
-        "corpus" => cmd_corpus(state, svc, &args, out, err),
+        "inspect" => cmd_inspect(state, svc, args, out, err),
+        "corpus" => cmd_corpus(state, svc, args, out, err),
         "formats" => cmd_formats(svc, out),
-        "schema" => cmd_schema(state, svc, &args, out, err),
-        "sample" => cmd_sample(state, svc, &args, out, err),
-        "help" => cmd_help(&args, out, err),
+        "schema" => cmd_schema(state, svc, args, out, err),
+        "sample" => cmd_sample(state, svc, args, out, err),
+        "help" => cmd_help(args, out, err),
         "history" => cmd_history(state, out),
         "clear" => {
             let _ = write!(out, "\x1b[2J\x1b[H");
@@ -266,7 +346,22 @@ fn cmd_set(
     }
     let key = args[0];
     let rest = &args[1..];
+    if key != "volume" && !accept_args("set <option> <value>", rest, 1, err) {
+        return;
+    }
     match key {
+        "seed" if rest[0] == "none" => {
+            state.seed = None;
+            let _ = writeln!(out, "seed=(none)");
+        }
+        "locale" if rest[0] == "none" => {
+            state.locale = None;
+            let _ = writeln!(out, "locale=(none)");
+        }
+        "volume" if rest == ["none"] => {
+            state.volumes.clear();
+            let _ = writeln!(out, "volume=(none)");
+        }
         "seed" => match parse_seed_str(rest[0]) {
             Ok(n) => {
                 state.seed = Some(n);
@@ -295,7 +390,7 @@ fn cmd_set(
             }
         },
         "volume" => {
-            let mut parsed = Vec::with_capacity(rest.len());
+            let mut parsed = IndexMap::with_capacity(rest.len());
             for &pair in rest {
                 let Some((name, val_str)) = pair.split_once('=') else {
                     let _ = writeln!(err, "error: bad volume override {pair:?} (want Entity=N)");
@@ -306,11 +401,19 @@ fn cmd_set(
                     return;
                 }
                 match val_str.parse::<usize>() {
-                    Ok(n) => parsed.push((name.to_string(), n)),
+                    Ok(n) => {
+                        parsed.insert(name.to_string(), n);
+                    }
                     Err(e) => {
                         let _ = writeln!(err, "error: bad volume override {pair:?}: {e}");
                         return;
                     }
+                }
+            }
+            if let Some(doc) = &state.doc {
+                if let Err(e) = check_volume_overrides(doc, &parsed) {
+                    let _ = writeln!(err, "error: {e}");
+                    return;
                 }
             }
             for (name, count) in parsed {
@@ -335,7 +438,10 @@ fn cmd_set(
             let _ = writeln!(out, "pretty={}", state.pretty);
         }
         "output" => {
-            state.output = rest[0].to_string();
+            state.output = match rest[0] {
+                "-" => "stdout".to_string(),
+                path => path.to_string(),
+            };
             let _ = writeln!(out, "output={}", state.output);
         }
         "sql-dialect" => match SqlDialect::from_str(rest[0]) {
@@ -422,6 +528,9 @@ fn cmd_generate(
         let _ = writeln!(err, "error: validate: {e}");
         return;
     }
+    for warning in svc.lint(doc) {
+        let _ = err.write_all(format!("warning: {warning}\n").as_bytes());
+    }
 
     let gen_opts = GenerateOptions {
         seed: state.seed,
@@ -431,6 +540,7 @@ fn cmd_generate(
         dirty_rate: state.dirty_rate,
         dirty_kinds: Vec::new(),
         entity_filter: None,
+        max_work: None,
     };
 
     let ds = match svc.generate_with_options(doc, &gen_opts) {
@@ -493,9 +603,12 @@ fn cmd_validate(
     match svc.validate(doc) {
         Ok(()) => {
             let _ = writeln!(out, "ok");
+            for warning in svc.lint(doc) {
+                let _ = writeln!(out, "warning: {warning}");
+            }
         }
         Err(e) => {
-            let _ = writeln!(err, "validation error: {e}");
+            let _ = writeln!(err, "error: validate: {e}");
         }
     }
 }
@@ -519,7 +632,8 @@ fn cmd_inspect(
         match arg {
             "--infer-tools" => infer_tools = true,
             other => {
-                let _ = writeln!(err, "warning: ignoring unknown inspect flag {other:?}");
+                let _ = writeln!(err, "error: unknown inspect flag {other:?}");
+                return;
             }
         }
     }
@@ -558,6 +672,7 @@ fn cmd_inspect(
             if inferred.delete.is_some() {
                 verbs.push("delete");
             }
+            verbs.extend(inferred.relationships.iter().map(|r| r.name.as_str()));
             let _ = writeln!(out, "{}: {}", inferred.entity_name, verbs.join(", "));
         }
     }
@@ -648,6 +763,9 @@ fn cmd_schema(
 
     match args[0] {
         "export" => {
+            if !accept_args("schema export [json|yaml]", args, 2, err) {
+                return;
+            }
             let fmt = args.get(1).copied().unwrap_or("json");
             let summary = svc.schema_summary(doc);
             let rendered = match fmt {
@@ -671,6 +789,9 @@ fn cmd_schema(
             }
         }
         "deps" => {
+            if !accept_args("schema deps [text|dot|mermaid]", args, 2, err) {
+                return;
+            }
             let fmt = args.get(1).copied().unwrap_or("text");
             let graph = svc.dependency_graph(doc);
             let rendered = match fmt {
@@ -688,21 +809,14 @@ fn cmd_schema(
             let _ = write!(out, "{rendered}");
         }
         "diff" => {
-            if args.len() < 2 {
-                let _ = writeln!(err, "usage: schema diff <other_path> [--format text|json]");
-                return;
-            }
-            let other_path = args[1];
-            let mut fmt = "text";
-            let mut idx = 2;
-            while idx < args.len() {
-                if args[idx] == "--format" && idx + 1 < args.len() {
-                    fmt = args[idx + 1];
-                    idx += 2;
-                } else {
-                    idx += 1;
+            let (other_path, fmt) = match args {
+                [_, path] => (*path, "text"),
+                [_, path, "--format", fmt] => (*path, *fmt),
+                _ => {
+                    let _ = writeln!(err, "usage: schema diff <other_path> [--format text|json]");
+                    return;
                 }
-            }
+            };
             let cur_sum = svc.schema_summary(doc);
             let other_sum = match load_schema_summary(svc, other_path) {
                 Ok(s) => s,
@@ -796,6 +910,9 @@ fn cmd_help(args: &[&str], out: &mut dyn Write, err: &mut dyn Write) {
         }
         return;
     }
+    if !accept_args("help [<command>]", args, 1, err) {
+        return;
+    }
     match help_text(args[0]) {
         Some(text) => {
             let _ = writeln!(out, "{text}");
@@ -809,5 +926,23 @@ fn cmd_help(args: &[&str], out: &mut dyn Write, err: &mut dyn Write) {
 fn cmd_history(state: &SessionState, out: &mut dyn Write) {
     for (idx, entry) in state.history.iter().enumerate() {
         let _ = writeln!(out, "{:>4}  {entry}", idx + 1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tokenizer_handles_quotes() {
+        let ok = |line: &str| tokenize(line).expect(line);
+        assert_eq!(ok(r#"load "a b.yaml"  x"#), ["load", "a b.yaml", "x"]);
+        assert_eq!(ok(r"load 'a b'.yaml"), ["load", "a b.yaml"]);
+        assert_eq!(
+            ok(r#"set output "a \"b\" \c""#),
+            ["set", "output", r#"a "b" \c"#]
+        );
+        assert_eq!(ok(r"load C:\x.yaml ''"), ["load", r"C:\x.yaml", ""]);
+        assert!(tokenize("load 'a").is_err());
     }
 }

@@ -49,6 +49,47 @@ jobs:
       - name: Run tests
         run: cargo test --workspace --all-features --locked
 
+  offline-crates:
+    name: Offline Crates
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Built one at a time: a workspace build turns on the features the CLI asks for.
+      - name: Build the facade and the MCP server on their own
+        run: |
+          cargo check -p datjit --locked
+          cargo check -p datjit-mcp --locked
+      - name: Check that neither depends on an HTTP client
+        run: |
+          set -euo pipefail
+          for crate in datjit datjit-mcp; do
+            tree="$(cargo tree -p "${crate}" -e normal --prefix none --locked)"
+            if grep -E '^(reqwest|hyper|ureq|curl|native-tls|rustls) ' <<<"${tree}"; then
+              echo "error: ${crate} depends on network code" >&2
+              exit 1
+            fi
+          done
+
+  msrv:
+    name: Minimum Supported Rust Version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Read rust-version from Cargo.toml
+        id: msrv
+        run: |
+          version="$(sed -nE 's/^rust-version = "([0-9.]+)"$/\1/p' Cargo.toml)"
+          test -n "${version}"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.msrv.outputs.version }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Check the workspace builds
+        run: cargo check --workspace --all-features --locked
+
   verus:
     name: Verus Formal Proofs
     runs-on: ubuntu-latest

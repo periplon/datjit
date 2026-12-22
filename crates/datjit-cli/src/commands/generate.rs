@@ -7,20 +7,14 @@ use std::sync::Arc;
 use clap::Args;
 
 use datjit::{
-    parse_seed_str, planned_entity_rows, DatjitService, GenerationProfile, IndexMap, SqlDialect,
-    SqlIndexMode, WarningSink, WriteOptions,
+    check_volume_overrides, parse_seed_str, planned_entity_rows, DatjitService, GenerationProfile,
+    IndexMap, SqlDialect, SqlIndexMode, WriteOptions,
 };
 use datjit_llm::HttpLlmProvider;
 
+use crate::corpus_dir::existing_corpus_dir;
 use crate::error::{CliExit, CliResult};
-
-struct StderrWarningSink;
-
-impl WarningSink for StderrWarningSink {
-    fn warn(&self, warning: &str) {
-        eprintln!("warning: {warning}");
-    }
-}
+use crate::output::{self, StderrWarningSink};
 
 #[derive(Args)]
 pub struct GenerateArgs {
@@ -71,13 +65,19 @@ pub struct GenerateArgs {
     #[arg(long)]
     pub dry_run: bool,
 
-    /// Read custom corpus overlay files from this directory
+    /// Read custom corpus overlay files from this directory (default: $DATJIT_CORPUS_DIR,
+    /// else what `corpus update` installed)
     #[arg(long)]
     pub corpus_dir: Option<PathBuf>,
 
     /// Call configured live LLM provider instead of deterministic offline stubs
     #[arg(long)]
     pub llm_live: bool,
+
+    /// Send live LLM requests to this base URL instead of the schema's, along with the key in
+    /// DATJIT_LLM_API_KEY (default: $DATJIT_LLM_ENDPOINT)
+    #[arg(long, value_name = "URL", requires = "llm_live")]
+    pub llm_endpoint: Option<String>,
 
     /// Global dirty-data rate in [0.0, 1.0] (0 disables)
     #[arg(long, default_value_t = 0.0)]
@@ -122,11 +122,17 @@ pub fn run(args: GenerateArgs) -> CliResult {
     if !volumes.is_empty() {
         builder = builder.with_volumes(volumes.clone());
     }
-    if let Some(ref dir) = args.corpus_dir {
+    if let Some(dir) = existing_corpus_dir(args.corpus_dir)? {
         builder = builder.with_overlay_dir(dir);
     }
     if args.llm_live {
-        builder = builder.with_llm(Arc::new(HttpLlmProvider::new()));
+        let mut provider = HttpLlmProvider::new();
+        if let Some((source, url)) = llm_endpoint(args.llm_endpoint) {
+            provider = provider
+                .with_endpoint(url)
+                .map_err(|e| CliExit::usage(format!("{source}: {e}")))?;
+        }
+        builder = builder.with_llm(Arc::new(provider));
     }
     if args.dirty_rate > 0.0 {
         builder = builder.with_dirty_rate(args.dirty_rate);
@@ -157,11 +163,15 @@ pub fn run(args: GenerateArgs) -> CliResult {
         }
     }
 
+    check_volume_overrides(&doc, &volumes).map_err(|e| CliExit::usage(e.to_string()))?;
+
     svc.validate(&doc)?;
+    for warning in svc.lint(&doc) {
+        output::warn(&warning);
+    }
 
     if args.dry_run {
-        let stdout = io::stdout();
-        let mut handle = stdout.lock();
+        let mut handle = output::stdout();
         print_generate_plan(&mut handle, &doc, &volumes)?;
         return Ok(());
     }
@@ -180,8 +190,7 @@ pub fn run(args: GenerateArgs) -> CliResult {
 
     match args.output.as_deref() {
         None | Some("") | Some("-") => {
-            let stdout = io::stdout();
-            let mut handle = stdout.lock();
+            let mut handle = output::stdout();
             svc.write(
                 &dataset,
                 Some(&doc),
@@ -214,6 +223,17 @@ pub fn run(args: GenerateArgs) -> CliResult {
     }
 
     Ok(())
+}
+
+/// Endpoint chosen by the user, and where: `--llm-endpoint`, else a non-empty
+/// `DATJIT_LLM_ENDPOINT`.
+fn llm_endpoint(flag: Option<String>) -> Option<(&'static str, String)> {
+    let from_env = || {
+        let url = std::env::var_os("DATJIT_LLM_ENDPOINT")?;
+        let url = url.to_string_lossy().into_owned();
+        (!url.trim().is_empty()).then_some(("DATJIT_LLM_ENDPOINT", url))
+    };
+    flag.map(|url| ("--llm-endpoint", url)).or_else(from_env)
 }
 
 fn parse_volume_flags(items: &[String]) -> CliResult<IndexMap<String, usize>> {

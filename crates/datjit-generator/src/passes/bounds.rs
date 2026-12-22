@@ -1,329 +1,323 @@
-//! Numeric bound clamping (`@min`, `@max`, `@emin`, `@emax`) and temporal offset
-//! decorators (`@after`, `@before`).
+//! `@min`, `@max`, `@emin` and `@emax` of a finished row, and temporal offset decorators
+//! (`@after`, `@before`, `@within`).
 //!
-//! - Numeric bounds support both literal bounds (`BoundTarget::Literal`) and sibling
-//!   field references (`BoundTarget::Field`) for `Int`, `Float`, and `Decimal`. They
-//!   are deterministic, idempotent, consume zero RNG draws, and run both before and
-//!   after `@derived`/`@default_chain`/`@compute`.
-//! - Date offsets (`@after`/`@before`) resolve a sibling field or `refField.targetField`
-//!   path via the lookup index, add/subtract `U(lo, hi)` days using checked duration
-//!   arithmetic, preserve `Date` vs `DateTime` variants, and only draw from
+//! - Bounds may name a sibling. They apply with the code that shapes a drawn value
+//!   (`apply_bounds`), so they hold together with `@range` and `@multiple_of`. They are
+//!   deterministic, idempotent, and consume zero RNG draws.
+//! - A single `@after`/`@before` resolves a sibling field or `refField.targetField`
+//!   path via the lookup index, adds/subtracts `U(lo, hi)` days using checked duration
+//!   arithmetic, preserves `Date` vs `DateTime` variants, and only draws from
 //!   `row_rng.substream("after:{field}" | "before:{field}")` when `hi > lo`.
+//! - `@within`, any combination of the three, and any of them on a field with bounds, samples the intersection of their windows
+//!   from `row_rng.substream("window:{field}")`.
+//! - Null values stay null.
 
-use std::collections::HashSet;
-use std::str::FromStr;
-
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, NaiveDate, NaiveTime, Utc};
 use indexmap::IndexMap;
 use rand::Rng;
-use rust_decimal::Decimal;
 
-use datjit_core::model::decorator::{BoundTarget, Decorator, FieldPath, RangeValue};
+use datjit_core::error::DatjitError;
+use datjit_core::model::decorator::{Decorator, FieldPath};
 use datjit_core::model::entity::{Entity, Field};
-use datjit_core::types::{PrimitiveType, TypeExpr};
+use datjit_core::model::DdlDocument;
+use datjit_core::stateful::{is_stateful, parse_within_duration};
+use datjit_core::types::{CompoundType, PrimitiveType, TypeExpr};
 use datjit_core::value::Value;
 
 use crate::context::GenerationContext;
-use crate::passes::lookup::{ref_target, row_by_key};
-use crate::passes::{float_to_i64_saturating, format_datetime_rfc3339_utc, parse_temporal_utc};
-use crate::primitive_gen::scale_decimal_bound;
+use crate::decorator_apply::{apply_bounds, coerce_to_type};
+use crate::expr_eval::resolve_field_path;
+use crate::interval::{declared_interval, empty_interval, second_to_datetime, Bounds, Unit};
+use crate::passes::evaluate::is_set_from_siblings;
+use crate::passes::{format_datetime_rfc3339_utc, parse_temporal_utc};
 use crate::rng::SeededRng;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BoundKind {
-    Min,
-    EMin,
-    Max,
-    EMax,
-}
+/// Day span of `@after`/`@before` without an explicit `lo..hi`.
+const DEFAULT_OFFSET_DAYS: (i64, i64) = (0, 30);
 
-/// Enforce `@min`, `@emin`, `@max`, and `@emax` (both literal and sibling-field targets)
-/// across all numeric fields in `row`.
+/// Move the value of `field` in `row` into its bounds and onto a multiple of `@multiple_of`,
+/// if it has a `@min`, `@emin`, `@max` or `@emax`, literal or naming a sibling, or if its value
+/// is computed.
 ///
-/// Deterministic and idempotent; consumes zero RNG draws.
-pub fn apply_numeric_bounds(
-    entity: &Entity,
+/// Returns `false` when no value satisfies them together with `@range` and the declared type.
+/// The row then keeps the value it has. Deterministic and idempotent; consumes zero RNG draws.
+pub fn apply_numeric_bound(
+    field: &Field,
     row: &mut IndexMap<String, Value>,
-    already_coherent: Option<&HashSet<String>>,
-) {
-    for (fname, field) in &entity.fields {
-        if already_coherent.is_some_and(|set| set.contains(fname)) {
-            continue;
+    doc: &DdlDocument,
+    now: DateTime<Utc>,
+) -> bool {
+    let is_set = is_set_from_siblings(field);
+    let has_bounds = field.decorators.iter().any(|d| match d {
+        Decorator::Min { .. } | Decorator::Max { .. } => true,
+        // Drawn values satisfy these already.
+        Decorator::Range { .. } | Decorator::MultipleOf(_) => is_set,
+        _ => false,
+    });
+    if !has_bounds {
+        return true;
+    }
+    let Some(drawn) = row.get(&field.name).filter(|v| !v.is_null()) else {
+        return true;
+    };
+    let shaped = apply_bounds(drawn.clone(), field, Some(row), now)
+        .and_then(|value| coerce_to_type(value, &field.type_expr, doc));
+    match shaped {
+        Ok(value) => {
+            row.insert(field.name.clone(), value);
+            true
         }
-        let Some(mut cur) = row.get(fname).cloned() else {
-            continue;
-        };
-        if cur.is_null() {
-            continue;
-        }
-
-        // Apply in deterministic order: min, emin, max, emax.
-        for (kind, is_min, excl) in [
-            (BoundKind::Min, true, false),
-            (BoundKind::EMin, true, true),
-            (BoundKind::Max, false, false),
-            (BoundKind::EMax, false, true),
-        ] {
-            for dec in &field.decorators {
-                match dec {
-                    Decorator::Min { value, exclusive } if is_min && *exclusive == excl => {
-                        cur = clamp_bound(cur, value, row, kind);
-                    }
-                    Decorator::Max { value, exclusive } if !is_min && *exclusive == excl => {
-                        cur = clamp_bound(cur, value, row, kind);
-                    }
-                    _ => {}
-                }
-            }
-        }
-
-        row.insert(fname.clone(), cur);
+        Err(_) => false,
     }
 }
 
-fn clamp_bound(
-    val: Value,
-    target: &BoundTarget,
+/// Earliest and latest instant, as far as they are limited.
+type Window = (Option<DateTime<Utc>>, Option<DateTime<Utc>>);
+
+/// The instants that the `@range`, `@min` and `@max` of `field` allow. `None` for a side without a
+/// bound, an error when they contradict each other.
+fn declared_window(
+    field: &Field,
     row: &IndexMap<String, Value>,
-    kind: BoundKind,
-) -> Value {
-    match val {
-        Value::Int(iv) => {
-            // Prefer exact i64 bound when target is an exact integer to avoid float rounding loss.
-            if let Some(b) = resolve_bound_i64(target, row) {
-                let clamped = match kind {
-                    BoundKind::Min => iv.max(b),
-                    BoundKind::EMin => iv.max(b.saturating_add(1)),
-                    BoundKind::Max => iv.min(b),
-                    BoundKind::EMax => iv.min(b.saturating_sub(1)),
-                };
-                return Value::Int(clamped);
-            }
-            let Some(bf) = resolve_bound_f64(target, row) else {
-                return Value::Int(iv);
-            };
-            let clamped = match kind {
-                BoundKind::Min => {
-                    if (iv as f64) < bf {
-                        float_to_i64_saturating(bf.ceil())
-                    } else {
-                        iv
-                    }
-                }
-                BoundKind::EMin => {
-                    if (iv as f64) <= bf {
-                        float_to_i64_saturating(bf.floor()).saturating_add(1)
-                    } else {
-                        iv
-                    }
-                }
-                BoundKind::Max => {
-                    if (iv as f64) > bf {
-                        float_to_i64_saturating(bf.floor())
-                    } else {
-                        iv
-                    }
-                }
-                BoundKind::EMax => {
-                    if (iv as f64) >= bf {
-                        float_to_i64_saturating(bf.ceil()).saturating_sub(1)
-                    } else {
-                        iv
-                    }
-                }
-            };
-            Value::Int(clamped)
-        }
-        Value::Float(fv) => {
-            let Some(bound) = resolve_bound_f64(target, row) else {
-                return Value::Float(fv);
-            };
-            Value::Float(clamp_float(fv, bound, kind))
-        }
-        Value::Decimal(dv) => {
-            let Some(bd) = resolve_bound_decimal(target, row) else {
-                return Value::Decimal(dv);
-            };
-            let scale = dv.scale().min(28);
-            let step = Decimal::new(1, scale);
-            let clamped = match kind {
-                BoundKind::Min => {
-                    if dv < bd {
-                        scale_decimal_bound(bd, scale, true)
-                    } else {
-                        dv
-                    }
-                }
-                BoundKind::EMin => {
-                    if dv <= bd {
-                        let cand = scale_decimal_bound(bd, scale, true);
-                        if cand > bd {
-                            cand
-                        } else {
-                            cand.checked_add(step).unwrap_or(Decimal::MAX)
-                        }
-                    } else {
-                        dv
-                    }
-                }
-                BoundKind::Max => {
-                    if dv > bd {
-                        scale_decimal_bound(bd, scale, false)
-                    } else {
-                        dv
-                    }
-                }
-                BoundKind::EMax => {
-                    if dv >= bd {
-                        let cand = scale_decimal_bound(bd, scale, false);
-                        if cand < bd {
-                            cand
-                        } else {
-                            cand.checked_sub(step).unwrap_or(Decimal::MIN)
-                        }
-                    } else {
-                        dv
-                    }
-                }
-            };
-            Value::Decimal(clamped)
-        }
-        other => other,
+    whole_days: bool,
+    now: DateTime<Utc>,
+) -> Result<Window, DatjitError> {
+    let bounds = Bounds {
+        decorators: &field.decorators,
+        row: Some(row),
+    };
+    let unit = if whole_days { Unit::Day } else { Unit::Second };
+    let interval = declared_interval(&field.name, bounds, unit, now)?;
+    if interval.is_empty() {
+        return Err(empty_interval(&field.name));
     }
+    let instant = |step: i128| {
+        if whole_days {
+            let day = NaiveDate::from_num_days_from_ce_opt(i32::try_from(step).ok()?)?;
+            Some(day.and_time(NaiveTime::MIN).and_utc())
+        } else {
+            second_to_datetime(step)
+        }
+    };
+    Ok((interval.lo.and_then(instant), interval.hi.and_then(instant)))
 }
 
-fn clamp_float(fv: f64, bound: f64, kind: BoundKind) -> f64 {
-    let eps = (bound.abs() * 1e-9).max(1e-10);
-    match kind {
-        BoundKind::Min => {
-            if fv < bound {
-                bound
-            } else {
-                fv
-            }
-        }
-        BoundKind::EMin => {
-            if fv <= bound {
-                bound + eps
-            } else {
-                fv
-            }
-        }
-        BoundKind::Max => {
-            if fv > bound {
-                bound
-            } else {
-                fv
-            }
-        }
-        BoundKind::EMax => {
-            if fv >= bound {
-                bound - eps
-            } else {
-                fv
-            }
-        }
-    }
+/// Outcome of [`apply_date_window`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DateWindow {
+    /// The value satisfies every constraint that could be resolved.
+    Satisfied,
+    /// `@after`/`@before`/`@within` and the bounds of the field leave no common instant. The
+    /// value satisfies the former, if they agree with each other.
+    Empty,
 }
 
-fn resolve_bound_i64(target: &BoundTarget, row: &IndexMap<String, Value>) -> Option<i64> {
-    match target {
-        BoundTarget::Literal(RangeValue::Int(n)) => Some(*n),
-        BoundTarget::Field(name) => row.get(name).and_then(|v| v.unwrap_ref().as_i64()),
-        _ => None,
-    }
+/// One resolved `@after`/`@before`/`@within` constraint on a date.
+struct DateConstraint {
+    lo: Option<DateTime<Utc>>,
+    hi: Option<DateTime<Utc>>,
+    /// `lo`/`hi` comes from the default `0..30` day span rather than from the schema.
+    default_lo: bool,
+    default_hi: bool,
 }
 
-fn resolve_bound_f64(target: &BoundTarget, row: &IndexMap<String, Value>) -> Option<f64> {
-    let val = match target {
-        BoundTarget::Literal(RangeValue::Int(n)) => Some(*n as f64),
-        BoundTarget::Literal(RangeValue::Float(f)) => Some(*f),
-        BoundTarget::Literal(_) => None,
-        BoundTarget::Field(name) => row.get(name).and_then(|v| v.unwrap_ref().as_f64()),
-    }?;
-    val.is_finite().then_some(val)
-}
-
-fn resolve_bound_decimal(target: &BoundTarget, row: &IndexMap<String, Value>) -> Option<Decimal> {
-    match target {
-        BoundTarget::Literal(RangeValue::Int(n)) => Some(Decimal::from(*n)),
-        BoundTarget::Literal(RangeValue::Float(f)) => {
-            if f.is_finite() {
-                Decimal::from_str(&format!("{f}")).ok()
-            } else {
-                None
-            }
-        }
-        BoundTarget::Literal(_) => None,
-        BoundTarget::Field(name) => {
-            let v = row.get(name)?.unwrap_ref();
-            match v {
-                Value::Decimal(d) => Some(*d),
-                Value::Int(n) => Some(Decimal::from(*n)),
-                Value::Float(f) if f.is_finite() => Decimal::from_str(&format!("{f}")).ok(),
-                _ => None,
-            }
-        }
-    }
-}
-
-/// Evaluate `@after(src[, lo..hi])` and `@before(src[, lo..hi])` decorators over `row`.
+/// Move the temporal value of `field` into the window(s) declared by `@after(src[, lo..hi])`,
+/// `@before(src[, lo..hi])` and `@within(duration, src)`.
 ///
-/// - Skips coherence members and deferred `@derived`/`@compute`/`@default_chain` fields.
-/// - Consumes **zero** RNG draws when no `@after`/`@before` is present or when `hi <= lo`.
-/// - Draws from `row_rng.substream("after:{field}" | "before:{field}")` only when `hi > lo`.
-/// - Uses checked duration arithmetic and preserves `Date` vs `DateTime` variants.
-pub fn apply_date_offsets(
+/// - Null values, `@derived`/`@compute`/`@default_chain` and stateful fields are left alone.
+/// - Consumes **zero** RNG draws when none of the decorators is present or when `hi <= lo`.
+/// - Constraints whose source is null or unresolved do not apply.
+/// - The window is cut to the `@range`, `@min` and `@max` of the field, unless nothing is left.
+pub fn apply_date_window(
     entity: &Entity,
+    field: &Field,
     row: &mut IndexMap<String, Value>,
     ctx: &mut GenerationContext<'_>,
     row_rng: &SeededRng,
-    already_coherent: Option<&HashSet<String>>,
-) {
-    for (fname, field) in &entity.fields {
-        if already_coherent.is_some_and(|set| set.contains(fname)) {
-            continue;
-        }
-        if field.is_derived() || field.is_computed() || field.is_default_chain() {
-            continue;
-        }
-
-        let after_dec = field.decorators.iter().find_map(|d| match d {
-            Decorator::After { target, day_range } => Some((target, *day_range)),
-            _ => None,
-        });
-        if let Some((target, day_range)) = after_dec {
-            let spec = DateOffsetSpec {
-                entity,
-                field,
-                fname,
-                target,
-                day_range,
-                is_after: true,
-            };
-            if let Some(val) = compute_date_offset(&spec, row, ctx, row_rng) {
-                row.insert(fname.clone(), val);
-            }
-        }
-
-        let before_dec = field.decorators.iter().find_map(|d| match d {
-            Decorator::Before { target, day_range } => Some((target, *day_range)),
-            _ => None,
-        });
-        if let Some((target, day_range)) = before_dec {
-            let spec = DateOffsetSpec {
-                entity,
-                field,
-                fname,
-                target,
-                day_range,
-                is_after: false,
-            };
-            if let Some(val) = compute_date_offset(&spec, row, ctx, row_rng) {
-                row.insert(fname.clone(), val);
-            }
-        }
+) -> Result<DateWindow, DatjitError> {
+    let decorators: Vec<&Decorator> = field
+        .decorators
+        .iter()
+        .filter(|d| {
+            matches!(
+                d,
+                Decorator::After { .. } | Decorator::Before { .. } | Decorator::Within(..)
+            )
+        })
+        .collect();
+    if decorators.is_empty()
+        || field.is_derived()
+        || field.is_computed()
+        || field.is_default_chain()
+        || is_stateful(field)
+        || row
+            .get(&field.name)
+            .is_none_or(|v| v.unwrap_ref().is_null())
+    {
+        return Ok(DateWindow::Satisfied);
     }
+
+    // A null source or a value that is not temporal leaves nothing to intersect with.
+    let whole_days = emits_date(field, row.get(&field.name), true);
+    let declared = declared_window(field, row, whole_days, ctx.clock.now());
+    let is_bounded = !matches!(declared, Ok((None, None)));
+
+    if let (
+        [Decorator::After { target, day_range } | Decorator::Before { target, day_range }],
+        false,
+    ) = (decorators.as_slice(), is_bounded)
+    {
+        let spec = DateOffsetSpec {
+            entity,
+            field,
+            fname: &field.name,
+            target,
+            day_range: *day_range,
+            is_after: matches!(decorators[0], Decorator::After { .. }),
+        };
+        if let Some(val) = compute_date_offset(&spec, row, ctx, row_rng) {
+            row.insert(field.name.clone(), val);
+        }
+        return Ok(DateWindow::Satisfied);
+    }
+
+    let mut constraints = Vec::with_capacity(decorators.len());
+    let mut source_format = None;
+    for dec in decorators {
+        let target = match dec {
+            Decorator::After { target, .. }
+            | Decorator::Before { target, .. }
+            | Decorator::Within(_, target) => target,
+            _ => continue,
+        };
+        // Parsed first so that a malformed duration is reported whatever the row holds.
+        let within = match dec {
+            Decorator::Within(duration, _) => {
+                Some(parse_within_duration(&duration.value).map_err(|e| {
+                    DatjitError::validation_field(
+                        &entity.name,
+                        &field.name,
+                        format!("@within: {e}"),
+                    )
+                })?)
+            }
+            _ => None,
+        };
+        let Some((base, date_only, had_tz)) = resolve_date_source(entity, row, ctx, target) else {
+            continue;
+        };
+        source_format.get_or_insert((date_only, had_tz));
+        constraints.push(match (dec, within) {
+            (_, Some(span)) => DateConstraint {
+                lo: base.checked_sub_signed(span),
+                hi: base.checked_add_signed(span),
+                default_lo: false,
+                default_hi: false,
+            },
+            (Decorator::After { day_range, .. }, _) => {
+                let (near, far) = day_range.unwrap_or(DEFAULT_OFFSET_DAYS);
+                DateConstraint {
+                    lo: shift_days(base, near),
+                    hi: shift_days(base, far.max(near)),
+                    default_lo: false,
+                    default_hi: day_range.is_none(),
+                }
+            }
+            (Decorator::Before { day_range, .. }, _) => {
+                let (near, far) = day_range.unwrap_or(DEFAULT_OFFSET_DAYS);
+                DateConstraint {
+                    lo: shift_days(base, far.max(near).saturating_neg()),
+                    hi: shift_days(base, near.saturating_neg()),
+                    default_lo: day_range.is_none(),
+                    default_hi: false,
+                }
+            }
+            _ => continue,
+        });
+    }
+    let Some((src_is_date_only, src_had_tz)) = source_format else {
+        return Ok(DateWindow::Satisfied);
+    };
+    let mut sub = row_rng.substream(&format!("window:{}", field.name));
+    let current = row.get(&field.name);
+    let emit_date = emits_date(field, current, src_is_date_only);
+    let own = declared.map(|(lo, hi)| DateConstraint {
+        lo,
+        hi,
+        default_lo: false,
+        default_hi: false,
+    });
+    let mut outcome = DateWindow::Satisfied;
+    let mut sampled = None;
+    if let Ok(own) = own {
+        constraints.push(own);
+        let (Some(lo), Some(hi)) = common_window(&constraints) else {
+            return Ok(outcome);
+        };
+        sampled = sample_instant(lo, hi, emit_date, &mut sub);
+        constraints.pop();
+    }
+    if sampled.is_none() {
+        // The order of the dates matters more than the bounds.
+        outcome = DateWindow::Empty;
+        let (Some(lo), Some(hi)) = common_window(&constraints) else {
+            return Ok(outcome);
+        };
+        sampled = sample_instant(lo, hi, emit_date, &mut sub).or(Some(lo));
+    }
+    if let Some(picked) = sampled {
+        let val = format_offset_value(field, current, picked, src_is_date_only, src_had_tz);
+        row.insert(field.name.clone(), val);
+    }
+    Ok(outcome)
+}
+
+/// Where all `constraints` meet. A default span only limits a side that nothing else limits.
+fn common_window(constraints: &[DateConstraint]) -> Window {
+    let declared_lo = constraints.iter().any(|c| !c.default_lo && c.lo.is_some());
+    let declared_hi = constraints.iter().any(|c| !c.default_hi && c.hi.is_some());
+    let lo = constraints
+        .iter()
+        .filter(|c| !(c.default_lo && declared_lo))
+        .filter_map(|c| c.lo)
+        .max();
+    let hi = constraints
+        .iter()
+        .filter(|c| !(c.default_hi && declared_hi))
+        .filter_map(|c| c.hi)
+        .min();
+    (lo, hi)
+}
+
+/// Uniform instant in `[lo, hi]`: a whole UTC day when `whole_days`, else a whole number of
+/// seconds after `lo`. `None` when the window is empty.
+fn sample_instant(
+    lo: DateTime<Utc>,
+    hi: DateTime<Utc>,
+    whole_days: bool,
+    rng: &mut impl Rng,
+) -> Option<DateTime<Utc>> {
+    if !whole_days {
+        let span = (hi - lo).num_seconds();
+        if hi < lo {
+            return None;
+        }
+        let offset = if span > 0 { rng.gen_range(0..=span) } else { 0 };
+        return lo.checked_add_signed(Duration::try_seconds(offset)?);
+    }
+    let mut first = lo.date_naive().and_time(NaiveTime::MIN).and_utc();
+    if first < lo {
+        first = shift_days(first, 1)?;
+    }
+    if hi < first {
+        return None;
+    }
+    let days = sample_offset_days(0, (hi - first).num_days(), rng)?;
+    shift_days(first, days)
+}
+
+fn shift_days(base: DateTime<Utc>, days: i64) -> Option<DateTime<Utc>> {
+    base.checked_add_signed(Duration::try_days(days)?)
 }
 
 struct DateOffsetSpec<'a> {
@@ -343,7 +337,7 @@ fn compute_date_offset(
 ) -> Option<Value> {
     let (base_dt, src_is_date_only, src_had_tz) =
         resolve_date_source(spec.entity, row, ctx, spec.target)?;
-    let (lo, hi) = spec.day_range.unwrap_or((0, 30));
+    let (lo, hi) = spec.day_range.unwrap_or(DEFAULT_OFFSET_DAYS);
 
     let days = if hi > lo {
         let prefix = if spec.is_after { "after:" } else { "before:" };
@@ -369,26 +363,17 @@ fn compute_date_offset(
     ))
 }
 
-/// Resolve a date source from a sibling field (`segments.len() == 1`) or a
-/// `refField.targetField` path (`segments.len() == 2`) via the lookup index.
+/// Resolve a date source, the `field` or `ref.field` path that a window starts from.
 ///
 /// Returns `(timestamp_utc, is_date_only, had_timezone)`.
 fn resolve_date_source(
     entity: &Entity,
     row: &IndexMap<String, Value>,
-    ctx: &mut GenerationContext<'_>,
+    ctx: &GenerationContext<'_>,
     target: &FieldPath,
 ) -> Option<(DateTime<Utc>, bool, bool)> {
-    match target.segments.as_slice() {
-        [sibling] => row.get(sibling).and_then(value_as_temporal),
-        [ref_name, col] => {
-            let key = row.get(ref_name)?.clone();
-            let (target_entity, join_col) = ref_target(entity, ref_name)?;
-            let tr = row_by_key(ctx, &target_entity, join_col.as_deref(), &key)?;
-            tr.get(col).and_then(value_as_temporal)
-        }
-        _ => None,
-    }
+    let env = ctx.eval_env(Some(&entity.name), row);
+    value_as_temporal(&resolve_field_path(target, &env))
 }
 
 fn sample_offset_days(lo: i64, hi: i64, rng: &mut impl Rng) -> Option<i64> {
@@ -423,6 +408,37 @@ fn value_as_temporal(v: &Value) -> Option<(DateTime<Utc>, bool, bool)> {
     }
 }
 
+fn emits_date(field: &Field, current: Option<&Value>, src_is_date_only: bool) -> bool {
+    match field.type_expr.unwrap_nullable() {
+        TypeExpr::Primitive(PrimitiveType::Date) => true,
+        TypeExpr::Primitive(PrimitiveType::DateTime) => false,
+        _ => match current {
+            Some(Value::Date(_)) => true,
+            Some(Value::DateTime(_)) => false,
+            _ => match (
+                may_be(&field.type_expr, &PrimitiveType::Date),
+                may_be(&field.type_expr, &PrimitiveType::DateTime),
+            ) {
+                (true, false) => true,
+                (false, true) => false,
+                _ => src_is_date_only,
+            },
+        },
+    }
+}
+
+/// Whether `ty` is `prim` or a union with it.
+fn may_be(ty: &TypeExpr, prim: &PrimitiveType) -> bool {
+    match ty {
+        TypeExpr::Primitive(own) => own == prim,
+        TypeExpr::Compound(CompoundType::Nullable(inner)) => may_be(inner, prim),
+        TypeExpr::Compound(CompoundType::Union(members)) => {
+            members.iter().any(|ty| may_be(ty, prim))
+        }
+        _ => false,
+    }
+}
+
 /// Preserve `Date` vs `DateTime` variant guided by the target field's declared type
 /// (falling back to the current row value or source value variant).
 fn format_offset_value(
@@ -432,17 +448,7 @@ fn format_offset_value(
     src_is_date_only: bool,
     src_had_tz: bool,
 ) -> Value {
-    let emit_date = match field.type_expr.unwrap_nullable() {
-        TypeExpr::Primitive(PrimitiveType::Date) => true,
-        TypeExpr::Primitive(PrimitiveType::DateTime) => false,
-        _ => match current {
-            Some(Value::Date(_)) => true,
-            Some(Value::DateTime(_)) => false,
-            _ => src_is_date_only,
-        },
-    };
-
-    if emit_date {
+    if emits_date(field, current, src_is_date_only) {
         Value::Date(shifted.format("%Y-%m-%d").to_string())
     } else if src_had_tz || shifted.timestamp_subsec_nanos() != 0 {
         Value::DateTime(format_datetime_rfc3339_utc(shifted))
@@ -456,11 +462,36 @@ mod tests {
     use std::str::FromStr;
     use std::sync::Arc;
 
-    use datjit_core::model::{DdlDocument, Decorator, Entity, Field};
-    use datjit_core::ports::{FixedClock, NoopWarningSink};
+    use rust_decimal::Decimal;
+
+    use datjit_core::model::decorator::{BoundTarget, RangeValue};
+    use datjit_core::model::{Decorator, Entity, Field};
+    use datjit_core::ports::{Clock, FixedClock, NoopWarningSink};
     use datjit_core::types::{PrimitiveType, ReferenceType, TypeExpr};
 
     use super::*;
+
+    fn apply_numeric_bounds(entity: &Entity, row: &mut IndexMap<String, Value>) {
+        for field in entity.fields.values() {
+            assert!(apply_numeric_bound(
+                field,
+                row,
+                &DdlDocument::new("t"),
+                FixedClock::default().now()
+            ));
+        }
+    }
+
+    fn apply_date_offsets(
+        entity: &Entity,
+        row: &mut IndexMap<String, Value>,
+        ctx: &mut GenerationContext<'_>,
+        rng: &SeededRng,
+    ) {
+        for field in entity.fields.values() {
+            apply_date_window(entity, field, row, ctx, rng).unwrap();
+        }
+    }
 
     fn make_ctx(doc: &DdlDocument) -> GenerationContext<'_> {
         GenerationContext::new(
@@ -537,7 +568,7 @@ mod tests {
             Value::Decimal(Decimal::from_str("100.00").unwrap()),
         );
 
-        apply_numeric_bounds(&entity, &mut row, None);
+        apply_numeric_bounds(&entity, &mut row);
 
         assert_eq!(row["ge_i"], Value::Int(50));
         assert_eq!(row["gt_i"], Value::Int(51));
@@ -553,7 +584,7 @@ mod tests {
 
         // Idempotent on second pass
         let snap = row.clone();
-        apply_numeric_bounds(&entity, &mut row, None);
+        apply_numeric_bounds(&entity, &mut row);
         assert_eq!(row, snap);
     }
 
@@ -633,7 +664,7 @@ mod tests {
         );
 
         let rng = SeededRng::new(42);
-        apply_date_offsets(&task, &mut row, &mut ctx, &rng, None);
+        apply_date_offsets(&task, &mut row, &mut ctx, &rng);
 
         assert_eq!(row["start"], Value::Date("2026-01-15".into()));
         match &row["due"] {
@@ -746,7 +777,7 @@ mod tests {
         row.insert("d_chain".into(), Value::Null);
 
         let rng = SeededRng::new(1);
-        apply_date_offsets(&ent, &mut row, &mut ctx, &rng, None);
+        apply_date_offsets(&ent, &mut row, &mut ctx, &rng);
         assert_eq!(row["d_derived"], Value::Null);
         assert_eq!(row["d_compute"], Value::Null);
         assert_eq!(row["d_chain"], Value::Null);
@@ -806,7 +837,7 @@ mod tests {
             Value::Decimal(Decimal::from_str("10.00").unwrap()),
         );
 
-        apply_numeric_bounds(&entity, &mut row, None);
+        apply_numeric_bounds(&entity, &mut row);
 
         assert_eq!(row["min_f"].to_output_string(), "0.10");
         assert_eq!(row["emin_f"].to_output_string(), "10.01");

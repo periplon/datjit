@@ -8,4 +8,6 @@ pub mod cache;
 pub mod http;
 
 pub use cache::{CacheStats, CachedLlmProvider};
-pub use http::{HttpLlmProvider, DEFAULT_TIMEOUT_SECS, MAX_RESPONSE_BYTES};
+pub use http::{
+    HttpLlmProvider, DEFAULT_MAX_RETRIES, DEFAULT_TIMEOUT_SECS, MAX_RESPONSE_BYTES, MAX_RETRY_DELAY,
+};

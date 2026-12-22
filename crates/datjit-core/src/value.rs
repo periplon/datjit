@@ -1,4 +1,3 @@
-use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -24,6 +23,12 @@ pub enum Value {
     Tuple(Vec<Value>),
     /// A reference to another entity: (entity_name, pk_value)
     Ref(String, Box<Value>),
+}
+
+/// The float closest to `d`. `ToPrimitive::to_f64` can miss it by several units in the last place.
+pub fn decimal_to_f64(d: Decimal) -> f64 {
+    // The text of a decimal is always a number.
+    d.to_string().parse().unwrap_or(f64::NAN)
 }
 
 impl Value {
@@ -54,15 +59,7 @@ impl Value {
         match self {
             Value::Float(n) => Some(*n),
             Value::Int(n) => Some(*n as f64),
-            Value::Decimal(d) => d.to_f64(),
-            _ => None,
-        }
-    }
-
-    pub fn as_decimal(&self) -> Option<Decimal> {
-        match self {
-            Value::Decimal(d) => Some(*d),
-            Value::Int(n) => Some(Decimal::from(*n)),
+            Value::Decimal(d) => Some(decimal_to_f64(*d)),
             _ => None,
         }
     }
@@ -97,7 +94,7 @@ impl Value {
             | Value::Time(s)
             | Value::Duration(s)
             | Value::Uuid(s) => s.clone(),
-            Value::Bytes(b) => format_bytes_array(b),
+            Value::Bytes(b) => hex(b),
             Value::List(items) => {
                 let inner: Vec<String> = items.iter().map(|v| v.to_output_string()).collect();
                 format!("[{}]", inner.join(", "))
@@ -135,18 +132,8 @@ fn canonical_f64_bits(n: f64) -> u64 {
     }
 }
 
-fn format_bytes_array(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    let mut out = String::with_capacity(bytes.len().saturating_mul(4).saturating_add(2));
-    out.push('[');
-    for (i, byte) in bytes.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
-        }
-        let _ = write!(out, "{byte}");
-    }
-    out.push(']');
-    out
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 impl PartialEq for Value {
@@ -233,7 +220,6 @@ mod tests {
 
         let d = Decimal::from_str("19.90").unwrap();
         let v = Value::Decimal(d);
-        assert_eq!(v.as_decimal(), Some(d));
         assert_eq!(v.as_f64(), Some(19.9));
         assert_eq!(v.to_output_string(), "19.90");
     }
@@ -295,11 +281,8 @@ mod tests {
 
     #[test]
     fn test_bytes_output_string_and_unwrap_ref() {
-        assert_eq!(Value::Bytes(vec![]).to_output_string(), "[]");
-        assert_eq!(
-            Value::Bytes(vec![1, 2, 255]).to_output_string(),
-            "[1,2,255]"
-        );
+        assert_eq!(Value::Bytes(vec![]).to_output_string(), "");
+        assert_eq!(Value::Bytes(vec![1, 2, 255]).to_output_string(), "0102ff");
 
         let nested = Value::Ref(
             "A".into(),

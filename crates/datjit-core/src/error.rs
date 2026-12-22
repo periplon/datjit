@@ -1,30 +1,4 @@
-use std::fmt;
-
-use serde::{Deserialize, Serialize};
 use thiserror::Error;
-
-/// Optional source location for parse and validation diagnostics.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct SourceLocation {
-    pub file: Option<String>,
-    pub line: usize,
-    pub col: usize,
-}
-
-impl SourceLocation {
-    pub fn new(file: Option<String>, line: usize, col: usize) -> Self {
-        Self { file, line, col }
-    }
-}
-
-impl fmt::Display for SourceLocation {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.file {
-            Some(file) if !file.is_empty() => write!(f, "{file}:{}:{}", self.line, self.col),
-            _ => write!(f, "{}:{}", self.line, self.col),
-        }
-    }
-}
 
 fn format_validation_error(entity: Option<&str>, field: Option<&str>, message: &str) -> String {
     match (entity, field) {
@@ -48,9 +22,6 @@ pub enum DatjitError {
         message: String,
     },
 
-    #[error("Unknown type: {0}")]
-    UnknownType(String),
-
     #[error("Unknown entity reference: {0}")]
     UnknownEntity(String),
 
@@ -59,9 +30,6 @@ pub enum DatjitError {
 
     #[error("Generation error: {0}")]
     Generation(String),
-
-    #[error("Constraint violation: {0}")]
-    ConstraintViolation(String),
 
     #[error("Constraint violation in {entity}: {message}")]
     ConstraintViolationAnnotated {
@@ -156,14 +124,5 @@ mod tests {
             err_fld.to_string(),
             "Validation error in Order.user: reference target not found"
         );
-    }
-
-    #[test]
-    fn test_source_location_display() {
-        let loc = SourceLocation::new(Some("schema.yaml".into()), 12, 5);
-        assert_eq!(loc.to_string(), "schema.yaml:12:5");
-
-        let loc_no_file = SourceLocation::new(None, 3, 9);
-        assert_eq!(loc_no_file.to_string(), "3:9");
     }
 }

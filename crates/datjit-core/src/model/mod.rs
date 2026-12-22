@@ -11,4 +11,4 @@ pub use decorator::*;
 pub use document::*;
 pub use entity::*;
 pub use enum_def::*;
-pub use rule::{AggFunc, CompOp, Rule, RuleExpression, RuleModifier, RuleOperand};
+pub use rule::{CompOp, Rule, RuleExpression, RuleModifier, RuleOperand};

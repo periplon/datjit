@@ -99,6 +99,10 @@ pub struct GenerateOptions {
     /// then return only this entity in the output dataset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entity_filter: Option<String>,
+    /// Stop with a generation error after this many deterministic work steps: values
+    /// generated over all attempts, rows visited, and elements copied. No limit by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_work: Option<u64>,
 }
 
 impl GenerateOptions {

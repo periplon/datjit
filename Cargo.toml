@@ -17,7 +17,7 @@ resolver = "2"
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.87"
+rust-version = "1.100"
 license = "MIT"
 
 [workspace.dependencies]
@@ -27,7 +27,7 @@ datjit-core = { path = "crates/datjit-core" }
 datjit-parser = { path = "crates/datjit-parser" }
 datjit-generator = { path = "crates/datjit-generator" }
 datjit-output = { path = "crates/datjit-output" }
-datjit-corpus = { path = "crates/datjit-corpus" }
+datjit-corpus = { path = "crates/datjit-corpus", default-features = false }
 datjit-llm = { path = "crates/datjit-llm" }
 datjit-mcp = { path = "crates/datjit-mcp" }
 datjit-repl = { path = "crates/datjit-repl" }
@@ -45,8 +45,8 @@ clap = { version = "4.4", features = ["derive"] }
 thiserror = "2.0"
 
 # Types
-chrono = { version = "0.4", features = ["serde"] }
-uuid = { version = "1.6", features = ["v4", "serde"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "now"] }
+uuid = "1.6"
 indexmap = { version = "2.1", features = ["serde"] }
 rust_decimal = { version = "1.36", default-features = false, features = ["std", "serde-with-str"] }
 
@@ -69,3 +69,11 @@ unused_extern_crates = "warn"
 all = { level = "warn", priority = -1 }
 dbg_macro = "warn"
 todo = "warn"
+
+# The MCP work-limit tests run millions of generation steps. Overflow checks and debug
+# assertions stay on.
+[profile.dev.package.datjit-core]
+opt-level = 2
+
+[profile.dev.package.datjit-generator]
+opt-level = 2

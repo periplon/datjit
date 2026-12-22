@@ -7,8 +7,13 @@ use std::process::{Command, Output, Stdio};
 
 use serde_json::{json, Value};
 
+/// The binary, without the corpus data that this machine may have installed.
 fn bin() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_datjit"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_datjit"));
+    command
+        .env_remove("DATJIT_CORPUS_DIR")
+        .env("XDG_DATA_HOME", "/no/such/dir");
+    command
 }
 
 fn fixture(name: &str) -> PathBuf {
@@ -235,6 +240,10 @@ fn cli_inspect_and_infer_tools() {
     assert!(stdout.contains("Schema Summary"));
     assert!(stdout.contains("Inferred Tools"));
     assert!(stdout.contains("LIST"));
+    assert!(stdout.contains(": uuid @primary"), "{stdout}");
+    for debug in ["Primitive(", "Decorator", "Expr(", "SemanticType"] {
+        assert!(!stdout.contains(debug), "{debug} in {stdout}");
+    }
 }
 
 #[test]
@@ -567,4 +576,392 @@ rules:
         gen2.stdout,
         "negative seed output must be byte-identical"
     );
+}
+
+const OVERLAY_SCHEMA: &str =
+    "domain: t\nvolume: {T: 1}\nentities:\n  T:\n    id: uuid @primary\n    p: team.codename\n";
+
+fn overlay_dir() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("tempdir");
+    fs::create_dir(dir.path().join("data")).expect("mkdir");
+    fs::write(
+        dir.path().join("data/team_codename.json"),
+        r#"["Bluebird"]"#,
+    )
+    .expect("write overlay");
+    fs::write(dir.path().join("schema.yaml"), OVERLAY_SCHEMA).expect("write schema");
+    dir
+}
+
+#[test]
+fn cli_corpus_dir_environment_variable_loads_overlay() {
+    let dir = overlay_dir();
+    let schema = dir.path().join("schema.yaml");
+    let schema = schema.to_str().expect("utf8 path");
+    let run = |args: &[&str], env: &std::path::Path| {
+        bin()
+            .args(args)
+            .env("DATJIT_CORPUS_DIR", env)
+            .output()
+            .expect("run")
+    };
+
+    assert!(run(&["validate", schema], dir.path()).status.success());
+    let generated = run(&["generate", schema], dir.path());
+    assert!(String::from_utf8_lossy(&generated.stdout).contains("Bluebird"));
+    let listed = run(&["corpus", "list"], dir.path());
+    assert!(String::from_utf8_lossy(&listed.stdout).contains("team.codename"));
+
+    // The flag wins over the environment.
+    let empty = tempfile::tempdir().expect("tempdir");
+    let flag = dir.path().to_str().expect("utf8 path");
+    let overridden = run(&["validate", schema, "--corpus-dir", flag], empty.path());
+    assert!(overridden.status.success());
+    assert!(!run(&["validate", schema], empty.path()).status.success());
+
+    // The MCP server never reads it.
+    let mut child = bin()
+        .arg("mcp")
+        .env("DATJIT_CORPUS_DIR", dir.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn mcp");
+    let call = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": "sample", "arguments": { "semantic": "team.codename" } }
+    });
+    writeln!(child.stdin.take().expect("stdin"), "{call}").expect("write");
+    let out = child.wait_with_output().expect("wait");
+    let resp: Value = serde_json::from_slice(&out.stdout).expect("json");
+    assert_eq!(resp["result"]["isError"], true);
+}
+
+#[test]
+fn cli_installed_corpus_is_used_without_being_named() {
+    let data_home = tempfile::tempdir().expect("tempdir");
+    let installed = data_home.path().join("datjit/corpus/data");
+    let dir = overlay_dir();
+    let schema = dir.path().join("schema.yaml");
+    let schema = schema.to_str().expect("utf8 path");
+    let run = |args: &[&str]| {
+        let mut command = bin();
+        command.args(args).env("XDG_DATA_HOME", data_home.path());
+        command.output().expect("run")
+    };
+
+    // Nothing is installed, which is no reason for a warning.
+    let minimal = fixture("minimal.yaml");
+    let without = run(&["generate", minimal.to_str().expect("utf8 path")]);
+    assert!(without.status.success() && without.stderr.is_empty());
+    assert!(!run(&["validate", schema]).status.success());
+
+    fs::create_dir_all(&installed).expect("mkdir");
+    fs::write(installed.join("team_codename.json"), r#"["Goldfinch"]"#).expect("write");
+    assert!(run(&["validate", schema]).status.success());
+    let stdout = |args: &[&str]| String::from_utf8_lossy(&run(args).stdout).into_owned();
+    assert!(stdout(&["generate", schema]).contains("Goldfinch"));
+    assert!(stdout(&["corpus", "list"]).contains("team.codename"));
+    let info = stdout(&["corpus", "info"]);
+    assert!(info.contains("team_codename.json"), "{info}");
+
+    // A named directory replaces it, even an empty one.
+    let flag = dir.path().to_str().expect("utf8 path");
+    assert!(stdout(&["generate", schema, "--corpus-dir", flag]).contains("Bluebird"));
+    let empty = tempfile::tempdir().expect("tempdir");
+    let empty = empty.path().to_str().expect("utf8 path");
+    assert!(!run(&["validate", schema, "--corpus-dir", empty])
+        .status
+        .success());
+}
+
+#[test]
+fn cli_corpus_update_exits_1_when_sources_fail() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    // Nothing listens on port 1, so every download fails without leaving the machine.
+    let proxy = "http://127.0.0.1:1";
+    let out = bin()
+        .args(["corpus", "update", "--corpus-dir"])
+        .arg(dir.path())
+        .env("HTTP_PROXY", proxy)
+        .env("HTTPS_PROXY", proxy)
+        .env("ALL_PROXY", proxy)
+        .env("http_proxy", proxy)
+        .env("https_proxy", proxy)
+        .env("all_proxy", proxy)
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
+        .env_remove("DATJIT_CORPUS_SOURCE")
+        .env_remove("DATJIT_CORPUS_SOURCES")
+        .output()
+        .expect("run");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("all downloads failed"));
+}
+
+#[test]
+fn cli_closed_stdout_is_a_quiet_exit() {
+    let pm = fixture("project_management.yaml");
+    let pm = pm.to_str().expect("utf8 path");
+    for args in [
+        &["generate", pm][..],
+        &["inspect", pm, "--infer-tools"],
+        &["validate", pm],
+        &["schema", "export", pm],
+        &["corpus", "list"],
+        &["corpus", "info"],
+        &["version"],
+        &["mcp"],
+        &["repl", pm],
+    ] {
+        let mut child = bin()
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn");
+        drop(child.stdout.take());
+        let mut stdin = child.stdin.take().expect("stdin");
+        let input = match args[0] {
+            "mcp" => "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n",
+            "repl" => "generate\nset output -\nhelp\n",
+            _ => "",
+        };
+        // Commands that ignore stdin may already have exited.
+        let _ = stdin.write_all(input.as_bytes());
+        drop(stdin);
+        let out = child.wait_with_output().expect("wait");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stderr = stderr
+            .lines()
+            .filter(|l| !l.starts_with("loaded "))
+            .collect::<String>();
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {stderr}");
+        assert_eq!(stderr, "", "{args:?}");
+    }
+}
+
+#[test]
+fn cli_generate_prints_lint_warnings_once_and_only_to_stderr() {
+    let schema = fixture("json_schema_constraints.yaml");
+    let schema = schema.to_str().unwrap();
+    let stderr = |out: &Output| String::from_utf8_lossy(&out.stderr).into_owned();
+    let expected = stderr(&bin().args(["validate", schema]).output().expect("validate"));
+    assert!(expected.contains("@sensitive"), "{expected}");
+
+    let run = bin().args(["generate", schema]).output().expect("generate");
+    assert_eq!(run.status.code(), Some(0));
+    assert_eq!(stderr(&run), expected);
+    serde_json::from_slice::<Value>(&run.stdout).expect("only data on stdout");
+
+    let plan = bin()
+        .args(["generate", schema, "--dry-run"])
+        .output()
+        .expect("dry run");
+    assert_eq!(plan.status.code(), Some(0));
+    assert_eq!(stderr(&plan), expected);
+    assert!(plan.stdout.starts_with(b"plan: "));
+
+    let repl = run_with_stdin(&["repl", schema], "generate\n");
+    assert_eq!(repl.status.code(), Some(0), "{}", stderr(&repl));
+    assert_eq!(stderr(&repl).matches("@sensitive").count(), 1);
+    serde_json::from_slice::<Value>(&repl.stdout).expect("only data on stdout");
+}
+
+#[test]
+fn cli_repl_script_exits_1_when_a_command_failed() {
+    let out = run_with_stdin(&["repl"], "bogus\nformats\n");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("json"),
+        "later commands still run"
+    );
+}
+
+#[test]
+fn cli_unknown_volume_entity_is_a_usage_error() {
+    let minimal = fixture("minimal.yaml");
+    let out = bin()
+        .args(["generate", minimal.to_str().expect("utf8 path")])
+        .args(["--volume", "Usr=1", "--dry-run"])
+        .output()
+        .expect("run");
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("\"Usr\""));
+}
+
+/// Local OpenAI-compatible endpoint that records the raw requests it gets.
+struct LlmServer {
+    url: String,
+    requests: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl LlmServer {
+    fn start() -> Self {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!("http://{}/v1", listener.local_addr().expect("addr"));
+        let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = requests.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.expect("accept");
+                let request = read_http_request(&mut stream);
+                log.lock().expect("lock").push(request);
+                let body = r#"{"choices":[{"message":{"content":"from-llm"}}]}"#;
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .expect("respond");
+            }
+        });
+        Self { url, requests }
+    }
+
+    fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.requests.lock().expect("lock"))
+    }
+}
+
+fn read_http_request(stream: &mut std::net::TcpStream) -> String {
+    use std::io::{BufRead, BufReader, Read};
+    let mut reader = BufReader::new(stream);
+    let mut head = String::new();
+    while !head.ends_with("\r\n\r\n") {
+        if reader.read_line(&mut head).expect("read head") == 0 {
+            return head;
+        }
+    }
+    let head = head.to_ascii_lowercase();
+    let len = head
+        .lines()
+        .find_map(|l| l.strip_prefix("content-length:"))
+        .map_or(0, |v| v.trim().parse().expect("length"));
+    let mut body = vec![0; len];
+    reader.read_exact(&mut body).expect("read body");
+    head + &String::from_utf8_lossy(&body)
+}
+
+#[test]
+fn cli_llm_key_reaches_only_an_endpoint_chosen_by_the_user() {
+    let schemas = LlmServer::start();
+    let users = LlmServer::start();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let schema = dir.path().join("llm.yaml");
+    fs::write(
+        &schema,
+        format!(
+            "domain: t\nvolume: {{T: 1}}\ngeneration:\n  llm:\n    provider: openai\n    endpoint: {}\n    model: m\nentities:\n  T:\n    id: uuid @primary\n    s: string @llm(\"Write\")\n",
+            schemas.url
+        ),
+    )
+    .expect("write schema");
+    let run = |args: &[&str], endpoint_env: Option<&str>| {
+        let mut cmd = bin();
+        cmd.arg("generate").arg(&schema).args(args);
+        for var in ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"] {
+            cmd.env_remove(var);
+        }
+        cmd.env_remove("DATJIT_LLM_ENDPOINT")
+            .env("DATJIT_LLM_API_KEY", "datjit-secret")
+            .env("OPENAI_API_KEY", "openai-secret");
+        if let Some(url) = endpoint_env {
+            cmd.env("DATJIT_LLM_ENDPOINT", url);
+        }
+        cmd.output().expect("run")
+    };
+    let succeeded = |out: Output| {
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(String::from_utf8_lossy(&out.stdout).contains("from-llm"));
+    };
+
+    succeeded(run(&["--llm-live"], None));
+    let seen = schemas.take();
+    assert_eq!(seen.len(), 1);
+    assert!(!seen[0].contains("secret"), "{}", seen[0]);
+    assert!(users.take().is_empty());
+
+    let flag = ["--llm-live", "--llm-endpoint", users.url.as_str()];
+    for (args, env) in [
+        (&flag[..], None),
+        (&["--llm-live"], Some(users.url.as_str())),
+        (&flag, Some(schemas.url.as_str())),
+    ] {
+        succeeded(run(args, env));
+        let seen = users.take();
+        assert_eq!(seen.len(), 1);
+        assert!(
+            seen[0].contains("authorization: bearer datjit-secret"),
+            "{}",
+            seen[0]
+        );
+        assert!(!seen[0].contains("openai-secret"), "{}", seen[0]);
+        assert!(schemas.take().is_empty());
+    }
+
+    // Offline runs contact nobody, whatever the environment says.
+    assert!(run(&[], Some(users.url.as_str())).status.success());
+    assert!(users.take().is_empty() && schemas.take().is_empty());
+
+    for args in [
+        &["--llm-endpoint", users.url.as_str()][..],
+        &["--llm-live", "--llm-endpoint", "localhost:1"],
+    ] {
+        assert_eq!(run(args, None).status.code(), Some(2), "{args:?}");
+    }
+
+    // An unset shell variable must not turn the path into the host.
+    for url in ["http://", "http:///v1", "https://:8080/v1", "/", "http:/v1"] {
+        let flag = run(&["--llm-live", "--llm-endpoint", url], None);
+        let env = run(&["--llm-live"], Some(url));
+        for (out, name) in [(flag, "--llm-endpoint"), (env, "DATJIT_LLM_ENDPOINT")] {
+            assert_eq!(out.status.code(), Some(2), "{name} {url}");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(stderr.contains(name) && stderr.contains("host"), "{stderr}");
+        }
+    }
+    assert!(users.take().is_empty() && schemas.take().is_empty());
+}
+
+#[test]
+fn cli_validate_names_broken_overlay_files() {
+    let dir = overlay_dir();
+    fs::write(dir.path().join("data/team_motto.json"), "[\"cut off").expect("write overlay");
+    let out = bin()
+        .arg("validate")
+        .arg(dir.path().join("schema.yaml"))
+        .arg("--corpus-dir")
+        .arg(dir.path())
+        .output()
+        .expect("run");
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("team_motto.json"), "{stderr}");
+}
+
+#[test]
+fn cli_missing_corpus_dir_is_not_ignored() {
+    let minimal = fixture("minimal.yaml");
+    let minimal = minimal.to_str().expect("utf8 path");
+    for args in [
+        &["generate", minimal][..],
+        &["validate", minimal],
+        &["repl"],
+        &["corpus", "list"],
+    ] {
+        let run = |cmd: &mut Command| cmd.args(args).stdin(Stdio::null()).output().expect("run");
+        let mut with_flag = bin();
+        with_flag.args(args).args(["--corpus-dir", "/no/such/dir"]);
+        let flag = with_flag.stdin(Stdio::null()).output().expect("run");
+        assert_eq!(flag.status.code(), Some(1), "{args:?}");
+        let env = run(bin().env("DATJIT_CORPUS_DIR", "/no/such/dir"));
+        assert!(env.status.success(), "{args:?}");
+        assert!(String::from_utf8_lossy(&env.stderr).contains("/no/such/dir"));
+    }
 }

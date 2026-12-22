@@ -11,7 +11,9 @@
       ],
       "attributes": {
         "Render process preview user": false,
-        "Process online batch public": null,
+        "Process online batch public": {
+          "k0": null
+        },
         "Storage trace field submit": {
           "k0": [
             0.15376900651258218
@@ -140,7 +142,9 @@
       "metadata": 857,
       "samples": [
         933,
-        null,
+        {
+          "k0": null
+        },
         [
           {
             "k0": "v225"
@@ -181,7 +185,9 @@
       "metadata": 518,
       "samples": [
         20,
-        null,
+        {
+          "k0": null
+        },
         [
           0.7249728228624849,
           true,
@@ -258,7 +264,9 @@
           }
         ],
         false,
-        null
+        {
+          "k0": null
+        }
       ],
       "attributes": {
         "Preview master patch media": true,
@@ -346,8 +354,12 @@
       "metadata": "v735",
       "samples": [
         false,
-        null,
-        null,
+        {
+          "k0": null
+        },
+        {
+          "k0": null
+        },
         [
           {
             "k0": 0.7821769096745281,
@@ -389,7 +401,9 @@
           }
         }
       },
-      "extra": null
+      "extra": {
+        "k0": null
+      }
     },
     {
       "id": "293b196c-7758-4275-a3b5-062867aacd82",
@@ -404,7 +418,9 @@
         "v235"
       ],
       "samples": [
-        null,
+        {
+          "k0": null
+        },
         true,
         {
           "k0": {
@@ -421,7 +437,9 @@
         }
       ],
       "attributes": {
-        "Alert preview email file email": null,
+        "Alert preview email file email": {
+          "k0": null
+        },
         "Script system internal session": {
           "k0": null
         },
@@ -527,7 +545,9 @@
         "Support event record queue": 600,
         "Policy object link request": false
       },
-      "extra": null
+      "extra": {
+        "k0": null
+      }
     },
     {
       "id": "dbe36f1e-796d-47a1-bdfb-589b83653b0e",
@@ -578,7 +598,9 @@
           "k1": false
         },
         "Region policy resource key": 0.4393012855237154,
-        "Manual product transfer record": null
+        "Manual product transfer record": {
+          "k0": null
+        }
       },
       "extra": {
         "k0": null,

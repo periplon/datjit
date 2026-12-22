@@ -8,30 +8,18 @@
 use chrono::{NaiveTime, Timelike};
 use indexmap::IndexMap;
 
-use datjit_core::model::decorator::Decorator;
-use datjit_core::model::entity::{Entity, Field};
+use datjit_core::model::entity::Field;
 use datjit_core::types::{PrimitiveType, TypeExpr};
 use datjit_core::value::Value;
 
 use crate::passes::{format_datetime_rfc3339_utc, parse_temporal_utc, value_display};
-
-/// Report whether `field` selects text rendering (`@render` or `@render(text)`).
-pub fn is_render_text(field: &Field) -> bool {
-    field.decorators.iter().any(|d| match d {
-        Decorator::Render { mode } => mode.is_empty() || mode == "text",
-        Decorator::Custom { name, raw_args } if name == "render" => {
-            raw_args.is_empty() || raw_args[0] == "text"
-        }
-        _ => false,
-    })
-}
 
 /// Convert a single value to canonical [`Value::String`] when `field` carries `@render(text)`.
 ///
 /// Unwraps [`Value::Ref`] before rendering. Null and already-string values pass through
 /// unchanged. Consumes zero RNG draws.
 pub fn apply_render_text_value(val: Value, field: &Field) -> Value {
-    if !is_render_text(field) {
+    if !field.is_render_text() {
         return val;
     }
     let unwrapped = val.unwrap_ref();
@@ -77,19 +65,63 @@ pub fn render_value_text(v: &Value, ty: &TypeExpr) -> String {
                 .map(|(dt, _)| format_datetime_rfc3339_utc(dt))
                 .unwrap_or_else(|| s.clone()),
         },
-        other => value_display(other),
+        bytes @ Value::Bytes(_) => bytes.to_output_string(),
+        // Compound values read as compact JSON, as in CSV output.
+        other => json_text(other),
     }
 }
 
-/// Apply `@render(text)` across all fields of `entity` in `row`. Consumes zero RNG draws.
-pub fn apply_render_text_row(entity: &Entity, row: &mut IndexMap<String, Value>) {
-    for (fname, field) in &entity.fields {
-        if !is_render_text(field) {
-            continue;
+/// Compact JSON text of `v`, with byte strings as hex.
+fn json_text(v: &Value) -> String {
+    match v.unwrap_ref() {
+        Value::Null => "null".to_string(),
+        Value::Float(f) if !f.is_finite() => "null".to_string(),
+        scalar @ (Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Decimal(_)) => {
+            value_display(scalar)
         }
-        if let Some(val) = row.get(fname).cloned() {
-            row.insert(fname.clone(), apply_render_text_value(val, field));
+        Value::List(items) | Value::Tuple(items) => {
+            let parts: Vec<String> = items.iter().map(json_text).collect();
+            format!("[{}]", parts.join(","))
         }
+        Value::Map(pairs) => {
+            let parts: Vec<String> = pairs
+                .iter()
+                .map(|(k, val)| format!("{}:{}", json_string(k), json_text(val)))
+                .collect();
+            format!("{{{}}}", parts.join(","))
+        }
+        other => json_string(&render_value_text(
+            other,
+            &TypeExpr::Primitive(PrimitiveType::Any),
+        )),
+    }
+}
+
+fn json_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c < ' ' => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Apply the `@render(text)` of `field`, if any, to its value in `row`. Consumes zero RNG draws.
+pub fn apply_render_text(field: &Field, row: &mut IndexMap<String, Value>) {
+    if !field.is_render_text() {
+        return;
+    }
+    if let Some(val) = row.get_mut(&field.name) {
+        *val = apply_render_text_value(std::mem::replace(val, Value::Null), field);
     }
 }
 
@@ -185,7 +217,9 @@ mod tests {
         row.insert("opt_null".into(), Value::Null);
         row.insert("untouched".into(), Value::Int(7));
 
-        apply_render_text_row(&entity, &mut row);
+        for field in entity.fields.values() {
+            apply_render_text(field, &mut row);
+        }
 
         assert_eq!(row["amount"], Value::String("1250".into()));
         assert_eq!(row["price"], Value::String("19.90".into()));
@@ -200,5 +234,36 @@ mod tests {
         );
         assert_eq!(row["opt_null"], Value::Null);
         assert_eq!(row["untouched"], Value::Int(7));
+    }
+
+    #[test]
+    fn test_render_text_of_bytes_and_compound_values() {
+        let field = Field::new("v", TypeExpr::Primitive(PrimitiveType::Any)).with_decorators(vec![
+            Decorator::Render {
+                mode: "text".into(),
+            },
+        ]);
+        let render = |v: Value| match apply_render_text_value(v, &field) {
+            Value::String(s) => s,
+            other => panic!("expected String, got {other:?}"),
+        };
+
+        assert_eq!(render(Value::Bytes(vec![73, 117, 0])), "497500");
+        assert_eq!(
+            render(Value::List(vec![
+                Value::Int(1),
+                Value::String("a \"b\"\n".into()),
+                Value::Null,
+                Value::Date("2026-01-15".into()),
+                Value::Bytes(vec![255]),
+            ])),
+            r#"[1,"a \"b\"\n",null,"2026-01-15","ff"]"#
+        );
+        assert_eq!(
+            render(Value::Map(
+                vec![("k".into(), Value::Bool(true))].into_iter().collect()
+            )),
+            r#"{"k":true}"#
+        );
     }
 }

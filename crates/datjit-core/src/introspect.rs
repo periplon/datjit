@@ -7,10 +7,14 @@ use std::fmt;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
-use crate::model::{DdlDocument, Entity, EnumDef, Rule, RuleModifier, VolumeSpec};
+use crate::expr::render_expr;
+use crate::model::{
+    DdlDocument, Entity, EnumDef, Field, Index, IndexSource, Rule, RuleExpression, RuleModifier,
+    VolumeSpec,
+};
 use crate::plan;
-use crate::render::{render_decorators, render_type, render_volume};
-use crate::types::{CompoundType, ReferenceType, TypeExpr};
+use crate::render::{render_decorators, render_field_type, render_volume, render_word};
+use crate::types::TypeExpr;
 
 /// Default per-entity row volume when neither the document nor runtime options
 /// specify one. Re-exported from [`plan::DEFAULT_ENTITY_VOLUME`] as the single
@@ -27,6 +31,9 @@ pub struct SchemaSummary {
     pub locale: String,
     /// Entities in document order.
     pub entities: Vec<SchemaEntitySummary>,
+    /// Reusable `types:` in document order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub types: Vec<SchemaEntitySummary>,
     /// Enums sorted by name.
     pub enums: Vec<EnumSummary>,
     /// Canonical rule strings in document order.
@@ -41,6 +48,12 @@ pub struct SchemaEntitySummary {
     pub name: String,
     /// Fields in declaration order.
     pub fields: Vec<FieldSummary>,
+    /// `_meta` decorators and `_coherence` groups.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub meta: Vec<String>,
+    /// Indexes declared in `_indexes`; inferred ones follow from the fields.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub indexes: Vec<String>,
 }
 
 /// Canonical field signature.
@@ -58,6 +71,9 @@ pub struct FieldSummary {
 pub struct EnumSummary {
     pub name: String,
     pub variants: Vec<String>,
+    /// `value=weight` for each weighted variant.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub weights: Vec<String>,
 }
 
 /// Canonical entity volume signature.
@@ -181,22 +197,31 @@ pub fn build_schema_summary(
         .map(String::from)
         .unwrap_or_else(|| doc.locale.clone());
 
-    let mut entities = Vec::with_capacity(doc.entities.len());
-    for (name, ent) in &doc.entities {
-        let fields = ent
-            .fields
-            .iter()
-            .map(|(fname, f)| FieldSummary {
-                name: fname.clone(),
-                field_type: render_type(&f.type_expr),
-                decorators: render_decorators(&f.decorators),
-            })
-            .collect();
-        entities.push(SchemaEntitySummary {
+    let entities = doc
+        .entities
+        .iter()
+        .map(|(name, ent)| SchemaEntitySummary {
             name: name.clone(),
-            fields,
-        });
-    }
+            fields: summarize_fields(&ent.fields),
+            meta: summarize_meta(ent),
+            indexes: ent
+                .indexes
+                .iter()
+                .filter(|index| index.source == IndexSource::Manual)
+                .map(render_index)
+                .collect(),
+        })
+        .collect();
+    let types = doc
+        .types
+        .iter()
+        .map(|(name, typedef)| SchemaEntitySummary {
+            name: name.clone(),
+            fields: summarize_fields(&typedef.fields),
+            meta: Vec::new(),
+            indexes: Vec::new(),
+        })
+        .collect();
 
     let mut enums: Vec<EnumSummary> = doc
         .enums
@@ -204,6 +229,11 @@ pub fn build_schema_summary(
         .map(|(name, def)| EnumSummary {
             name: name.clone(),
             variants: def.variants.iter().map(|v| v.value.clone()).collect(),
+            weights: def
+                .variants
+                .iter()
+                .filter_map(|v| v.weight.map(|w| format!("{}={w}", render_word(&v.value))))
+                .collect(),
         })
         .collect();
     enums.sort_by(|a, b| a.name.cmp(&b.name));
@@ -228,22 +258,81 @@ pub fn build_schema_summary(
         version: doc.version.clone(),
         locale,
         entities,
+        types,
         enums,
         rules,
         volumes,
     }
 }
 
+fn summarize_fields(fields: &IndexMap<String, Field>) -> Vec<FieldSummary> {
+    fields
+        .iter()
+        .map(|(name, field)| FieldSummary {
+            name: name.clone(),
+            field_type: render_field_type(field),
+            decorators: render_decorators(&field.decorators),
+        })
+        .collect()
+}
+
+fn summarize_meta(entity: &Entity) -> Vec<String> {
+    let groups = entity
+        .coherence_groups
+        .iter()
+        .map(|(group, members)| format!("coherence {group}: {}", members.join(", ")));
+    render_decorators(&entity.meta)
+        .into_iter()
+        .chain(groups)
+        .collect()
+}
+
+fn render_index(index: &Index) -> String {
+    let mut out = format!("{}({})", index.name, index.fields.join(", "));
+    if index.unique {
+        out.push_str(" unique");
+    }
+    if let Some(method) = &index.method {
+        out.push_str(&format!(" method {method}"));
+    }
+    if let Some(condition) = &index.where_clause {
+        out.push_str(&format!(" where {condition}"));
+    }
+    out
+}
+
 fn canonical_rule_string(rule: &Rule) -> String {
-    let body = rule
-        .expr_string()
-        .unwrap_or_else(|| "cross_row".to_string());
-    let suffix = match rule.modifier {
-        RuleModifier::Probability(_) => "@prob",
-        RuleModifier::Warn => "@warn",
-        RuleModifier::Strict => "@strict",
-    };
-    format!("{body} {suffix}")
+    if let RuleExpression::CrossRow {
+        entity,
+        group_by,
+        check,
+        on_violation,
+        probability,
+    } = &rule.expression
+    {
+        let mut out = format!("cross_row {entity}");
+        if let Some(group) = group_by {
+            out.push_str(&format!(" group_by {group}"));
+        }
+        out.push_str(&format!(" check {}", render_expr(check)));
+        for (target, value) in on_violation.iter().flat_map(|v| &v.set_fields) {
+            out.push_str(&format!(
+                " set {} = {}",
+                target.to_dotted(),
+                render_expr(value)
+            ));
+        }
+        if let Some(p) = probability {
+            out.push_str(&format!(" @probability({p})"));
+        }
+        return out;
+    }
+    let body = rule.expr_string().unwrap_or_default();
+    match rule.modifier {
+        RuleModifier::Probability(p) => format!("{body} @probability({p})"),
+        RuleModifier::Warn => format!("{body} @warn"),
+        RuleModifier::Strict => format!("{body} @strict"),
+    }
 }
 
 fn resolve_volume_plan(
@@ -271,7 +360,10 @@ pub fn build_dependency_graph(doc: &DdlDocument) -> DependencyGraph {
     let mut edges = Vec::new();
     for (from, ent) in &doc.entities {
         for (fname, field) in &ent.fields {
-            for edge in field_edges(from, fname, &field.type_expr) {
+            if field.inverse_field.is_some() {
+                continue; // the edge is the reference on the other entity
+            }
+            for edge in field_edges(doc, from, fname, &field.type_expr) {
                 if edge.kind == EdgeKind::SelfRef || known.contains(edge.to.as_str()) {
                     edges.push(edge);
                 }
@@ -286,13 +378,8 @@ pub fn build_dependency_graph(doc: &DdlDocument) -> DependencyGraph {
     }
 }
 
-struct ExtractedRef<'a> {
-    target: &'a str,
-    many_to_many: bool,
-}
-
-fn field_edges(from: &str, field: &str, ty: &TypeExpr) -> Vec<DepEdge> {
-    let refs = collect_ordered_refs(ty);
+fn field_edges(doc: &DdlDocument, from: &str, field: &str, ty: &TypeExpr) -> Vec<DepEdge> {
+    let refs = plan::type_refs(doc, ty);
     let distinct_targets: HashSet<&str> = refs.iter().map(|r| r.target).collect();
     let polymorphic = distinct_targets.len() >= 2;
 
@@ -322,62 +409,11 @@ fn field_edges(from: &str, field: &str, ty: &TypeExpr) -> Vec<DepEdge> {
         .collect()
 }
 
-fn collect_ordered_refs(ty: &TypeExpr) -> Vec<ExtractedRef<'_>> {
-    let mut out = Vec::new();
-    collect_ordered_refs_into(ty, &mut out);
-    out
-}
-
-fn collect_ordered_refs_into<'a>(ty: &'a TypeExpr, out: &mut Vec<ExtractedRef<'a>>) {
-    match ty {
-        TypeExpr::Reference(ref_type) => match ref_type {
-            ReferenceType::BelongsTo { target, .. } | ReferenceType::HasMany { target, .. } => {
-                out.push(ExtractedRef {
-                    target: target.as_str(),
-                    many_to_many: false,
-                });
-            }
-            ReferenceType::ManyToMany { target, .. } => {
-                out.push(ExtractedRef {
-                    target: target.as_str(),
-                    many_to_many: true,
-                });
-            }
-            ReferenceType::SelfRef { .. } => {
-                out.push(ExtractedRef {
-                    target: "self",
-                    many_to_many: false,
-                });
-            }
-            ReferenceType::Polymorphic { targets } => {
-                for t in targets {
-                    out.push(ExtractedRef {
-                        target: t.as_str(),
-                        many_to_many: false,
-                    });
-                }
-            }
-        },
-        TypeExpr::Compound(c) => match c {
-            CompoundType::List(inner) | CompoundType::Nullable(inner) => {
-                collect_ordered_refs_into(inner, out);
-            }
-            CompoundType::Map(k, v) => {
-                collect_ordered_refs_into(k, out);
-                collect_ordered_refs_into(v, out);
-            }
-            CompoundType::Tuple(elems) | CompoundType::Union(elems) => {
-                for e in elems {
-                    collect_ordered_refs_into(e, out);
-                }
-            }
-        },
-        _ => {}
-    }
-}
-
 /// Compare two [`SchemaSummary`] snapshots and classify every change as
-/// breaking or compatible across all 13 change kinds.
+/// breaking or compatible.
+///
+/// Entries of `types:` are compared like entities and located as `types.<Name>`. Changes
+/// to metadata (version, locale, `_meta`, indexes, enum weights) are never breaking.
 pub fn diff_schema_summaries(prev: &SchemaSummary, next: &SchemaSummary) -> SchemaDiff {
     let mut changes = Vec::new();
 
@@ -392,7 +428,22 @@ pub fn diff_schema_summaries(prev: &SchemaSummary, next: &SchemaSummary) -> Sche
         });
     }
 
-    diff_entities(prev, next, &mut changes);
+    diff_metadata(
+        "version-changed",
+        None,
+        prev.version.as_deref().unwrap_or_default(),
+        next.version.as_deref().unwrap_or_default(),
+        &mut changes,
+    );
+    diff_metadata(
+        "locale-changed",
+        None,
+        &prev.locale,
+        &next.locale,
+        &mut changes,
+    );
+    diff_entities("", &prev.entities, &next.entities, &mut changes);
+    diff_entities("types.", &prev.types, &next.types, &mut changes);
     diff_enums(prev, next, &mut changes);
     diff_volumes(prev, next, &mut changes);
     diff_rules(prev, next, &mut changes);
@@ -400,17 +451,44 @@ pub fn diff_schema_summaries(prev: &SchemaSummary, next: &SchemaSummary) -> Sche
     SchemaDiff { changes }
 }
 
-fn diff_entities(prev: &SchemaSummary, next: &SchemaSummary, changes: &mut Vec<SchemaChange>) {
-    let old_ents: HashMap<&str, &SchemaEntitySummary> =
-        prev.entities.iter().map(|e| (e.name.as_str(), e)).collect();
-    let new_ents: HashMap<&str, &SchemaEntitySummary> =
-        next.entities.iter().map(|e| (e.name.as_str(), e)).collect();
+/// Record a non-breaking change unless `old` and `new` are the same text.
+fn diff_metadata(
+    kind: &str,
+    entity: Option<&str>,
+    old: &str,
+    new: &str,
+    changes: &mut Vec<SchemaChange>,
+) {
+    if old != new {
+        let shown = |text: &str| (!text.is_empty()).then(|| text.to_string());
+        changes.push(SchemaChange {
+            kind: kind.into(),
+            entity: entity.map(String::from),
+            field: None,
+            old: shown(old),
+            new: shown(new),
+            breaking: false,
+        });
+    }
+}
 
-    for e in &prev.entities {
+/// Compare entities or reusable types; `prefix` is put before their names in the changes.
+fn diff_entities(
+    prefix: &str,
+    prev: &[SchemaEntitySummary],
+    next: &[SchemaEntitySummary],
+    changes: &mut Vec<SchemaChange>,
+) {
+    let old_ents: HashMap<&str, &SchemaEntitySummary> =
+        prev.iter().map(|e| (e.name.as_str(), e)).collect();
+    let new_ents: HashMap<&str, &SchemaEntitySummary> =
+        next.iter().map(|e| (e.name.as_str(), e)).collect();
+
+    for e in prev {
         if !new_ents.contains_key(e.name.as_str()) {
             changes.push(SchemaChange {
                 kind: "entity-removed".into(),
-                entity: Some(e.name.clone()),
+                entity: Some(format!("{prefix}{}", e.name)),
                 field: None,
                 old: None,
                 new: None,
@@ -419,11 +497,12 @@ fn diff_entities(prev: &SchemaSummary, next: &SchemaSummary, changes: &mut Vec<S
         }
     }
 
-    for e in &next.entities {
+    for e in next {
+        let location = format!("{prefix}{}", e.name);
         let Some(old_ent) = old_ents.get(e.name.as_str()) else {
             changes.push(SchemaChange {
                 kind: "entity-added".into(),
-                entity: Some(e.name.clone()),
+                entity: Some(location),
                 field: None,
                 old: None,
                 new: None,
@@ -431,7 +510,21 @@ fn diff_entities(prev: &SchemaSummary, next: &SchemaSummary, changes: &mut Vec<S
             });
             continue;
         };
-        diff_fields(&e.name, old_ent, e, changes);
+        diff_fields(&location, old_ent, e, changes);
+        diff_metadata(
+            "entity-meta-changed",
+            Some(&location),
+            &old_ent.meta.join(" "),
+            &e.meta.join(" "),
+            changes,
+        );
+        diff_metadata(
+            "indexes-changed",
+            Some(&location),
+            &old_ent.indexes.join("; "),
+            &e.indexes.join("; "),
+            changes,
+        );
     }
 }
 
@@ -551,6 +644,13 @@ fn diff_enums(prev: &SchemaSummary, next: &SchemaSummary, changes: &mut Vec<Sche
                 breaking: removes_variant,
             });
         }
+        diff_metadata(
+            "enum-weights-changed",
+            Some(&e.name),
+            &old_e.weights.join(", "),
+            &e.weights.join(", "),
+            changes,
+        );
     }
 }
 
@@ -634,7 +734,10 @@ pub fn inspect_document(
         .map(|(name, ent)| EntityInspection {
             name: name.clone(),
             field_count: ent.fields.len(),
-            dependencies: entity_dependencies(ent, name),
+            dependencies: plan::entity_dependencies(doc, ent)
+                .into_iter()
+                .map(String::from)
+                .collect(),
             volume_plan: resolve_volume_plan(name, doc, volume_overrides),
         })
         .collect();
@@ -650,13 +753,6 @@ pub fn inspect_document(
         enums,
         rules,
     }
-}
-
-fn entity_dependencies(ent: &Entity, self_name: &str) -> Vec<String> {
-    let refs = plan::collect_refs(&ent.fields);
-    refs.into_iter()
-        .filter(|t| t != "self" && t != self_name)
-        .collect()
 }
 
 /// Format a [`DependencyGraph`] as human-readable text.
@@ -815,8 +911,8 @@ fn change_detail(c: &SchemaChange) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Decorator, Field, RuleExpression};
-    use crate::types::PrimitiveType;
+    use crate::model::Decorator;
+    use crate::types::{PrimitiveType, ReferenceType};
 
     fn sample_doc() -> DdlDocument {
         let mut doc = DdlDocument::new("shop");
@@ -932,6 +1028,84 @@ mod tests {
         let text = format_diff_text(&diff);
         assert!(text.contains("[breaking] domain-changed (shop -> shop_v2)"));
         assert!(text.contains("[ok] volume-changed User (25 -> 100)"));
+    }
+
+    #[test]
+    fn test_diff_sees_metadata_types_and_rule_details() {
+        use crate::model::TypeDef;
+
+        let mut base = sample_doc();
+        let name = "Address".to_string();
+        let city = Field::new("city", TypeExpr::Primitive(PrimitiveType::String(None)));
+        let fields = IndexMap::from([("city".to_string(), city)]);
+        base.types.insert(name.clone(), TypeDef { name, fields });
+        let rule = |p| Rule {
+            expression: RuleExpression::Expr("User.id != null".into()),
+            modifier: RuleModifier::Probability(p),
+            message: None,
+            raw_expr: None,
+        };
+        base.rules = vec![rule(0.5)];
+
+        type Edit = fn(&mut DdlDocument);
+        let cases: [(&str, Option<&str>, bool, Edit); 8] = [
+            ("version-changed", None, false, |d| {
+                d.version = Some("2".into())
+            }),
+            ("locale-changed", None, false, |d| d.locale = "de-DE".into()),
+            ("entity-meta-changed", Some("User"), false, |d| {
+                d.entities["User"].meta.push(Decorator::Timestamps)
+            }),
+            ("entity-meta-changed", Some("User"), false, |d| {
+                let group = vec!["id".into(), "email".into()];
+                d.entities["User"]
+                    .coherence_groups
+                    .insert("g".into(), group);
+            }),
+            ("indexes-changed", Some("User"), false, |d| {
+                d.entities["User"].indexes.push(Index {
+                    name: "by_id".into(),
+                    fields: vec!["id".into()],
+                    unique: false,
+                    where_clause: None,
+                    method: None,
+                    source: IndexSource::Manual,
+                })
+            }),
+            ("enum-weights-changed", Some("Status"), false, |d| {
+                d.enums["Status"].variants[0].weight = Some(2.0)
+            }),
+            ("field-removed", Some("types.Address"), true, |d| {
+                d.types["Address"].fields.clear()
+            }),
+            ("rule-removed", None, true, |d| {
+                d.rules[0].modifier = RuleModifier::Probability(0.9)
+            }),
+        ];
+        for (kind, entity, breaking, edit) in cases {
+            let mut doc = base.clone();
+            edit(&mut doc);
+            let diff = diff_schema_summaries(
+                &build_schema_summary(&base, None, None),
+                &build_schema_summary(&doc, None, None),
+            );
+            let change = &diff.changes[0];
+            assert_eq!(change.kind, kind);
+            assert_eq!(change.entity.as_deref(), entity, "{kind}");
+            assert_eq!(diff.is_breaking(), breaking, "{kind}");
+        }
+    }
+
+    #[test]
+    fn test_values_that_contain_separators_are_told_apart() {
+        let summary = |values: Vec<&str>| {
+            let mut doc = sample_doc();
+            let values = values.into_iter().map(String::from).collect();
+            doc.entities["User"].fields["id"].decorators = vec![Decorator::Values(values)];
+            build_schema_summary(&doc, None, None)
+        };
+        let diff = diff_schema_summaries(&summary(vec!["a, b"]), &summary(vec!["a", "b"]));
+        assert_eq!(diff.changes.len(), 1);
     }
 
     #[test]

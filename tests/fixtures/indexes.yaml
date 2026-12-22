@@ -26,5 +26,5 @@ entities:
         unique: true
       by_org_recent:
         fields: [org, created_at]
-        where: "deleted_at IS NULL"
+        where: "created_at IS NOT NULL"
         method: btree

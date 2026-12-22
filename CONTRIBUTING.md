@@ -6,7 +6,7 @@ to follow.
 
 ## Prerequisites
 
-- **Rust toolchain**: MSRV is **Rust `1.87`** (edition `2021`, see [`Cargo.toml`](Cargo.toml)),
+- **Rust toolchain**: MSRV is **Rust `1.100`** (edition `2021`, see [`Cargo.toml`](Cargo.toml)),
   with `rustfmt` and `clippy` components installed.
 - **[`just`](https://github.com/casey/just)** (optional but recommended) for running
   workspace tasks defined in [`justfile`](justfile).
@@ -26,7 +26,7 @@ datjit-core        Domain model, value types, pure domain logic, errors, and por
   ├── datjit-corpus      Embedded & overlay corpus registry + remote source updater
   ├── datjit-generator   Seeded ChaCha8Rng generation engine & passes
   ├── datjit-output      Format writers (JSON, CSV, SQL, YAML, NDJSON)
-  └── datjit-llm         Optional live OpenAI-compatible HTTP provider & cache
+  └── datjit-llm         Optional live OpenAI-compatible HTTP provider
         ▲
         └── datjit       Public facade (DatjitService), helpers, and DatjitRuntime
               ▲
@@ -68,14 +68,25 @@ This runs:
 2. `cargo clippy --workspace --all-targets --all-features -- -D warnings`
 3. `cargo test --workspace --all-features`
 
+The `dev` profile compiles `datjit-core` and `datjit-generator` with `opt-level = 2`
+(see [`Cargo.toml`](Cargo.toml)). Without it, the tests that bring the MCP server to its work
+limit are slow.
+
 Additional useful targets:
 
 ```bash
-just test-golden     # Run the 33-snapshot golden JSON regression suite
+just test-golden     # Run the 34-snapshot golden JSON regression suite
 just update-golden   # Intentionally refresh golden snapshots (UPDATE_GOLDENS=1)
-just verify          # Run all 16 Verus formal proof modules (385 obligations)
+just verify          # Run all 16 Verus formal proof modules (427 obligations)
 just ci-full         # fmt-check + lint + test + Verus verification
 just cover           # Line coverage via cargo-llvm-cov (when installed)
+```
+
+The property tests in `crates/datjit-generator/tests/repair_property_test.rs` generate random
+schemas with rules that have a solution. After a change to row repair, run them longer:
+
+```bash
+REPAIR_CASES=20000 cargo test --release -p datjit-generator --test repair_property_test -- --nocapture
 ```
 
 ## Golden Snapshots

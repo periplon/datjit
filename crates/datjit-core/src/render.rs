@@ -1,8 +1,8 @@
 //! Pure canonical rendering of types, decorators, and volume specs back to DDL strings.
 
-use crate::expr::{escape_quoted_string, render_expr};
+use crate::expr::{escape_quoted_string, render_expr, render_float};
 use crate::model::{
-    BoundTarget, CountSpec, Decorator, Distribution, LiteralValue, PatternKind, RangeValue,
+    BoundTarget, CountSpec, Decorator, Distribution, Field, LiteralValue, PatternKind, RangeValue,
     VolumeSpec,
 };
 use crate::types::{CompoundType, EnumRef, PrimitiveType, ReferenceType, SemanticType, TypeExpr};
@@ -12,7 +12,7 @@ pub fn render_type(ty: &TypeExpr) -> String {
     match ty {
         TypeExpr::Primitive(p) => render_primitive(p),
         TypeExpr::Semantic(st) => render_semantic(st),
-        TypeExpr::Enum(EnumRef::Inline(vals)) => format!("enum({})", vals.join(", ")),
+        TypeExpr::Enum(EnumRef::Inline(vals)) => format!("enum({})", render_words(vals)),
         TypeExpr::Enum(EnumRef::Named(name)) | TypeExpr::Named(name) => name.clone(),
         TypeExpr::Reference(r) => render_reference(r),
         TypeExpr::Compound(c) => match c {
@@ -31,6 +31,52 @@ pub fn render_type(ty: &TypeExpr) -> String {
                 parts.join(" | ")
             }
         },
+    }
+}
+
+/// Render a bare word, quoted when its text would otherwise read as something else.
+pub(crate) fn render_word(word: &str) -> String {
+    let is_plain = !word.is_empty()
+        && word.trim().len() == word.len()
+        && !word.contains([
+            ',', '"', '\'', '(', ')', '[', ']', '{', '}', '=', ':', '\\', '\n',
+        ]);
+    if is_plain {
+        word.to_string()
+    } else {
+        format!("\"{}\"", escape_quoted_string(word))
+    }
+}
+
+/// Escape the double quotes of a pattern. All other escapes belong to the pattern itself.
+fn escape_pattern(pattern: &str) -> String {
+    let mut out = String::with_capacity(pattern.len());
+    let mut chars = pattern.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.extend([c].into_iter().chain(chars.next())),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn render_words(words: &[String]) -> String {
+    let words: Vec<String> = words.iter().map(|w| render_word(w)).collect();
+    words.join(", ")
+}
+
+/// Render the type of `field` as written: a reverse has-many is `[Post]` or `[Post.author]`,
+/// not `->[Post]`.
+pub fn render_field_type(field: &Field) -> String {
+    let rendered = render_type(&field.type_expr);
+    match (&field.inverse_field, rendered.strip_prefix("->")) {
+        (Some(inverse), Some(list)) if field.is_inverse_named => {
+            list.replacen(']', &format!(".{inverse}]"), 1)
+        }
+        (Some(_), Some(list)) => list.to_string(),
+        _ => rendered,
     }
 }
 
@@ -168,9 +214,9 @@ pub fn render_decorator(dec: &Decorator) -> String {
             }
         }
         Decorator::Pattern(PatternKind::Regex(s) | PatternKind::Template(s)) => {
-            format!("@pattern(\"{}\")", escape_quoted_string(s))
+            format!("@pattern(\"{}\")", escape_pattern(s))
         }
-        Decorator::Values(vals) => format!("@values({})", vals.join(", ")),
+        Decorator::Values(vals) => format!("@values({})", render_words(vals)),
         Decorator::MultipleOf(step) => format!("@multiple_of({step})"),
         Decorator::UniqueItems => "@unique_items".into(),
         Decorator::NotEmpty => "@not_empty".into(),
@@ -198,10 +244,10 @@ pub fn render_decorator(dec: &Decorator) -> String {
         } => {
             let mut parts = vec![source_field.clone()];
             for (k, v) in entries {
-                parts.push(format!("{k}={v}"));
+                parts.push(format!("{}={}", render_word(k), render_word(v)));
             }
             if let Some(def) = default {
-                parts.push(format!("default={def}"));
+                parts.push(format!("default={}", render_word(def)));
             }
             format!("@map({})", parts.join(", "))
         }
@@ -239,7 +285,7 @@ pub fn render_decorator(dec: &Decorator) -> String {
         Decorator::Chain { transitions, start } => {
             let escaped = escape_quoted_string(transitions);
             match start {
-                Some(s) => format!("@chain(\"{escaped}\", start={s})"),
+                Some(s) => format!("@chain(\"{escaped}\", start={})", render_word(s)),
                 None => format!("@chain(\"{escaped}\")"),
             }
         }
@@ -291,14 +337,14 @@ pub fn render_decorator(dec: &Decorator) -> String {
         Decorator::Timestamps => "@timestamps".into(),
         Decorator::Versioned => "@versioned".into(),
         Decorator::Cacheable(ttl) => format!("@cacheable({ttl})"),
-        Decorator::Domain(d) => format!("@domain({d})"),
-        Decorator::Locale(l) => format!("@locale({l})"),
+        Decorator::Domain(d) => format!("@domain({})", render_word(d)),
+        Decorator::Locale(l) => format!("@locale({})", render_word(l)),
         Decorator::DependentRequired(fields) => {
             format!("@dependent_required({})", fields.join(", "))
         }
         Decorator::Deprecated => "@deprecated".into(),
         Decorator::WriteOnly => "@write_only".into(),
-        Decorator::Examples(vals) => format!("@examples({})", vals.join(", ")),
+        Decorator::Examples(vals) => format!("@examples({})", render_words(vals)),
         Decorator::DefaultChain {
             sources,
             when,
@@ -337,7 +383,7 @@ pub fn render_decorator(dec: &Decorator) -> String {
 
 fn push_llm_overrides(parts: &mut Vec<String>, overrides: &crate::model::LlmOverrides) {
     if let Some(m) = &overrides.model {
-        parts.push(format!("model={m}"));
+        parts.push(format!("model={}", render_word(m)));
     }
     if let Some(t) = overrides.temperature {
         parts.push(format!("temperature={t}"));
@@ -366,21 +412,21 @@ fn render_bound_target(target: &BoundTarget) -> String {
     }
 }
 
-fn render_range_val(v: &RangeValue) -> String {
+pub(crate) fn render_range_val(v: &RangeValue) -> String {
     match v {
         RangeValue::Int(n) => n.to_string(),
-        RangeValue::Float(f) => f.to_string(),
+        RangeValue::Float(f) => render_float(*f),
         RangeValue::Date(s) => s.clone(),
         RangeValue::Now => "now".into(),
         RangeValue::Relative(s) => s.clone(),
     }
 }
 
-fn render_literal(lit: &LiteralValue) -> String {
+pub(crate) fn render_literal(lit: &LiteralValue) -> String {
     match lit {
         LiteralValue::String(s) => format!("\"{}\"", escape_quoted_string(s)),
         LiteralValue::Int(n) => n.to_string(),
-        LiteralValue::Float(f) => f.to_string(),
+        LiteralValue::Float(f) => render_float(*f),
         LiteralValue::Bool(b) => b.to_string(),
         LiteralValue::Null => "null".into(),
     }
@@ -404,7 +450,10 @@ fn render_distribution(dist: &Distribution) -> String {
             .collect::<Vec<_>>()
             .join(", "),
         Distribution::Weighted(items) => {
-            let pairs: Vec<String> = items.iter().map(|(k, w)| format!("{k}={w}")).collect();
+            let pairs: Vec<String> = items
+                .iter()
+                .map(|(k, w)| format!("{}={w}", render_word(k)))
+                .collect();
             format!("weighted, {}", pairs.join(", "))
         }
     }
@@ -485,7 +534,7 @@ mod tests {
             render_decorator(&Decorator::Pattern(PatternKind::Regex(
                 r#"foo\"bar\d"#.into()
             ))),
-            r#"@pattern("foo\\\"bar\\d")"#
+            r#"@pattern("foo\"bar\d")"#
         );
         assert_eq!(
             render_decorator(&Decorator::Default(LiteralValue::String(

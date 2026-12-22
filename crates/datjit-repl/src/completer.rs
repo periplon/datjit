@@ -12,7 +12,7 @@ use rustyline::hint::Hinter;
 use rustyline::validate::Validator;
 use rustyline::{Context, Helper};
 
-use crate::commands::COMMAND_NAMES;
+use crate::commands::{quote_word, split_words, COMMAND_NAMES};
 use crate::state::SessionState;
 
 const SHOW_TARGETS: &[&str] = &["entities", "enums", "rules", "schema", "volume"];
@@ -52,12 +52,17 @@ impl CompletionEngine {
             clamped -= 1;
         }
         let prefix = &line[..clamped];
-        let trailing_space = prefix.ends_with(char::is_whitespace);
-        let tokens: Vec<&str> = prefix.split_whitespace().collect();
+        let split = split_words(prefix);
+        let quoted = split.open_quote.is_some();
+        let trailing_space = !quoted && prefix.ends_with(char::is_whitespace);
+        let tokens: Vec<&str> = split.words.iter().map(|(_, w)| w.as_str()).collect();
+        let start = match split.words.last() {
+            Some((pos, _)) if !trailing_space => *pos,
+            _ => clamped,
+        };
 
         if tokens.is_empty() || (tokens.len() == 1 && !trailing_space) {
             let cur = tokens.first().copied().unwrap_or("");
-            let start = clamped - cur.len();
             return (start, filter_sorted(cur, COMMAND_NAMES.iter().copied()));
         }
 
@@ -67,15 +72,14 @@ impl CompletionEngine {
         } else {
             tokens[tokens.len() - 1]
         };
-        let start = clamped - cur.len();
 
         let candidates = match cmd {
-            "load" => complete_path(cur),
+            "load" => complete_path(cur, quoted),
             "show" => filter_sorted(cur, SHOW_TARGETS.iter().copied()),
             "corpus" => complete_corpus(svc, &tokens, trailing_space, cur),
-            "schema" => complete_schema(&tokens, trailing_space, cur),
+            "schema" => complete_schema(&tokens, trailing_space, cur, quoted),
             "help" => filter_sorted(cur, COMMAND_NAMES.iter().copied()),
-            "set" => complete_set(state, svc, &tokens, trailing_space, cur),
+            "set" => complete_set(state, svc, &tokens, trailing_space, cur, quoted),
             _ => Vec::new(),
         };
 
@@ -99,7 +103,7 @@ fn complete_corpus(
     Vec::new()
 }
 
-fn complete_schema(tokens: &[&str], trailing_space: bool, cur: &str) -> Vec<String> {
+fn complete_schema(tokens: &[&str], trailing_space: bool, cur: &str, quoted: bool) -> Vec<String> {
     if (tokens.len() == 1 && trailing_space) || (tokens.len() == 2 && !trailing_space) {
         return filter_sorted(cur, SCHEMA_SUBCOMMANDS.iter().copied());
     }
@@ -107,7 +111,7 @@ fn complete_schema(tokens: &[&str], trailing_space: bool, cur: &str) -> Vec<Stri
         match tokens[1] {
             "export" => return filter_sorted(cur, ["json", "yaml"]),
             "deps" => return filter_sorted(cur, ["dot", "mermaid", "text"]),
-            "diff" => return complete_path(cur),
+            "diff" => return complete_path(cur, quoted),
             _ => {}
         }
     }
@@ -120,6 +124,7 @@ fn complete_set(
     tokens: &[&str],
     trailing_space: bool,
     cur: &str,
+    quoted: bool,
 ) -> Vec<String> {
     if (tokens.len() == 1 && trailing_space) || (tokens.len() == 2 && !trailing_space) {
         return filter_sorted(cur, SET_OPTIONS.iter().copied());
@@ -145,7 +150,7 @@ fn complete_set(
             cands.extend(entity_names(state));
             filter_sorted(cur, cands.iter().map(String::as_str))
         }
-        "output" => complete_path(cur),
+        "output" => complete_path(cur, quoted),
         _ => Vec::new(),
     }
 }
@@ -168,7 +173,9 @@ fn filter_sorted<'a>(prefix: &str, items: impl IntoIterator<Item = &'a str>) -> 
     set.into_iter().collect()
 }
 
-fn complete_path(prefix: &str) -> Vec<String> {
+/// Complete a path, quoting candidates that need it or whose word was started with a quote.
+/// The quote of a directory is left open, so that typing can go on inside it.
+fn complete_path(prefix: &str, quoted: bool) -> Vec<String> {
     let (dir_prefix, base) = match prefix.rfind('/') {
         Some(idx) => (&prefix[..=idx], &prefix[idx + 1..]),
         None => ("", prefix),
@@ -191,8 +198,15 @@ fn complete_path(prefix: &str) -> Vec<String> {
             continue;
         }
         let mut candidate = format!("{dir_prefix}{name_str}");
-        if entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+        let is_dir = entry.path().is_dir();
+        if is_dir {
             candidate.push('/');
+        }
+        if quoted || candidate.contains(|c: char| c.is_whitespace() || matches!(c, '"' | '\'')) {
+            candidate = quote_word(&candidate);
+            if is_dir {
+                candidate.pop();
+            }
         }
         set.insert(candidate);
     }
@@ -325,5 +339,33 @@ entities:
         let (start, cmds) = CompletionEngine::complete(&state, &svc, "sh", 999);
         assert_eq!(start, 0);
         assert_eq!(cmds, vec!["show"]);
+    }
+
+    #[test]
+    fn paths_with_spaces_are_completed_in_quotes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().to_str().expect("utf8 path");
+        fs::create_dir(dir.path().join("my dir")).expect("mkdir");
+        fs::write(dir.path().join("my dir/a b.yaml"), "").expect("write");
+        fs::write(dir.path().join("plain.yaml"), "").expect("write");
+        let svc = DatjitService::new_default();
+        let state = SessionState::new();
+        let complete = |line: &str| CompletionEngine::complete(&state, &svc, line, line.len());
+
+        let (start, found) = complete(&format!("load {root}/my"));
+        assert_eq!((start, found), (5, vec![format!("\"{root}/my dir/")]));
+
+        // Typing goes on inside the open quote, up to a line the tokenizer accepts.
+        let (start, found) = complete(&format!("load \"{root}/my dir/a b"));
+        assert_eq!(
+            (start, &found),
+            (5, &vec![format!("\"{root}/my dir/a b.yaml\"")])
+        );
+        let words = split_words(&format!("load {}", found[0]));
+        assert!(words.open_quote.is_none());
+        assert_eq!(words.words[1].1, format!("{root}/my dir/a b.yaml"));
+
+        let (_, found) = complete(&format!("set output {root}/pl"));
+        assert_eq!(found, vec![format!("{root}/plain.yaml")]);
     }
 }

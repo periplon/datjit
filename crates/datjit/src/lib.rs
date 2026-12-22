@@ -20,8 +20,9 @@ pub use runtime::{
     CompileFn, DatjitRuntime, DocumentCompiler, RowsRequest, RunOptions, Runtime, ValueRequest,
 };
 pub use service::{
-    is_corpus_error, is_generation_error, is_parse_error, is_validation_error, planned_entity_rows,
-    planned_total_rows, DatjitService, ServiceBuilder, DEFAULT_ENTITY_VOLUME,
+    check_volume_overrides, is_corpus_error, is_generation_error, is_parse_error,
+    is_validation_error, planned_entity_rows, planned_total_rows, resolve_volumes, DatjitService,
+    ServiceBuilder, DEFAULT_ENTITY_VOLUME,
 };
 
 // Re-export stable domain & port types so callers can depend solely on `datjit`.
@@ -33,7 +34,8 @@ pub use datjit_core::introspect::{
     VolumeSummary,
 };
 pub use datjit_core::model::{
-    tool_inference, DdlDocument, Decorator, Entity, EnumDef, Field, Rule, VolumeSpec,
+    list_len, tool_inference, BinaryOp, CountSpec, DdlDocument, Decorator, Entity, EnumDef,
+    Expression, Field, LiteralValue, PatternKind, Rule, RuleExpression, VolumeSpec,
 };
 pub use datjit_core::ports::{
     Clock, CollectingWarningSink, CorpusEntry, CorpusProvider, DataGenerator, DdlParser,
@@ -41,9 +43,12 @@ pub use datjit_core::ports::{
     LlmRequest, NoopWarningSink, OutputWriter, SqlIndexMode, SystemClock, WarningSink,
     WriteOptions,
 };
-pub use datjit_core::types::{PrimitiveType, SemanticType, TypeExpr};
+pub use datjit_core::regex_subset::{parse_regex, RegexNode};
+pub use datjit_core::types::{
+    CompoundType, EnumRef, PrimitiveType, ReferenceType, SemanticType, TypeExpr,
+};
 pub use datjit_core::util::parse_seed_str;
 pub use datjit_core::value::Value;
-pub use datjit_output::encode::{value_to_json, JsonValueRef};
-pub use datjit_output::{OutputFormat, SqlDialect};
+pub use datjit_output::encode::JsonValueRef;
+pub use datjit_output::SqlDialect;
 pub use indexmap::IndexMap;

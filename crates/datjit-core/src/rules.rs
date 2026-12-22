@@ -1,71 +1,114 @@
 //! AST-based rule scoping: determines which entities a rule applies to.
 
+use std::cell::OnceCell;
+use std::collections::HashMap;
+
 use indexmap::IndexSet;
 
 use crate::expr::{collect_field_paths, normalize_expr, parse_expr};
-use crate::model::DdlDocument;
+use crate::model::{DdlDocument, Expression};
+use crate::plan::topological_sort;
 
-/// Determine the set of entities targeted by a single rule expression string.
-///
-/// - If the expression fails to parse, conservatively targets every entity in
-///   `doc` so malformed rules surface errors loudly during evaluation.
-/// - If the expression contains entity-qualified paths (`Entity.field`), it
-///   targets only those explicitly named entities.
-/// - Otherwise, if it references bare field names, it targets every entity
-///   declaring ALL referenced bare fields.
-/// - If no field paths are referenced at all, returns an empty set.
-pub fn rule_target_entities(expr: &str, doc: &DdlDocument) -> IndexSet<String> {
-    let all_entities: IndexSet<String> = doc.entities.keys().cloned().collect();
-    if all_entities.is_empty() {
-        return IndexSet::new();
-    }
+/// Finds the entities that rules apply to. What it needs from the whole document is worked
+/// out once, on first use.
+pub struct RuleScope<'a> {
+    doc: &'a DdlDocument,
+    /// Position of each entity in generation order; `None` when the order is circular.
+    order: OnceCell<Option<HashMap<String, usize>>>,
+    /// Indexes of the entities that have a column, by column name.
+    owners: OnceCell<HashMap<&'a str, Vec<usize>>>,
+}
 
-    let normalized = normalize_expr(expr);
-    let parsed = match parse_expr(&normalized) {
-        Ok(ast) => ast,
-        Err(_) => return all_entities,
-    };
-
-    let mut qualified = IndexSet::new();
-    let mut bare = IndexSet::new();
-
-    for path in collect_field_paths(&parsed) {
-        if path.segments.len() >= 2 && all_entities.contains(&path.segments[0]) {
-            qualified.insert(path.segments[0].clone());
-        } else if let Some(first) = path.segments.first() {
-            bare.insert(first.clone());
+impl<'a> RuleScope<'a> {
+    pub fn new(doc: &'a DdlDocument) -> Self {
+        Self {
+            doc,
+            order: OnceCell::new(),
+            owners: OnceCell::new(),
         }
     }
 
-    if !qualified.is_empty() {
-        // Preserve document entity order
-        return all_entities
-            .into_iter()
-            .filter(|name| qualified.contains(name))
-            .collect();
-    }
-
-    if bare.is_empty() {
-        return IndexSet::new();
-    }
-
-    let mut targets = IndexSet::new();
-    for (name, entity) in &doc.entities {
-        if bare.iter().all(|field| entity.fields.contains_key(field)) {
-            targets.insert(name.clone());
+    /// Entities that a rule applies to: all if `expr` cannot be parsed, so that evaluation
+    /// reports the error.
+    fn of_text(&self, expr: &str) -> IndexSet<String> {
+        match parse_expr(&normalize_expr(expr)) {
+            Ok(ast) => self.targets(&ast),
+            Err(_) => self.doc.entities.keys().cloned().collect(),
         }
     }
-    targets
+
+    /// Indexes, in declaration order, of the entities that have the column `name`.
+    pub(crate) fn owners(&self, name: &str) -> &[usize] {
+        let owners = self.owners.get_or_init(|| {
+            let mut owners: HashMap<&str, Vec<usize>> = HashMap::new();
+            for (i, entity) in self.doc.entities.values().enumerate() {
+                let fields = entity.fields.keys().map(String::as_str);
+                for column in fields.chain(entity.implicit_columns()) {
+                    let entities = owners.entry(column).or_default();
+                    if entities.last() != Some(&i) {
+                        entities.push(i);
+                    }
+                }
+            }
+            owners
+        });
+        owners.get(name).map_or(&[], Vec::as_slice)
+    }
+
+    /// Entities whose rows `condition` is checked against.
+    ///
+    /// - Qualified paths (`Entity.field`) naming one entity target that entity. When they
+    ///   name several, only the one generated last is targeted, because the rows of the
+    ///   others do not exist earlier.
+    /// - Otherwise every entity that has all the referenced bare columns is targeted.
+    /// - A condition that references no field targets nothing.
+    pub fn targets(&self, condition: &Expression) -> IndexSet<String> {
+        let mut qualified: IndexSet<String> = IndexSet::new();
+        let mut bare: IndexSet<String> = IndexSet::new();
+        for path in collect_field_paths(condition) {
+            let is_qualified = path.segments.len() >= 2;
+            if let Some(first) = path.segments.into_iter().next() {
+                if is_qualified && self.doc.entities.contains_key(&first) {
+                    qualified.insert(first);
+                } else {
+                    bare.insert(first);
+                }
+            }
+        }
+
+        if qualified.len() > 1 {
+            let order = self.order.get_or_init(|| {
+                let order = topological_sort(self.doc).ok()?;
+                Some(order.into_iter().enumerate().map(|(i, e)| (e, i)).collect())
+            });
+            if let Some(order) = order {
+                let last = qualified.into_iter().max_by_key(|name| order.get(name));
+                return last.into_iter().collect();
+            }
+        }
+        if !qualified.is_empty() {
+            return qualified;
+        }
+        let rarest = bare.iter().min_by_key(|column| self.owners(column).len());
+        let candidates = rarest.map_or(&[][..], |column| self.owners(column));
+        candidates
+            .iter()
+            .filter_map(|i| self.doc.entities.get_index(*i))
+            .filter(|(_, entity)| bare.iter().all(|column| entity.has_column(column)))
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
 }
 
 /// Precompute the target entity set for every rule in `doc`, aligned with
 /// `doc.rules` by index. Cross-row rules carry no scalar expression and map to
 /// an empty set here.
 pub fn compute_rule_scope(doc: &DdlDocument) -> Vec<IndexSet<String>> {
+    let scope = RuleScope::new(doc);
     doc.rules
         .iter()
         .map(|rule| match rule.expr_string() {
-            Some(expr) if !expr.trim().is_empty() => rule_target_entities(&expr, doc),
+            Some(expr) if !expr.trim().is_empty() => scope.of_text(&expr),
             _ => IndexSet::new(),
         })
         .collect()
@@ -110,7 +153,7 @@ mod tests {
     #[test]
     fn test_qualified_rule_targets_named_entity() {
         let doc = sample_doc();
-        let targets = rule_target_entities("User.age >= 18", &doc);
+        let targets = RuleScope::new(&doc).of_text("User.age >= 18");
         assert_eq!(targets.into_iter().collect::<Vec<_>>(), vec!["User"]);
     }
 
@@ -118,18 +161,34 @@ mod tests {
     fn test_bare_rule_targets_entities_with_all_fields() {
         let doc = sample_doc();
         // Both User and Order have `status`
-        let both = rule_target_entities(r#"status != "deleted""#, &doc);
+        let both = RuleScope::new(&doc).of_text(r#"status != "deleted""#);
         assert_eq!(both.into_iter().collect::<Vec<_>>(), vec!["User", "Order"]);
 
         // Only Order has `amount`
-        let only_order = rule_target_entities("amount > 0 and status != null", &doc);
+        let only_order = RuleScope::new(&doc).of_text("amount > 0 and status != null");
         assert_eq!(only_order.into_iter().collect::<Vec<_>>(), vec!["Order"]);
+    }
+
+    #[test]
+    fn test_cross_entity_rule_targets_the_dependent_entity() {
+        let mut doc = sample_doc();
+        let user = TypeExpr::Reference(crate::types::ReferenceType::BelongsTo {
+            target: "User".into(),
+            target_field: None,
+            optional: false,
+        });
+        doc.entities["Order"]
+            .fields
+            .insert("user".into(), Field::new("user", user));
+        doc.entities.move_index(1, 0);
+        let targets = RuleScope::new(&doc).of_text("User.age < Order.amount");
+        assert_eq!(targets.into_iter().collect::<Vec<_>>(), vec!["Order"]);
     }
 
     #[test]
     fn test_malformed_rule_targets_all_entities() {
         let doc = sample_doc();
-        let targets = rule_target_entities("amount >=", &doc);
+        let targets = RuleScope::new(&doc).of_text("amount >=");
         assert_eq!(
             targets.into_iter().collect::<Vec<_>>(),
             vec!["User", "Order"]
