@@ -64,8 +64,7 @@ These were ignored before, or wrote values that did not fit. They are errors now
 | `Entity: ~` in `volume:` | the number of rows follows `@count` instead of being 100 |
 
 ### Breaking: everything else
-- **MSRV** is Rust `1.89` (was `1.87`): locked dependencies declare it, and corpus updates use the file
-  locks of the standard library.
+- **MSRV** is Rust `1.100` (was `1.87`).
 - **Corpus**: 46 downloadable sources instead of 80. Sources that nothing could read, or whose files
   are gone (SIC, CIP, ELF, CPV, MeSH, Discogs, Instacart, Odoo tax rates and account types), were
   dropped; the semantic types keep their embedded data. `german_companies.json` has `register`

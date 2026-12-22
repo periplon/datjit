@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What is datjit
 
-Deterministic synthetic data generator taking declarative YAML schemas (DDL — Data Domain Language) and producing test data in JSON, CSV, SQL (`postgres`, `mysql`, `sqlite`), YAML, or NDJSON. Shipped as an 11-crate hexagonal Rust workspace (`edition = "2021"`, MSRV `1.89`, `unsafe_code = "forbid"`) with a CLI, embeddable Rust facade/runtime, golden test harness, offline MCP server, interactive/scripted REPL, and a 16-module Verus formal verification suite.
+Deterministic synthetic data generator taking declarative YAML schemas (DDL — Data Domain Language) and producing test data in JSON, CSV, SQL (`postgres`, `mysql`, `sqlite`), YAML, or NDJSON. Shipped as an 11-crate hexagonal Rust workspace (`edition = "2021"`, MSRV `1.100`, `unsafe_code = "forbid"`) with a CLI, embeddable Rust facade/runtime, golden test harness, offline MCP server, interactive/scripted REPL, and a 16-module Verus formal verification suite.
 
 ## Commands
 

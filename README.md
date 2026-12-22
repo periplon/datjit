@@ -8,7 +8,7 @@ Deterministic synthetic data generation from declarative YAML schemas (**DDL** â
 
 ## Quick Start
 
-Install from source (MSRV **Rust 1.89**):
+Install from source (MSRV **Rust 1.100**):
 
 ```bash
 cargo install --path crates/datjit-cli

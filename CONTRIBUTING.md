@@ -6,7 +6,7 @@ to follow.
 
 ## Prerequisites
 
-- **Rust toolchain**: MSRV is **Rust `1.89`** (edition `2021`, see [`Cargo.toml`](Cargo.toml)),
+- **Rust toolchain**: MSRV is **Rust `1.100`** (edition `2021`, see [`Cargo.toml`](Cargo.toml)),
   with `rustfmt` and `clippy` components installed.
 - **[`just`](https://github.com/casey/just)** (optional but recommended) for running
   workspace tasks defined in [`justfile`](justfile).
