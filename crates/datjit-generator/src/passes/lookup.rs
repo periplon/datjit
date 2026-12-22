@@ -5,22 +5,24 @@
 //! producing an order-preserving null-aligned [`Value::List`]).
 //!
 //! **Critical memoization invariant**: lookup indexes are memoized ONLY for entities in
-//! `ctx.completed`. While an entity is still generating (self-references), a fresh linear
-//! scan over `ctx.generated[entity]` is performed so a partial snapshot can never poison
+//! `ctx.completed`. While an entity is still generating (self-references), a separate index
+//! grows with its rows and is discarded on completion, so a partial snapshot can never poison
 //! later rows or downstream entities. Earliest row wins on duplicate keys. Zero RNG draws.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use chrono::{NaiveTime, SecondsFormat, Timelike};
 use indexmap::IndexMap;
 
+use datjit_core::kinds::holds_text;
 use datjit_core::model::decorator::Decorator;
-use datjit_core::model::entity::Entity;
+use datjit_core::model::entity::{Entity, Field};
 use datjit_core::types::{ReferenceType, TypeExpr};
 use datjit_core::value::Value;
 
 use crate::context::GenerationContext;
 use crate::passes::parse_temporal_utc;
+use crate::passes::render::apply_render_text_value;
 
 /// Compute the canonical match key for `v` used by cross-row lookup indexes.
 ///
@@ -126,55 +128,67 @@ pub fn ref_target(entity: &Entity, ref_name: &str) -> Option<(String, Option<Str
 
 /// Find the earliest generated row of `entity` whose join column equals `key`.
 ///
-/// - When `join_col` is `None`, matches on `entity`'s primary key (or first field fallback).
-/// - When `entity` is in `ctx.completed`, lazily builds and queries a memoized index
-///   keyed by `"{entity}\0{join_col}"` (earliest row wins on duplicate keys).
-/// - When `entity` is NOT yet in `ctx.completed` (self-reference during generation),
-///   performs a fresh linear scan so partial snapshots are never memoized.
-/// - Consumes zero RNG draws.
+/// Consumes zero RNG draws. See [`row_index_by_key`].
 pub fn row_by_key<'a>(
     ctx: &'a mut GenerationContext<'_>,
     entity: &str,
     join_col: Option<&str>,
     key: &Value,
 ) -> Option<&'a IndexMap<String, Value>> {
+    let row_idx = row_index_by_key(ctx, entity, join_col, key)?;
+    ctx.generated.get(entity).and_then(|rows| rows.get(row_idx))
+}
+
+/// Index of the earliest generated row of `entity` whose join column equals `key`.
+///
+/// - When `join_col` is `None`, matches on `entity`'s primary key (or first field fallback).
+/// - When `entity` is in `ctx.completed`, lazily builds and queries a memoized index
+///   keyed by `"{entity}\0{join_col}"` (earliest row wins on duplicate keys).
+/// - When `entity` is NOT yet in `ctx.completed` (self-reference during generation), extends
+///   a separate index with the rows emitted since the last query. It is dropped by
+///   `ctx.mark_completed`, because post-passes may still rewrite those rows.
+pub fn row_index_by_key(
+    ctx: &mut GenerationContext<'_>,
+    entity: &str,
+    join_col: Option<&str>,
+    key: &Value,
+) -> Option<usize> {
     if key.unwrap_ref().is_null() {
         return None;
     }
+    ctx.work.add(1);
     let target_key = lookup_key(key);
+    let idx_key = format!("{entity}\0{}", join_col.unwrap_or(""));
 
     if !ctx.completed.contains(entity) {
+        let mut partial = ctx.partial_index.remove(&idx_key).unwrap_or_default();
         let rows = ctx.entity_rows(entity);
-        for row in rows {
+        ctx.work.add(rows.len().saturating_sub(partial.rows_seen));
+        for (i, row) in rows.iter().enumerate().skip(partial.rows_seen) {
             let cell = ctx.resolve_ref_cell(entity, row, join_col);
-            if lookup_key(&cell) == target_key {
-                return Some(row);
-            }
+            partial.index.entry(lookup_key(&cell)).or_insert(i);
         }
-        return None;
+        partial.rows_seen = rows.len();
+        let found = partial.index.get(&target_key).copied();
+        ctx.partial_index.insert(idx_key, partial);
+        return found;
     }
 
-    let idx_key = format!("{entity}\0{}", join_col.unwrap_or(""));
     if !ctx.lookup_index.contains_key(&idx_key) {
+        ctx.work.add(ctx.entity_rows(entity).len());
         let mut idx = HashMap::new();
-        if let Some(rows) = ctx.generated.get(entity) {
-            for (i, row) in rows.iter().enumerate() {
-                let cell = ctx.resolve_ref_cell(entity, row, join_col);
-                let k = lookup_key(&cell);
-                // Earliest row wins on duplicate keys.
-                idx.entry(k).or_insert(i);
-            }
+        for (i, row) in ctx.entity_rows(entity).iter().enumerate() {
+            let cell = ctx.resolve_ref_cell(entity, row, join_col);
+            // Earliest row wins on duplicate keys.
+            idx.entry(lookup_key(&cell)).or_insert(i);
         }
         ctx.lookup_index.insert(idx_key.clone(), idx);
     }
 
-    let row_idx = ctx
-        .lookup_index
+    ctx.lookup_index
         .get(&idx_key)
         .and_then(|m| m.get(&target_key))
-        .copied()?;
-
-    ctx.generated.get(entity).and_then(|rows| rows.get(row_idx))
+        .copied()
 }
 
 /// Resolve a single cross-row lookup: copy `take_field` from the target row(s) referenced
@@ -202,6 +216,9 @@ pub fn resolve_lookup(
     if let Value::List(items) = key {
         let mut out = Vec::with_capacity(items.len());
         for elem in items {
+            if ctx.work.check().is_err() {
+                break;
+            }
             out.push(take_from_row(
                 ctx,
                 &target,
@@ -233,66 +250,42 @@ pub(crate) fn take_from_row(
         .unwrap_or(Value::Null)
 }
 
-/// Apply all `@lookup(refField, takeField)` decorators on `entity` to `row`.
+/// Resolve the `@lookup(refField, takeField)` decorator of `field`, if any, into `row`.
 ///
-/// Fields listed in `already_coherent` are skipped. Consumes zero RNG draws.
-pub fn apply_lookups(
+/// Consumes zero RNG draws.
+pub fn apply_lookup(
     entity: &Entity,
+    field: &Field,
     row: &mut IndexMap<String, Value>,
     ctx: &mut GenerationContext<'_>,
-    already_coherent: Option<&HashSet<String>>,
 ) {
-    for (fname, field) in &entity.fields {
-        if already_coherent.is_some_and(|set| set.contains(fname)) {
-            continue;
-        }
-        let lookup_dec = field.decorators.iter().find_map(|d| match d {
-            Decorator::Lookup {
-                ref_field,
-                take_field,
-            } => Some((ref_field.as_str(), take_field.as_str())),
-            _ => None,
-        });
-        if let Some((ref_field, take_field)) = lookup_dec {
-            let val = resolve_lookup(entity, row, ctx, ref_field, take_field);
-            row.insert(fname.clone(), val);
-        }
-    }
-}
-
-/// Re-resolve ONLY non-`@internal` `@lookup` fields whose `ref_field` is in `reassigned_refs`,
-/// returning the names of updated lookup fields.
-///
-/// Used after `@coverage(all)` reassigns belongs-to references so stripped `@internal` fields
-/// are never re-inserted and unrelated `@lookup` fields (e.g. referencing `@internal` or
-/// already-rendered refs) are never clobbered. Consumes zero RNG draws.
-pub fn reapply_lookups_for_refs(
-    entity: &Entity,
-    row: &mut IndexMap<String, Value>,
-    ctx: &mut GenerationContext<'_>,
-    reassigned_refs: &[String],
-) -> Vec<String> {
-    let mut updated = Vec::new();
-    for (fname, field) in &entity.fields {
-        if field.is_internal() {
-            continue;
-        }
-        let lookup_dec = field.decorators.iter().find_map(|d| match d {
-            Decorator::Lookup {
-                ref_field,
-                take_field,
-            } => Some((ref_field.as_str(), take_field.as_str())),
-            _ => None,
-        });
-        if let Some((ref_field, take_field)) = lookup_dec {
-            if reassigned_refs.iter().any(|r| r == ref_field) {
-                let val = resolve_lookup(entity, row, ctx, ref_field, take_field);
-                row.insert(fname.clone(), val);
-                updated.push(fname.clone());
+    let lookup_dec = field.decorators.iter().find_map(|d| match d {
+        Decorator::Lookup {
+            ref_field,
+            take_field,
+        } => Some((ref_field.as_str(), take_field.as_str())),
+        _ => None,
+    });
+    if let Some((ref_field, take_field)) = lookup_dec {
+        let mut val = resolve_lookup(entity, row, ctx, ref_field, take_field);
+        // Text shows a rendered source as its own column does.
+        if holds_text(&field.type_expr) {
+            let source = ref_target(entity, ref_field)
+                .and_then(|(target, _)| ctx.doc.entities.get(&target)?.fields.get(take_field));
+            if let Some(source) = source {
+                val = match val {
+                    Value::List(items) => Value::List(
+                        items
+                            .into_iter()
+                            .map(|item| apply_render_text_value(item, source))
+                            .collect(),
+                    ),
+                    single => apply_render_text_value(single, source),
+                };
             }
         }
+        row.insert(field.name.clone(), val);
     }
-    updated
 }
 
 #[cfg(test)]
@@ -304,6 +297,16 @@ mod tests {
     use datjit_core::types::{CompoundType, PrimitiveType, ReferenceType, TypeExpr};
 
     use super::*;
+
+    fn apply_lookups(
+        entity: &Entity,
+        row: &mut IndexMap<String, Value>,
+        ctx: &mut GenerationContext<'_>,
+    ) {
+        for field in entity.fields.values() {
+            apply_lookup(entity, field, row, ctx);
+        }
+    }
 
     fn make_ctx(doc: &DdlDocument) -> GenerationContext<'_> {
         GenerationContext::new(
@@ -418,7 +421,7 @@ mod tests {
             ("requester_name", Value::Null),
         ]);
 
-        apply_lookups(&order, &mut row, &mut ctx, None);
+        apply_lookups(&order, &mut row, &mut ctx);
 
         assert_eq!(row["user_name"], Value::String("Bob".into()));
         assert_eq!(row["requester_name"], Value::String("Alice".into()));
@@ -481,7 +484,7 @@ mod tests {
             ("parent", Value::Ref("Node".into(), Box::new(Value::Int(1)))),
             ("parent_label", Value::Null),
         ]);
-        apply_lookups(&node, &mut row1, &mut ctx, None);
+        apply_lookups(&node, &mut row1, &mut ctx);
         assert_eq!(row1["parent_label"], Value::String("root".into()));
         // CRITICAL: must NOT have memoized partial index!
         assert!(ctx.lookup_index.is_empty());
@@ -494,7 +497,7 @@ mod tests {
             ("parent", Value::Ref("Node".into(), Box::new(Value::Int(2)))),
             ("parent_label", Value::Null),
         ]);
-        apply_lookups(&node, &mut row2, &mut ctx, None);
+        apply_lookups(&node, &mut row2, &mut ctx);
         assert_eq!(row2["parent_label"], Value::String("child".into()));
         assert!(ctx.lookup_index.is_empty());
     }
@@ -568,7 +571,7 @@ mod tests {
             ),
             ("tag_slugs", Value::Null),
         ]);
-        apply_lookups(&post, &mut row, &mut ctx, None);
+        apply_lookups(&post, &mut row, &mut ctx);
         assert_eq!(
             row["tag_slugs"],
             Value::List(vec![
@@ -583,7 +586,7 @@ mod tests {
             ("tags", Value::List(vec![])),
             ("tag_slugs", Value::Null),
         ]);
-        apply_lookups(&post, &mut empty_row, &mut ctx, None);
+        apply_lookups(&post, &mut empty_row, &mut ctx);
         assert_eq!(empty_row["tag_slugs"], Value::List(vec![]));
     }
 

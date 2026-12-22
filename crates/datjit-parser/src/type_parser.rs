@@ -1,5 +1,6 @@
 use datjit_core::error::DatjitError;
 use datjit_core::types::*;
+use datjit_core::util::MAX_NESTING_DEPTH;
 
 /// Parse a type expression string into a [`TypeExpr`].
 ///
@@ -14,6 +15,17 @@ use datjit_core::types::*;
 /// 8. Semantic (built-in or open lowercase/dotted custom corpus keys): `person.full`, `email`, `custom.tag`
 /// 9. Named type / enum reference: `Address`, `OrderStatus`
 pub fn parse_type(input: &str) -> Result<TypeExpr, DatjitError> {
+    parse_type_at(input, 0)
+}
+
+fn parse_type_at(input: &str, depth: usize) -> Result<TypeExpr, DatjitError> {
+    if depth > MAX_NESTING_DEPTH {
+        return Err(DatjitError::parse(
+            "type",
+            format!("type nested deeper than {MAX_NESTING_DEPTH} levels"),
+        ));
+    }
+    let nested = |inner: &str| parse_type_at(inner, depth + 1);
     let input = input.trim();
 
     if input.is_empty() {
@@ -25,7 +37,7 @@ pub fn parse_type(input: &str) -> Result<TypeExpr, DatjitError> {
     if union_parts.len() > 1 {
         let variants = union_parts
             .iter()
-            .map(|p| parse_type(p.trim()))
+            .map(|p| nested(p.trim()))
             .collect::<Result<Vec<_>, _>>()?;
         return Ok(TypeExpr::Compound(CompoundType::Union(variants)));
     }
@@ -33,7 +45,7 @@ pub fn parse_type(input: &str) -> Result<TypeExpr, DatjitError> {
     // 2. Nullable: T? (references handle their own trailing `?`)
     if let Some(stripped) = input.strip_suffix('?') {
         if !input.starts_with("->") && !input.starts_with("<->") {
-            let inner = parse_type(stripped.trim())?;
+            let inner = nested(stripped.trim())?;
             return Ok(TypeExpr::Compound(CompoundType::Nullable(Box::new(inner))));
         }
     }
@@ -41,7 +53,7 @@ pub fn parse_type(input: &str) -> Result<TypeExpr, DatjitError> {
     // 3. Compound types: list `[T]`, map `{K: V}`, tuple `(T1, T2)` / grouping `(T)`
     if matches_enclosure(input, '[', ']') {
         let inner = input[1..input.len() - 1].trim();
-        let inner_type = parse_type(inner)?;
+        let inner_type = nested(inner)?;
         return Ok(TypeExpr::Compound(CompoundType::List(Box::new(inner_type))));
     }
 
@@ -49,8 +61,8 @@ pub fn parse_type(input: &str) -> Result<TypeExpr, DatjitError> {
         let body = &input[1..input.len() - 1];
         let colon_idx = first_top_level(body, ':')?
             .ok_or_else(|| DatjitError::parse("type", format!("map type missing ':': {input}")))?;
-        let key_type = parse_type(body[..colon_idx].trim())?;
-        let value_type = parse_type(body[colon_idx + 1..].trim())?;
+        let key_type = nested(body[..colon_idx].trim())?;
+        let value_type = nested(body[colon_idx + 1..].trim())?;
         return Ok(TypeExpr::Compound(CompoundType::Map(
             Box::new(key_type),
             Box::new(value_type),
@@ -62,11 +74,11 @@ pub fn parse_type(input: &str) -> Result<TypeExpr, DatjitError> {
         let parts = split_top_level(body, ',')?;
         if parts.len() == 1 {
             // Parenthesized grouping expression, e.g. `(->A | ->B)?`
-            return parse_type(parts[0].trim());
+            return nested(parts[0].trim());
         }
         let types = parts
             .iter()
-            .map(|s| parse_type(s.trim()))
+            .map(|s| nested(s.trim()))
             .collect::<Result<Vec<_>, _>>()?;
         return Ok(TypeExpr::Compound(CompoundType::Tuple(types)));
     }
@@ -110,7 +122,7 @@ pub fn parse_type(input: &str) -> Result<TypeExpr, DatjitError> {
         let values: Vec<String> = parts
             .iter()
             .filter(|s| !s.trim().is_empty())
-            .map(|s| strip_quotes(s.trim()).to_string())
+            .map(|s| unquote(s))
             .collect();
         return Ok(TypeExpr::Enum(EnumRef::Inline(values)));
     }
@@ -274,7 +286,7 @@ fn split_ref_target(s: &str) -> (String, Option<String>) {
 pub(crate) fn split_top_level(input: &str, delim: char) -> Result<Vec<String>, DatjitError> {
     let mut parts = Vec::new();
     let mut current = String::new();
-    let mut depth = 0i32;
+    let mut depth = 0usize;
     let mut in_quote: Option<char> = None;
     let mut escaped = false;
 
@@ -298,16 +310,18 @@ pub(crate) fn split_top_level(input: &str, delim: char) -> Result<Vec<String>, D
             }
             '(' | '[' | '{' => {
                 depth += 1;
+                if depth > MAX_NESTING_DEPTH {
+                    return Err(DatjitError::parse(
+                        "type",
+                        format!("brackets nested deeper than {MAX_NESTING_DEPTH} levels"),
+                    ));
+                }
                 current.push(ch);
             }
             ')' | ']' | '}' => {
-                depth -= 1;
-                if depth < 0 {
-                    return Err(DatjitError::parse(
-                        "type",
-                        format!("unbalanced brackets in {input:?}"),
-                    ));
-                }
+                depth = depth.checked_sub(1).ok_or_else(|| {
+                    DatjitError::parse("type", format!("unbalanced brackets in {input:?}"))
+                })?;
                 current.push(ch);
             }
             c if c == delim && depth == 0 => {
@@ -430,11 +444,23 @@ pub(crate) fn matches_enclosure(src: &str, open: char, close: char) -> bool {
     in_quote.is_none() && depth == 0
 }
 
-pub(crate) use datjit_core::util::strip_quotes;
+pub(crate) use datjit_core::util::{strip_quotes, unquote};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_deep_nesting_is_an_error_not_an_abort() {
+        for src in [
+            format!("{}int{}", "[".repeat(5_000), "]".repeat(5_000)),
+            format!("{}int{}", "(".repeat(5_000), ")".repeat(5_000)),
+            format!("int{}", "?".repeat(5_000)),
+        ] {
+            assert!(parse_type(&src).unwrap_err().to_string().contains("nested"));
+        }
+        assert!(parse_type(&format!("{}int{}", "[".repeat(50), "]".repeat(50))).is_ok());
+    }
 
     #[test]
     fn test_primitive_types() {

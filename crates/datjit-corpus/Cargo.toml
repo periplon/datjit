@@ -5,24 +5,38 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+default = ["updater"]
+# Download of reference datasets and `key=url` overlays. Without it the crate has no
+# network or archive dependencies.
+updater = [
+    "dep:bzip2",
+    "dep:csv",
+    "dep:flate2",
+    "dep:quick-xml",
+    "dep:reqwest",
+    "dep:tar",
+    "dep:tempfile",
+    "dep:zip",
+]
+
 [dependencies]
 datjit-core.workspace = true
 indexmap.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 rand.workspace = true
-reqwest.workspace = true
-zip = "8.5"
-tempfile = "3.15"
-quick-xml = "0.37"
-csv.workspace = true
-flate2 = "1.1"
-bzip2 = "0.5"
-tar = "0.4"
-calamine = "0.40"
+reqwest = { workspace = true, optional = true }
+zip = { version = "8.5", optional = true }
+tempfile = { version = "3.20", optional = true }
+quick-xml = { version = "0.37", optional = true }
+csv = { workspace = true, optional = true }
+flate2 = { version = "1.1", optional = true }
+bzip2 = { version = "0.5", optional = true }
+tar = { version = "0.4", optional = true }
 
 [dev-dependencies]
 rand_chacha.workspace = true
+tempfile = "3.20"
 
 [lints]
 workspace = true

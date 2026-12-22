@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-use super::decorator::FieldPath;
+use super::decorator::{Expression, FieldPath};
+use crate::error::DatjitError;
+use crate::expr::{escape_quoted_string, normalize_expr, parse_expr};
 
 /// A cross-entity rule from the `rules:` section.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -26,9 +28,15 @@ impl Rule {
         render_rule_expression(&self.expression)
     }
 
-    /// Return whether this rule is a cross-row rule.
-    pub fn is_cross_row(&self) -> bool {
-        matches!(self.expression, RuleExpression::CrossRow { .. })
+    /// Parse the boolean condition checked on each row, expanding `if X then Y`.
+    /// Returns `None` for cross-row and `unique(...)` rules, which have no row condition.
+    pub fn condition(&self) -> Option<Result<Expression, DatjitError>> {
+        match self.expression {
+            RuleExpression::CrossRow { .. } | RuleExpression::UniqueComposite(_) => None,
+            _ => self
+                .expr_string()
+                .map(|src| parse_expr(&normalize_expr(&src))),
+        }
     }
 }
 
@@ -40,33 +48,10 @@ fn render_rule_expression(expr: &RuleExpression) -> Option<String> {
             op.as_str(),
             render_rule_operand(right)
         )),
-        RuleExpression::Conditional { condition, then } => Some(format!(
-            "if {} then {}",
-            render_rule_expression(condition)?,
-            render_rule_expression(then)?
-        )),
-        RuleExpression::Aggregate {
-            func,
-            path,
-            op,
-            value,
-        } => Some(format!(
-            "{}({}) {} {}",
-            func.as_str(),
-            path.to_dotted(),
-            op.as_str(),
-            render_rule_operand(value)
-        )),
         RuleExpression::UniqueComposite(paths) => {
             let inner: Vec<String> = paths.iter().map(FieldPath::to_dotted).collect();
             Some(format!("unique({})", inner.join(", ")))
         }
-        RuleExpression::CountConstraint { path, op, value } => Some(format!(
-            "count({}) {} {}",
-            path.to_dotted(),
-            op.as_str(),
-            render_rule_operand(value)
-        )),
         RuleExpression::Expr(s) => Some(s.clone()),
         RuleExpression::CrossRow { .. } => None,
     }
@@ -77,49 +62,31 @@ fn render_rule_operand(op: &RuleOperand) -> String {
         RuleOperand::FieldPath(fp) => fp.to_dotted(),
         RuleOperand::Int(n) => n.to_string(),
         RuleOperand::Float(f) => f.to_string(),
-        RuleOperand::String(s) => format!("\"{s}\""),
+        RuleOperand::String(s) => format!("\"{}\"", escape_quoted_string(s)),
         RuleOperand::Bool(b) => b.to_string(),
         RuleOperand::Null => "null".into(),
-        RuleOperand::Range(lo, hi) => format!("{lo}..{hi}"),
     }
 }
 
 /// The parsed expression of a rule.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum RuleExpression {
-    /// `A.field op B.field` or `A.field op literal`
+    /// `A.field op B.field` or `A.field op literal`, for documents built in code;
+    /// the YAML parser produces [`RuleExpression::Expr`].
     Comparison {
         left: FieldPath,
         op: CompOp,
         right: RuleOperand,
     },
-    /// `if condition then consequent`
-    Conditional {
-        condition: Box<RuleExpression>,
-        then: Box<RuleExpression>,
-    },
-    /// `sum(Entity.collection.field) op value`
-    Aggregate {
-        func: AggFunc,
-        path: FieldPath,
-        op: CompOp,
-        value: RuleOperand,
-    },
     /// `unique(Entity.field1, Entity.field2)`
     UniqueComposite(Vec<FieldPath>),
-    /// `count(Entity.collection) op value`
-    CountConstraint {
-        path: FieldPath,
-        op: CompOp,
-        value: RuleOperand,
-    },
     /// General boolean expression rule (evaluated via `datjit_core::expr`).
     Expr(String),
     /// Cross-row validation that runs after all rows of an entity are generated.
     CrossRow {
         entity: String,
         group_by: Option<String>,
-        check: super::decorator::Expression,
+        check: Expression,
         on_violation: Option<ViolationAction>,
         /// Probability of intentionally generating violations (for test data).
         probability: Option<f64>,
@@ -130,7 +97,7 @@ pub enum RuleExpression {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ViolationAction {
     /// Fields to set on violation, e.g. `PR.x1aeplegalerror = 1`.
-    pub set_fields: Vec<(FieldPath, super::decorator::Expression)>,
+    pub set_fields: Vec<(FieldPath, Expression)>,
     /// User-facing error message template.
     pub error: Option<String>,
 }
@@ -144,7 +111,6 @@ pub enum RuleOperand {
     String(String),
     Bool(bool),
     Null,
-    Range(i64, i64),
 }
 
 /// Comparison operator.
@@ -156,7 +122,6 @@ pub enum CompOp {
     Gt,
     Lte,
     Gte,
-    In,
 }
 
 impl CompOp {
@@ -168,29 +133,6 @@ impl CompOp {
             CompOp::Gt => ">",
             CompOp::Lte => "<=",
             CompOp::Gte => ">=",
-            CompOp::In => "in",
-        }
-    }
-}
-
-/// Aggregate function.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum AggFunc {
-    Sum,
-    Count,
-    Avg,
-    Min,
-    Max,
-}
-
-impl AggFunc {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            AggFunc::Sum => "sum",
-            AggFunc::Count => "count",
-            AggFunc::Avg => "avg",
-            AggFunc::Min => "min",
-            AggFunc::Max => "max",
         }
     }
 }

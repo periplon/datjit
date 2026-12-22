@@ -13,6 +13,7 @@ use datjit_core::ports::{GenerateOptions, GeneratedDataSet, OutputWriter, WriteO
 use datjit_core::value::Value;
 use datjit_output::encode::JsonValueRef;
 use datjit_output::JsonWriter;
+use datjit_parser::check_yaml;
 
 use crate::service::DatjitService;
 
@@ -200,31 +201,38 @@ pub fn schema_diff_to_json(diff: &SchemaDiff) -> Result<String, DatjitError> {
     Ok(s)
 }
 
-/// Load a [`SchemaSummary`] from either an exported JSON summary file or a YAML DDL schema.
+/// Load a [`SchemaSummary`] from an exported JSON or YAML summary file or a YAML DDL schema.
 ///
-/// Paths ending in `.json` are parsed directly as JSON summaries. For other paths, a
-/// leading `{` attempts JSON summary deserialization first and falls back to YAML DDL
-/// parsing (handling flow-style YAML schemas).
+/// Paths ending in `.json` are parsed directly as JSON summaries. Other paths are read as
+/// an exported summary when they have its exact shape (YAML being a superset of JSON), and
+/// as a DDL schema otherwise.
 pub fn load_schema_summary(
     svc: &DatjitService,
     path: impl AsRef<Path>,
 ) -> Result<SchemaSummary, DatjitError> {
     let path = path.as_ref();
-    let raw = fs::read_to_string(path)?;
+    let located = |e: DatjitError| match e {
+        DatjitError::Parse { location, message } => {
+            DatjitError::parse(format!("{} ({location})", path.display()), message)
+        }
+        other => other,
+    };
+    let text = fs::read_to_string(path)
+        .map_err(|e| std::io::Error::new(e.kind(), format!("open {}: {e}", path.display())))?;
+    let raw = text.strip_prefix('\u{feff}').unwrap_or(&text);
     if path
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
     {
-        return serde_json::from_str::<SchemaSummary>(&raw)
+        return serde_json::from_str::<SchemaSummary>(raw)
             .map_err(|e| DatjitError::parse(path.display().to_string(), e.to_string()));
     }
-    if raw.trim_start().starts_with('{') {
-        if let Ok(sum) = serde_json::from_str::<SchemaSummary>(&raw) {
-            return Ok(sum);
-        }
+    check_yaml(raw).map_err(located)?;
+    if let Ok(summary) = serde_yaml::from_str::<SchemaSummary>(raw) {
+        return Ok(summary);
     }
-    let doc = svc.parse(&raw)?;
+    let doc = svc.parse(raw).map_err(located)?;
     Ok(svc.schema_summary(&doc))
 }
 
@@ -242,6 +250,18 @@ entities:
     id: uuid @primary
     title: product.title
 "#;
+
+    #[test]
+    fn deeply_nested_summary_files_are_refused_before_yaml_reads_them() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("summary.yaml");
+        fs::write(&path, "{".repeat(500_000)).expect("write");
+        let err = load_schema_summary(&DatjitService::new_default(), &path)
+            .expect_err("nested too deep")
+            .to_string();
+        assert!(err.contains("summary.yaml"), "{err}");
+        assert!(err.contains("nested deeper than"), "{err}");
+    }
 
     #[test]
     fn one_call_string_helpers_work() {
@@ -299,6 +319,20 @@ entities:
         fs::write(&sum_path, &sum_json).expect("write sum");
         let sum_from_json = load_schema_summary(&svc, &sum_path).expect("load json");
         assert_eq!(sum_from_yaml, sum_from_json);
+
+        let yaml_path = dir.path().join("summary.yaml");
+        fs::write(
+            &yaml_path,
+            schema_summary_to_yaml(&sum_from_yaml).expect("to yaml"),
+        )
+        .expect("write yaml summary");
+        let reloaded = load_schema_summary(&svc, &yaml_path).expect("load yaml summary");
+        assert_eq!(sum_from_yaml, reloaded);
+
+        let missing = load_schema_summary(&svc, dir.path().join("nope.yaml"))
+            .expect_err("missing file")
+            .to_string();
+        assert!(missing.contains("nope.yaml"), "{missing}");
 
         // Unknown format fails before creating or truncating the output file.
         let bad_out = dir.path().join("should_not_exist/out.parquet");

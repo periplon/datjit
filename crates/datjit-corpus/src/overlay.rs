@@ -1,16 +1,13 @@
 //! Arbitrary JSON corpus overlay loading, key validation, deterministic weighted
 //! sampling, and atomic `--source key=url` overlay updating.
 
-use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::path::PathBuf;
 
 use datjit_core::error::DatjitError;
 use datjit_core::ports::CorpusEntry;
 use datjit_core::value::Value;
 use indexmap::IndexMap;
 use rand::Rng;
-use serde::Serialize;
 
 /// Maximum permitted download size for a single overlay JSON source (16 MiB).
 pub const MAX_OVERLAY_DOWNLOAD_BYTES: usize = 16 * 1024 * 1024;
@@ -88,7 +85,10 @@ pub fn valid_overlay_key(key: &str) -> bool {
     true
 }
 
-/// Canonical underscore filename for a corpus key (e.g. `custom.widget` -> `custom_widget.json`).
+/// Underscore filename for a corpus key (e.g. `custom.widget` -> `custom_widget.json`).
+///
+/// Different keys can share it, so new files are named after the key itself
+/// (`custom.widget.json`); this form is still read.
 pub fn corpus_filename(key: &str) -> String {
     format!("{}.json", key.replace('.', "_"))
 }
@@ -110,7 +110,11 @@ pub fn effective_weight(weight: Option<f64>) -> f64 {
 pub fn parse_overlay_entries(raw: &[u8]) -> Result<Vec<CorpusEntry>, DatjitError> {
     let parsed: serde_json::Value = serde_json::from_slice(raw)
         .map_err(|e| DatjitError::Corpus(format!("invalid overlay JSON: {e}")))?;
+    overlay_entries(&parsed)
+}
 
+/// [`parse_overlay_entries`] for JSON that is already parsed.
+pub(crate) fn overlay_entries(parsed: &serde_json::Value) -> Result<Vec<CorpusEntry>, DatjitError> {
     let items = parsed
         .as_array()
         .ok_or_else(|| DatjitError::Corpus("overlay JSON must be a top-level array".into()))?;
@@ -176,6 +180,14 @@ pub fn parse_overlay_entries(raw: &[u8]) -> Result<Vec<CorpusEntry>, DatjitError
     Ok(entries)
 }
 
+/// Message of `error` without the prefix that [`DatjitError`] would repeat when nested.
+pub(crate) fn reason(error: DatjitError) -> String {
+    match error {
+        DatjitError::Corpus(message) => message,
+        other => other.to_string(),
+    }
+}
+
 fn json_to_meta_value(v: &serde_json::Value) -> Option<Value> {
     match v {
         serde_json::Value::Null => Some(Value::Null),
@@ -215,23 +227,35 @@ pub fn sample_weighted_entries(
     entries.last().map(|e| e.value.clone())
 }
 
+/// `text` for an error message, without anything that follows a URL scheme: a URL can hold
+/// credentials.
+fn without_url(text: &str) -> String {
+    match text.split_once("://") {
+        Some((before, _)) => format!("{before}://..."),
+        None => text.to_string(),
+    }
+}
+
 /// Parse a `key=url` source specification.
 pub fn parse_overlay_source(raw: &str) -> Result<(String, String), DatjitError> {
     let Some((key, url)) = raw.split_once('=') else {
         return Err(DatjitError::Corpus(format!(
-            "invalid corpus source {raw:?} (expected key=url)"
+            "invalid corpus source {:?} (expected key=url)",
+            without_url(raw)
         )));
     };
     let key = key.trim();
     let url = url.trim();
     if key.is_empty() || url.is_empty() {
         return Err(DatjitError::Corpus(format!(
-            "invalid corpus source {raw:?} (key and url are required)"
+            "invalid corpus source {:?} (key and url are required)",
+            without_url(raw)
         )));
     }
     if !valid_overlay_key(key) {
         return Err(DatjitError::Corpus(format!(
-            "invalid corpus source key {key:?}"
+            "invalid corpus source key {:?}",
+            without_url(key)
         )));
     }
     Ok((key.to_string(), url.to_string()))
@@ -254,19 +278,15 @@ pub fn default_overlay_sources_from_env() -> Result<Vec<(String, String)>, Datji
     Ok(out)
 }
 
-#[derive(Serialize)]
-struct NormalizedOverlayEntry<'a> {
-    name: &'a str,
-    weight: f64,
-}
-
-/// Download, validate, and atomically install `--source key=url` JSON overlays into
-/// `<overlay_dir>/data/<key_underscored>.json`.
+/// Download, validate, and install `--source key=url` JSON overlays into
+/// `<overlay_dir>/data/<key>.json`.
 ///
-/// Enforces a 16 MiB per-source size cap, 30s HTTP timeout, strict key validation
-/// (no path traversal), and atomic temp-file + rename persistence.
+/// Enforces a 16 MiB per-source size cap, 30s HTTP timeout and strict key validation (no
+/// path traversal), and rejects lists without entries. The overlays are installed together
+/// once all of them are valid: if any source fails, no file changes.
+#[cfg(feature = "updater")]
 pub fn update_overlay_sources(
-    overlay_dir: &Path,
+    overlay_dir: &std::path::Path,
     sources: &[(String, String)],
 ) -> Result<Vec<String>, DatjitError> {
     if sources.is_empty() {
@@ -274,95 +294,86 @@ pub fn update_overlay_sources(
             "no corpus overlay sources configured".into(),
         ));
     }
-
-    let data_dir = overlay_dir.join("data");
-    std::fs::create_dir_all(&data_dir)?;
-
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(OVERLAY_DOWNLOAD_TIMEOUT_SECS))
-        .build()
-        .map_err(|e| DatjitError::Corpus(format!("create HTTP client: {e}")))?;
-
-    let mut updated = Vec::with_capacity(sources.len());
-    for (raw_key, raw_url) in sources {
-        let key = raw_key.trim();
-        let url = raw_url.trim();
-        if key.is_empty() || url.is_empty() {
+    for (key, url) in sources {
+        if key.trim().is_empty() || url.trim().is_empty() {
             return Err(DatjitError::Corpus(
                 "invalid corpus source: key and url are required".into(),
             ));
         }
-        if !valid_overlay_key(key) {
+        if !valid_overlay_key(key.trim()) {
             return Err(DatjitError::Corpus(format!(
-                "invalid corpus source key {key:?}"
+                "invalid corpus source key {:?}",
+                without_url(key.trim())
             )));
         }
+    }
+    reject_keys_that_differ_in_case(&overlay_dir.join("data"), sources)?;
 
-        let payload = download_overlay(&client, url)
-            .map_err(|e| DatjitError::Corpus(format!("download {key}: {e}")))?;
-        let entries = parse_overlay_entries(&payload)
-            .map_err(|e| DatjitError::Corpus(format!("parse {key}: {e}")))?;
-
-        let normalized: Vec<NormalizedOverlayEntry<'_>> = entries
-            .iter()
-            .map(|e| NormalizedOverlayEntry {
-                name: &e.value,
-                weight: effective_weight(e.weight),
-            })
-            .collect();
-
-        let mut encoded = serde_json::to_vec_pretty(&normalized)
-            .map_err(|e| DatjitError::Corpus(format!("encode {key}: {e}")))?;
-        encoded.push(b'\n');
-
-        let target = data_dir.join(corpus_filename(key));
-        atomic_write(&target, &encoded)
-            .map_err(|e| DatjitError::Corpus(format!("write {key}: {e}")))?;
-        updated.push(key.to_string());
+    let timeout = std::time::Duration::from_secs(OVERLAY_DOWNLOAD_TIMEOUT_SECS);
+    let fetch = crate::fetch::Fetcher::new(timeout, &|_| {})?;
+    let mut files = Vec::with_capacity(sources.len());
+    for (key, url) in sources {
+        let key = key.trim();
+        let content = download_overlay(&fetch, url.trim())
+            .map_err(|e| DatjitError::Corpus(format!("corpus source {key}: {}", reason(e))))?;
+        files.push((key, content));
     }
 
-    Ok(updated)
+    let mut staging = crate::install::Staging::new(overlay_dir)?;
+    for (key, content) in &files {
+        staging.add(&format!("data/{key}.json"), content)?;
+    }
+    staging.commit()?;
+    Ok(files.iter().map(|(key, _)| key.to_string()).collect())
 }
 
-fn download_overlay(client: &reqwest::blocking::Client, url: &str) -> Result<Vec<u8>, DatjitError> {
-    let resp = client
-        .get(url)
-        .send()
-        .map_err(|e| DatjitError::Corpus(e.to_string()))?;
-
-    let status = resp.status();
-    let mut limited = resp.take((MAX_OVERLAY_DOWNLOAD_BYTES + 1) as u64);
-    let mut buf = Vec::new();
-    limited
-        .read_to_end(&mut buf)
-        .map_err(|e| DatjitError::Corpus(e.to_string()))?;
-
-    if buf.len() > MAX_OVERLAY_DOWNLOAD_BYTES {
-        return Err(DatjitError::Corpus(format!(
-            "response exceeded {} byte limit",
-            MAX_OVERLAY_DOWNLOAD_BYTES
-        )));
+/// `custom.a` and `custom.A` are different keys, but one file where the file system ignores
+/// case, and installing one would replace the data of the other.
+#[cfg(feature = "updater")]
+fn reject_keys_that_differ_in_case(
+    data_dir: &std::path::Path,
+    sources: &[(String, String)],
+) -> Result<(), DatjitError> {
+    let mut installed: Vec<String> = std::fs::read_dir(data_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter_map(|name| name.strip_suffix(".json").map(String::from))
+        .collect();
+    installed.sort();
+    let keys: Vec<&str> = sources.iter().map(|(key, _)| key.trim()).collect();
+    for key in &keys {
+        let differs = |other: &&str| other.eq_ignore_ascii_case(key) && other != key;
+        // The file of `key` exists without being listed only under another spelling.
+        let shares_file = !installed.iter().any(|name| name == key)
+            && data_dir.join(format!("{key}.json")).exists();
+        let on_disk = installed.iter().map(String::as_str).filter(|_| shares_file);
+        if let Some(other) = keys.iter().copied().chain(on_disk).find(differs) {
+            return Err(DatjitError::Corpus(format!(
+                "corpus keys {key:?} and {other:?} differ only in case"
+            )));
+        }
     }
-    if !status.is_success() {
-        let body = String::from_utf8_lossy(&buf);
-        return Err(DatjitError::Corpus(format!("{status}: {}", body.trim())));
-    }
-    Ok(buf)
-}
-
-/// Atomically write `data` to `path` via a sibling temporary file + rename.
-pub fn atomic_write(path: &Path, data: &[u8]) -> Result<(), DatjitError> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| DatjitError::Corpus(format!("path has no parent: {}", path.display())))?;
-    std::fs::create_dir_all(parent)?;
-
-    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-    tmp.write_all(data)?;
-    tmp.flush()?;
-    tmp.persist(path)
-        .map_err(|e| DatjitError::Corpus(format!("atomic rename failed: {}", e.error)))?;
     Ok(())
+}
+
+/// Download an overlay and return it as a normalized list of names with weights.
+#[cfg(feature = "updater")]
+fn download_overlay(fetch: &crate::fetch::Fetcher, url: &str) -> Result<Vec<u8>, DatjitError> {
+    let entries =
+        parse_overlay_entries(&fetch.get_capped(url, MAX_OVERLAY_DOWNLOAD_BYTES as u64)?)?;
+    if entries.is_empty() {
+        return Err(DatjitError::Corpus("the list has no entries".into()));
+    }
+    let entries: Vec<serde_json::Value> = entries
+        .iter()
+        .map(|e| serde_json::json!({"name": e.value, "weight": effective_weight(e.weight)}))
+        .collect();
+    let mut encoded = serde_json::to_vec_pretty(&entries)
+        .map_err(|e| DatjitError::Corpus(format!("encode overlay: {e}")))?;
+    encoded.push(b'\n');
+    Ok(encoded)
 }
 
 #[cfg(test)]
@@ -370,9 +381,6 @@ mod tests {
     use super::*;
     use rand::SeedableRng;
     use rand_chacha::ChaCha8Rng;
-    use std::io::{BufRead, BufReader};
-    use std::net::TcpListener;
-    use std::thread;
 
     #[test]
     fn test_valid_overlay_key_and_path_traversal_rejection() {
@@ -512,63 +520,111 @@ mod tests {
             "expected Common to dominate: {common_hits}"
         );
     }
+}
 
-    #[test]
-    fn test_atomic_write_creates_and_replaces_cleanly() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("data").join("custom_widget.json");
-        atomic_write(&path, b"[\"first\"]\n").unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[\"first\"]\n");
+#[cfg(all(test, feature = "updater"))]
+mod update_tests {
+    use super::*;
+    use crate::fetch::test_server::{Route, TestServer};
 
-        atomic_write(&path, b"[\"second\"]\n").unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[\"second\"]\n");
-
-        // No leftover temp files in directory.
-        let count = std::fs::read_dir(dir.path().join("data")).unwrap().count();
-        assert_eq!(count, 1);
+    fn sources(server: &TestServer, keys: &[(&str, &str)]) -> Vec<(String, String)> {
+        keys.iter()
+            .map(|(key, path)| (key.to_string(), format!("{}{path}", server.origin())))
+            .collect()
     }
 
     #[test]
     fn test_update_overlay_sources_downloads_validates_and_writes_atomically() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut reader = BufReader::new(&mut stream);
-            loop {
-                let mut line = String::new();
-                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" || line == "\n" {
-                    break;
-                }
-            }
-            let body = r#"["WidgetB", {"name": "WidgetA", "weight": 3.0}]"#;
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            );
-            let _ = stream.write_all(resp.as_bytes());
-        });
-
+        let server = TestServer::start(vec![Route::new(
+            "/widgets.json",
+            r#"["WidgetB", {"name": "WidgetA", "weight": 3.0}]"#,
+        )]);
         let tmp = tempfile::tempdir().unwrap();
-        let updated = update_overlay_sources(
-            tmp.path(),
-            &[(
-                "custom.widget".to_string(),
-                format!("http://{addr}/widgets.json"),
-            )],
-        )
-        .unwrap();
-        server.join().unwrap();
+        let from = sources(&server, &[("custom.widget", "/widgets.json")]);
+        let updated = update_overlay_sources(tmp.path(), &from).unwrap();
 
         assert_eq!(updated, vec!["custom.widget"]);
-        let written = std::fs::read(tmp.path().join("data").join("custom_widget.json")).unwrap();
+        let written = std::fs::read(tmp.path().join("data").join("custom.widget.json")).unwrap();
         let entries = parse_overlay_entries(&written).unwrap();
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].value, "WidgetA");
         assert_eq!(entries[0].weight, Some(3.0));
         assert_eq!(entries[1].value, "WidgetB");
         assert_eq!(entries[1].weight, Some(1.0));
+    }
+
+    #[test]
+    fn test_keys_that_differ_in_dots_get_their_own_files() {
+        let server = TestServer::start(vec![
+            Route::new("/dot", r#"["dot"]"#),
+            Route::new("/line", r#"["line"]"#),
+        ]);
+        let tmp = tempfile::tempdir().unwrap();
+        let from = sources(&server, &[("a.b_c", "/dot"), ("a_b.c", "/line")]);
+        update_overlay_sources(tmp.path(), &from).unwrap();
+        for (key, value) in [("a.b_c", "dot"), ("a_b.c", "line")] {
+            let written = std::fs::read(tmp.path().join(format!("data/{key}.json"))).unwrap();
+            assert_eq!(parse_overlay_entries(&written).unwrap()[0].value, value);
+        }
+    }
+
+    #[test]
+    fn test_keys_that_differ_only_in_case_are_refused() {
+        let server = TestServer::start(vec![Route::new("/new", r#"["new"]"#)]);
+        let tmp = tempfile::tempdir().unwrap();
+        let installed = tmp.path().join("data").join("custom.a.json");
+        std::fs::create_dir_all(tmp.path().join("data")).unwrap();
+        std::fs::write(&installed, r#"["old"]"#).unwrap();
+        let both = [("custom.a", "/new"), ("custom.A", "/new")];
+        let err = update_overlay_sources(tmp.path(), &sources(&server, &both)).unwrap_err();
+        assert!(err.to_string().contains("only in case"), "{err}");
+
+        // On its own the second key is fine unless it would land in the file of the first.
+        let ignores_case = tmp.path().join("DATA").exists();
+        let updated = update_overlay_sources(tmp.path(), &sources(&server, &both[1..]));
+        assert_eq!(updated.is_err(), ignores_case, "{updated:?}");
+        let kept = std::fs::read_to_string(&installed).unwrap();
+        assert_eq!(kept, r#"["old"]"#);
+    }
+
+    #[test]
+    fn test_source_errors_hide_credentials() {
+        for raw in [
+            "https://me:secret@host/list.json",
+            "https://me:secret@host/list.json?a=b",
+            "=https://me:secret@host/list.json",
+            "bad key=https://me:secret@host/list.json",
+        ] {
+            let err = parse_overlay_source(raw).unwrap_err().to_string();
+            assert!(!err.contains("secret"), "{err}");
+        }
+    }
+
+    #[test]
+    fn test_one_bad_overlay_source_changes_nothing() {
+        let server = TestServer::start(vec![
+            Route::new("/good", r#"["new"]"#),
+            Route::new("/empty", "[]"),
+            Route::new("/page", "<html></html>"),
+            Route::new("/cut", r#"["new"]"#).cut_off(),
+        ]);
+        let tmp = tempfile::tempdir().unwrap();
+        let good = tmp.path().join("data").join("custom.good.json");
+        update_overlay_sources(tmp.path(), &sources(&server, &[("custom.good", "/good")])).unwrap();
+        std::fs::write(&good, r#"["old"]"#).unwrap();
+
+        for bad in ["/empty", "/page", "/cut", "/missing"] {
+            let from = sources(&server, &[("custom.good", "/good"), ("custom.bad", bad)]);
+            let err = update_overlay_sources(tmp.path(), &from).unwrap_err();
+            assert!(err.to_string().contains("custom.bad"), "{bad}: {err}");
+            assert_eq!(std::fs::read_to_string(&good).unwrap(), r#"["old"]"#);
+            let left: Vec<_> = std::fs::read_dir(tmp.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .filter(|name| name != crate::install::LOCK_FILE)
+                .collect();
+            assert_eq!(left, ["data"], "{bad}");
+        }
     }
 
     #[test]
@@ -584,73 +640,15 @@ mod tests {
 
     #[test]
     fn test_update_overlay_sources_non_2xx_and_16_mib_cap() {
-        // Non-2xx status error
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut reader = BufReader::new(&mut stream);
-            loop {
-                let mut line = String::new();
-                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" || line == "\n" {
-                    break;
-                }
-            }
-            let body = "upstream error";
-            let resp = format!(
-                "HTTP/1.1 500 Internal Server Error\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            );
-            let _ = stream.write_all(resp.as_bytes());
-        });
-
+        let server = TestServer::start(vec![
+            Route::new("/fail", r#"["upstream error"]"#).status(500),
+            Route::new("/huge", vec![b' '; MAX_OVERLAY_DOWNLOAD_BYTES + 64]),
+        ]);
         let tmp = tempfile::tempdir().unwrap();
-        let err = update_overlay_sources(
-            tmp.path(),
-            &[("custom.fail".to_string(), format!("http://{addr}/fail"))],
-        )
-        .unwrap_err();
-        server.join().unwrap();
-        assert!(err.to_string().contains("500"), "unexpected error: {err}");
-
-        // 16 MiB download overflow rejection
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut reader = BufReader::new(&mut stream);
-            loop {
-                let mut line = String::new();
-                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" || line == "\n" {
-                    break;
-                }
-            }
-            let total_len = MAX_OVERLAY_DOWNLOAD_BYTES + 64;
-            let header = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {total_len}\r\nConnection: close\r\n\r\n"
-            );
-            let _ = stream.write_all(header.as_bytes());
-            let chunk = vec![b' '; 64 * 1024];
-            let mut remaining = total_len;
-            while remaining > 0 {
-                let n = remaining.min(chunk.len());
-                if stream.write_all(&chunk[..n]).is_err() {
-                    break;
-                }
-                remaining -= n;
-            }
-        });
-
-        let err = update_overlay_sources(
-            tmp.path(),
-            &[("custom.huge".to_string(), format!("http://{addr}/huge"))],
-        )
-        .unwrap_err();
-        server.join().unwrap();
-        assert!(
-            err.to_string().contains("byte limit"),
-            "expected byte limit error, got: {err}"
-        );
+        for (path, problem) in [("/fail", "500"), ("/huge", "byte limit")] {
+            let from = sources(&server, &[("custom.fail", path)]);
+            let err = update_overlay_sources(tmp.path(), &from).unwrap_err();
+            assert!(err.to_string().contains(problem), "unexpected error: {err}");
+        }
     }
 }

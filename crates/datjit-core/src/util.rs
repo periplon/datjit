@@ -1,6 +1,12 @@
 //! Small pure-domain parsing and string utility helpers shared across crates.
 
+use std::cell::Cell;
+
 use crate::error::DatjitError;
+
+/// Deepest nesting accepted by the type, expression and pattern parsers, so that
+/// hostile schemas cannot overflow the stack.
+pub const MAX_NESTING_DEPTH: usize = 128;
 
 /// Strip matching surrounding single or double quotes after trimming whitespace
 /// (e.g. `"\"ES\""` -> `"ES"`, `"'FR'"` -> `"FR"`).
@@ -15,6 +21,32 @@ pub fn strip_quotes(s: &str) -> &str {
     } else {
         s
     }
+}
+
+/// Read a decorator argument: a quoted string loses its quotes and has `\"`, `\'`, `\\`,
+/// `\n`, `\t` and `\r` resolved (other escapes are kept verbatim); bare text is only trimmed.
+pub fn unquote(s: &str) -> String {
+    let inner = strip_quotes(s);
+    if inner.len() == s.trim().len() || !inner.contains('\\') {
+        return inner.to_string();
+    }
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some('r') => out.push('\r'),
+            Some(quoted @ ('"' | '\'' | '\\')) => out.push(quoted),
+            Some(other) => out.extend(['\\', other]),
+            None => out.push('\\'),
+        }
+    }
+    out
 }
 
 /// Parse a seed string accepting either unsigned `u64` or signed `i64`
@@ -38,6 +70,40 @@ pub fn parse_seed_str(s: &str) -> Result<u64, DatjitError> {
     )))
 }
 
+/// Take `n` from `left`, which becomes 0 if there is less; false in that case.
+pub(crate) fn take(left: &Cell<usize>, n: usize) -> bool {
+    let rest = left.get().checked_sub(n);
+    left.set(rest.unwrap_or(0));
+    rest.is_some()
+}
+
+/// Join names for a message, showing only the first few of a long list and only the start of
+/// a long name.
+pub(crate) fn join_some<I>(names: I) -> String
+where
+    I: IntoIterator<Item: AsRef<str>, IntoIter: ExactSizeIterator>,
+{
+    const SHOWN: usize = 10;
+    const NAME_CHARS: usize = 100;
+    let names = names.into_iter();
+    let more = names.len().saturating_sub(SHOWN);
+    let mut text = String::new();
+    for name in names.take(SHOWN) {
+        if !text.is_empty() {
+            text.push_str(", ");
+        }
+        let name = name.as_ref();
+        match name.char_indices().nth(NAME_CHARS) {
+            Some((end, _)) => text.extend([&name[..end], "..."]),
+            None => text.push_str(name),
+        }
+    }
+    if more > 0 {
+        text.push_str(&format!(" and {more} more"));
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -52,6 +118,14 @@ mod tests {
         assert_eq!(strip_quotes("  'FR'  "), "FR");
         assert_eq!(strip_quotes("DE"), "DE");
         assert_eq!(strip_quotes("\"mixed'"), "\"mixed'");
+    }
+
+    #[test]
+    fn test_unquote() {
+        assert_eq!(unquote(r#""say \"hi\"""#), r#"say "hi""#);
+        assert_eq!(unquote(r"'it\'s \\ \d\n'"), "it's \\ \\d\n");
+        assert_eq!(unquote(r"  bare\n "), r"bare\n");
+        assert_eq!(unquote("\"\""), "");
     }
 
     #[test]

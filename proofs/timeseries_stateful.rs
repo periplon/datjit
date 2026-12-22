@@ -1,7 +1,7 @@
 //! Formal verification of stateful time-series sequences (`@series`, `@walk`, `@chain`).
 //!
 //! Models `crates/datjit-generator/src/passes/stateful.rs`
-//! (`apply_series`, `apply_walk`, `apply_chain`).
+//! (`series_column`, `walk_column`, `format_walk_value`, `chain_column`).
 //!
 //! Proven properties:
 //! 1. **`@series` monotonicity**:
@@ -16,7 +16,9 @@
 //!    satisfies `min <= walk_step(cur, delta, Some(min), Some(max)) <= max`, and one-sided
 //!    bounds are similarly preserved. Across a trajectory of length `n = deltas.len() + 1`,
 //!    row `0` emits `start` unclamped with `0` draws, rows `k >= 1` are clamped to `[lo, hi]`,
-//!    and total RNG draws equal exact `n - 1` (matching `stateful.rs:201-245`).
+//!    and total RNG draws equal exact `n - 1` (matching `stateful.rs::walk_column`).
+//!    Rounding to the declared precision keeps a value within its bounds whenever some value of
+//!    that precision lies between them (`round_walk_value`, over exact scaled integers).
 //! 4. **`@chain` transition-table validity, exact cumulative-weight selection & fixed-draw accounting**:
 //!    - Models a real transition table `transitions: Vec<Vec<(usize, u64)>>` where a state
 //!      is absorbing iff `transitions[cur].is_empty()`.
@@ -198,7 +200,7 @@ pub struct WalkTrajectory {
     pub total_draws: usize,
 }
 
-/// Multi-step `@walk` trajectory matching `stateful.rs::apply_walk` lines 219-242:
+/// Multi-step `@walk` trajectory matching `stateful.rs::walk_column`:
 /// - Row `0` emits `start` verbatim (unclamped, **0 draws**), even if `start` lies outside `[lo, hi]`.
 /// - Every row `k >= 1` consumes **exact 1 draw** (`deltas[k - 1]`) and is clamped to `[lo, hi]`.
 /// - Total draws equal exact `n - 1` (where `n = deltas.len() + 1`).
@@ -243,6 +245,45 @@ pub fn walk_trajectory(
     }
 
     WalkTrajectory { vals, total_draws }
+}
+
+/// Round `x == q * unit + r` to a multiple of `unit`, inwards where the nearest multiple would
+/// leave `[lo, hi]` (`stateful.rs::format_walk_value`). `up` says whether the nearest multiple
+/// is the one above.
+pub fn round_walk_value(q: i64, r: i64, unit: i64, up: bool, lo: i64, hi: i64) -> (res: i64)
+    requires
+        0 <= r < unit,
+        up ==> r > 0,
+        lo <= q * unit + r <= hi,
+        i64::MIN <= q * unit,
+        (q + 1) * unit <= i64::MAX,
+    ensures
+        res == q * unit || (r > 0 && res == (q + 1) * unit),
+        forall|j: int| lo <= #[trigger] (j * unit) <= hi ==> lo <= res <= hi,
+{
+    proof {
+        assert((q + 1) * unit == q * unit + unit) by (nonlinear_arith);
+        assert forall|j: int| lo <= #[trigger] (j * unit) <= hi implies
+            (q * unit < lo ==> (q + 1) * unit <= hi) && ((q + 1) * unit > hi ==> q * unit >= lo)
+        by {
+            if j <= q {
+                assert(j * unit <= q * unit) by (nonlinear_arith)
+                    requires j <= q, unit > 0;
+            } else {
+                assert((q + 1) * unit <= j * unit) by (nonlinear_arith)
+                    requires q + 1 <= j, unit > 0;
+            }
+        };
+    }
+    let below = q * unit;
+    if up {
+        let above = below + unit;
+        if above > hi { below } else { above }
+    } else if below < lo {
+        below + unit
+    } else {
+        below
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -315,7 +356,7 @@ pub open spec fn valid_markov_transition(
     }
 }
 
-/// Single Markov transition step mirroring `stateful.rs::apply_chain` lines 306-324:
+/// Single Markov transition step mirroring `stateful.rs::chain_column`:
 /// - If `transitions[cur_state]` is empty (absorbing), stays at `cur_state`.
 /// - Otherwise scans outgoing edges accumulating `acc += edge.1`, selecting the exact
 ///   edge `k` whose half-open cumulative-weight interval `[sum(0..k), sum(0..k+1))`
@@ -418,7 +459,7 @@ pub struct ChainTrajectory {
     pub total_draws: usize,
 }
 
-/// Execute an `n`-row `@chain` trajectory matching `stateful.rs::apply_chain`:
+/// Execute an `n`-row `@chain` trajectory matching `stateful.rs::chain_column`:
 /// - Row `0` emits `start` with **0 draws**.
 /// - Every row `i >= 1` ALWAYS consumes **exact 1 draw** (even when the current state
 ///   is absorbing!) and transitions via `markov_step`.

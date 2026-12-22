@@ -1,106 +1,199 @@
 # Datjit Corpus Sources
 
-Complete reference for all data sources downloaded by `datjit corpus update`.
+Reference for the 46 public datasets that `datjit corpus update` downloads, and for the overlay files you can add yourself.
 
 ## Overview
 
-The corpus system downloads structured data from public sources and stores it as JSON files in `~/.datjit/corpus/`. The data powers realistic synthetic data generation for all semantic types in DDL schemas.
+`datjit` generates with an embedded corpus (27 keys, 936 entries: names, US cities, job titles, companies, texts). It needs no files and no network.
 
-```
-~/.datjit/corpus/
-  en-US/                    # Locale-specific (US English)
-    person_first.json       # First names with gender + frequency
-    person_last.json        # Surnames with frequency
-    cities.json             # Cities worldwide with coordinates
-    postal_codes.json       # US ZIP codes with city/state
-  shared/                   # Language-neutral / global
-    countries.json          # Countries with currencies, phone codes
-    admin1.json             # States/provinces worldwide
-    timezones.json          # IANA timezones
-    currencies.json         # ISO 4217 currencies with symbols
-    languages.json          # ISO 639 language codes
-    job_titles.json         # O*NET occupations + alternate titles
-    phone_formats.json      # Phone patterns per country
-    credit_card_bins.json   # Card number prefixes by brand
-    product_categories.json # Google product taxonomy
-    products.json           # Best Buy product catalog
-    airports.json           # Airports with IATA codes
-    airlines.json           # Airlines with IATA/ICAO
-    vehicles.json           # Vehicle makes/models
-    foods.json              # USDA foundation foods
-    food_products.json      # Open Food Facts products
-    institutions.json       # US colleges/universities
-    stock_tickers.json      # SEC company tickers
-    companies.json          # Wikidata global companies
-    german_companies.json   # German Handelsregister
-    icd10_codes.json        # ICD-10 medical diagnosis codes
-    mac_vendors.json        # IEEE OUI MAC prefixes
-    tlds.json               # IANA top-level domains
-    mime_types.json         # IANA media types
-    locale_formats.json     # CLDR locale formatting rules
+Downloaded data and overlay files are used as soon as they are installed. The output of a schema and seed therefore depends on the installed data. To use embedded data only, for example for results that must be the same on every machine, name an empty directory with `--corpus-dir`.
+
+```bash
+# Download every dataset
+datjit corpus update
+
+# Use them
+datjit generate schema.yaml
+
+# Use the data in another directory
+datjit generate schema.yaml --corpus-dir ./corpus
+DATJIT_CORPUS_DIR=./corpus datjit generate schema.yaml
+
+# Show what is installed, and the known sources
+datjit corpus info
+datjit corpus list
 ```
 
-## Source Details
+`generate`, `validate`, `repl` and the `corpus` commands use the directory given by `--corpus-dir`, else by `$DATJIT_CORPUS_DIR`, else `$XDG_DATA_HOME/datjit/corpus`, else `~/.datjit/corpus`.
 
-### Person Names
+`--corpus-dir` must name an existing directory. If `DATJIT_CORPUS_DIR` names a missing one, `generate`, `validate` and `repl` print a warning and use the embedded corpus. `datjit mcp` always uses the embedded corpus.
 
-| File | Source | License | Records | Notes |
-|------|--------|---------|---------|-------|
-| `en-US/person_first.json` | US Census Bureau 1990 First Names | Public Domain | 5,494 | Gender + frequency weight per name |
-| `en-US/person_last.json` | US Census Bureau 2010 Surnames | Public Domain | 5,000 | Frequency weight (per 100K population) |
+## Overlay Files
 
-**Format:**
+An overlay replaces the data of one semantic type, built-in or new. It is a JSON array of strings, or of objects with `name` (or `value`) and an optional `weight`:
+
 ```json
-[{"name": "James", "weight": 3.318, "gender": "male"}, ...]
-[{"name": "Smith", "weight": 2442.0, "gender": null}, ...]
+["Mars", {"name": "Venus", "weight": 3}]
 ```
 
-**URLs:**
-- `https://www2.census.gov/topics/genealogy/1990surnames/dist.female.first`
-- `https://www2.census.gov/topics/genealogy/1990surnames/dist.male.first`
-- `https://www2.census.gov/topics/genealogy/2010surnames/names.zip`
+Saved as `custom.planet.json` in the corpus directory, it makes `custom.planet` a valid type:
 
----
-
-### Geography & Addresses
-
-| File | Source | License | Records | Notes |
-|------|--------|---------|---------|-------|
-| `en-US/cities.json` | GeoNames cities15000 | CC BY 4.0 | 33,473 | Population > 15K, worldwide, with timezone |
-| `en-US/postal_codes.json` | GeoNames US postal codes | CC BY 4.0 | 41,490 | ZIP -> city -> state -> lat/lng |
-| `shared/countries.json` | GeoNames countryInfo | CC BY 4.0 | 252 | ISO codes, capital, currency, phone prefix |
-| `shared/admin1.json` | GeoNames admin1Codes | CC BY 4.0 | 3,862 | States/provinces per country |
-| `shared/timezones.json` | GeoNames timeZones | CC BY 4.0 | 418 | IANA timezone + GMT offset + country |
-
-**City entry format:**
-```json
-{"name": "New York", "ascii_name": "New York", "lat": 40.7143, "lng": -74.006,
- "country": "US", "admin1": "NY", "population": 8804190, "timezone": "America/New_York"}
+```yaml
+domain: space
+entities:
+  Probe:
+    id: uuid @primary
+    target: custom.planet
 ```
 
-**Country entry format:**
-```json
-{"code": "US", "iso3": "USA", "name": "United States", "capital": "Washington",
- "population": 327167434, "continent": "NA", "currency_code": "USD",
- "currency_name": "Dollar", "phone_prefix": "1", "languages": "en-US,es-US,haw,fr"}
+Entries without a positive weight count as weight 1. A key is letters, digits and `_` in segments separated by `.`; the file may also be named with `_` in place of `.` (`custom_planet.json`).
+
+For each type, the first of these that exists is used:
+
+1. `<locale>/` in the corpus directory, such as `de-DE/person.first.json`
+2. the corpus directory itself
+3. `data/`
+4. the files written by `corpus update` (`shared/`, and four files in `en-US/`)
+5. the embedded corpus
+
+In each directory the plural name of a built-in type works as well (`company.names.json` for `company.name`). A file that exists but cannot be read, or has no usable entries, is an error.
+
+`corpus update` also installs overlays from URLs, up to 16 MiB each:
+
+```bash
+datjit corpus update --source custom.planet=https://example.com/planets.json
 ```
 
-**URLs:**
-- `https://download.geonames.org/export/dump/cities15000.zip`
-- `https://download.geonames.org/export/zip/US.zip`
-- `https://download.geonames.org/export/dump/countryInfo.txt`
-- `https://download.geonames.org/export/dump/admin1CodesASCII.txt`
-- `https://download.geonames.org/export/dump/timeZones.txt`
+`--source` can be repeated or given a comma-separated list. Without it, the variables `DATJIT_CORPUS_SOURCES` (comma-separated) and `DATJIT_CORPUS_SOURCE` are read. When sources are given, only those are downloaded, and if one fails none is installed.
 
----
+## Downloads
 
-### Jobs & Employment
+- Every source becomes one JSON file. "Least rows" in the tables is the smallest download that is accepted: one with fewer rows is refused, and so is one that is more than 10% smaller than the installed file.
+- A source that fails keeps its installed file. The others are installed together, and the command exits with 1. It lists each failed source with the reason, such as the HTTP status or an HTML page in place of data.
+- Requests identify themselves as `datjit/<version>`; the one to Wikidata adds the address of the project. Nothing about you or your schemas is sent.
+- The hidden file `.lock` in the corpus directory shows running updates to each other and stays there.
+- A download may have up to 256 MiB, an unpacked archive member 1 GiB, and a streamed file 2 GiB.
+- Large files (Open Food Facts, German Handelsregister and similar) are decompressed as a stream and read only up to the row limit of the source.
+- Files marked — under "Used by" are installed for reference; no semantic type reads them.
 
-| File | Source | License | Records | Notes |
-|------|--------|---------|---------|-------|
-| `shared/job_titles.json` | O*NET Database (US DoL) | CC BY 4.0 | 1,016 occupations + 55,024 alt titles | SOC codes, descriptions, job zones (1-5) |
+## Sources
 
-**Format:**
+The licenses are those of the publishers. Check them before you redistribute the data.
+
+"Checked 12/2026" says whether the start of the live file (64 KB; 1 MB for the German Handelsregister and MusicBrainz) had the format that `corpus update` expects in December 2026. Complete downloads were not tested. "Not in the sample" means that the service answered, but the data to compare lies further back in the file. A refused request does not show that a source is gone.
+
+`taxonomy.sic_*`, `taxonomy.cip_*`, `taxonomy.elf_*`, `taxonomy.cpv_*`, `taxonomy.mesh_*`, `erp.tax_rate`, `ecommerce.aisle`, `ecommerce.department` and `ecommerce.product_category` no longer have a source, because the files are gone from their publishers. They use the embedded corpus or your overlay files. Files that an earlier `corpus update` installed for them are still read.
+
+### Person names
+
+| File | Source | License | Least rows | Fields | Used by | Checked 12/2026 |
+|------|--------|---------|-----------:|--------|---------|-----------------|
+| `en-US/person_first.json` | [US Census First Names](https://www2.census.gov/topics/genealogy/1990surnames/) | Public Domain | 5,000 | `name`, `weight`, `gender` | `person.first`, `person.full`, usernames, emails | yes |
+| `en-US/person_last.json` | [US Census Surnames](https://www2.census.gov/topics/genealogy/2010surnames/names.zip) | Public Domain | 5,000 | `name`, `weight` | `person.last`, `person.full`, usernames, emails | no: refused with an HTML page |
+
+### Places
+
+| File | Source | License | Least rows | Fields | Used by | Checked 12/2026 |
+|------|--------|---------|-----------:|--------|---------|-----------------|
+| `en-US/cities.json` | [GeoNames Cities](https://download.geonames.org/export/dump/cities15000.zip) | CC BY 4.0 | 20,000 | `name`, `ascii_name`, `lat`, `lng`, `country`, `admin1`, `population`, `timezone` | `address.city` (US cities only) | yes |
+| `en-US/postal_codes.json` | [US Postal Codes](https://download.geonames.org/export/zip/US.zip) | CC BY 4.0 | 35,000 | `zip`, `city`, `state`, `state_code`, `lat`, `lng` | `address.zip` | yes |
+
+### Jobs
+
+| File | Source | License | Least rows | Fields | Used by | Checked 12/2026 |
+|------|--------|---------|-----------:|--------|---------|-----------------|
+| `shared/job_titles.json` | [O*NET Job Titles](https://www.onetcenter.org/dl_files/database/db_28_3_text/) | CC BY 4.0 | 10,000 | `occupations`: `soc_code`, `title`, `description`, `zone`; `alternate_titles`: `soc_code`, `title` | `job.title` | yes, except `Job Zones.txt` |
+
+### Companies and products
+
+| File | Source | License | Least rows | Fields | Used by | Checked 12/2026 |
+|------|--------|---------|-----------:|--------|---------|-----------------|
+| `shared/products.json` | [Best Buy Open Products](https://raw.githubusercontent.com/BestBuyAPIs/open-data-set/master/products.json) | Public Domain | 10,000 | `name`, `sku`, `price`, `manufacturer`, `category`, `description` | — | yes |
+| `shared/companies.json` | [Wikidata Companies](https://query.wikidata.org/sparql) | CC0 | 500 | `name`, `country`, `industry` | `company.name`, `company.industry` | no: no answer within 20 s |
+| `shared/german_companies.json` | [German Handelsregister](https://daten.offeneregister.de/de_companies_ocdata.jsonl.bz2) | CC0 | 10,000 | `name`, `city`, `state`, `register`, `status` | — | yes |
+
+### Shared reference data
+
+| File | Source | License | Least rows | Fields | Used by | Checked 12/2026 |
+|------|--------|---------|-----------:|--------|---------|-----------------|
+| `shared/timezones.json` | [GeoNames Time Zones](https://download.geonames.org/export/dump/timeZones.txt) | CC BY 4.0 | 300 | `timezone`, `country`, `gmt_offset` | `timezone` | yes |
+| `shared/countries.json` | [GeoNames Countries](https://download.geonames.org/export/dump/countryInfo.txt) | CC BY 4.0 | 240 | `code`, `iso3`, `name`, `capital`, `population`, `continent`, `currency_code`, `currency_name`, `phone_prefix`, `languages` | `address.country` | yes |
+| `shared/admin1.json` | [GeoNames Admin1 Regions](https://download.geonames.org/export/dump/admin1CodesASCII.txt) | CC BY 4.0 | 3,000 | `country`, `code`, `name` | `address.state` (US states only) | yes |
+| `shared/product_categories.json` | [Google Product Categories](https://www.google.com/basepages/producttype/taxonomy-with-ids.en-US.txt) | Public Domain | 5,000 | `id`, `name`, `path` | — | yes |
+| `shared/currencies.json` | [CLDR Currencies](https://raw.githubusercontent.com/unicode-org/cldr-json/main/cldr-json/) | Unicode License | 150 | `code`, `name`, `symbol`, `decimal_digits` | — | yes |
+| `shared/languages.json` | [ISO 639 Languages](https://www.loc.gov/standards/iso639-2/ISO-639-2_utf-8.txt) | Public Domain | 150 | `code`, `alpha3`, `name` | — | yes |
+| `shared/mime_types.json` | [IANA MIME Types](https://www.iana.org/assignments/media-types/media-types.xml) | Public Domain | 1,000 | `mime_type`, `category` | `file.mime` | yes |
+| `shared/airports.json` | [OurAirports](https://davidmegginson.github.io/ourairports-data/airports.csv) | Public Domain | 2,000 | `iata_code`, `name`, `city`, `country`, `lat`, `lng`, `airport_type` | — | yes |
+| `shared/airlines.json` | [OpenFlights Airlines](https://raw.githubusercontent.com/jpatokal/openflights/master/data/airlines.dat) | Open Database License | 500 | `name`, `iata`, `icao`, `country` | — | yes |
+| `shared/foods.json` | [USDA Foods](https://fdc.nal.usda.gov/fdc-datasets/FoodData_Central_foundation_food_csv_2024-10-31.zip) | Public Domain | 100 | `name`, `category` | — | no: tables not in the sample |
+| `shared/institutions.json` | [IPEDS Institutions](https://nces.ed.gov/ipeds/datacenter/data/HD2023.zip) | Public Domain | 5,000 | `name`, `city`, `state`, `control`, `level` | — | yes |
+| `shared/iso4217_currencies.json` | [ISO 4217 Currencies](https://www.six-group.com/dam/download/financial-information/data-center/iso-currrency/lists/list-one.xml) | Public Domain | 150 | `code`, `name`, `numeric_code`, `minor_units` | — | yes |
+| `shared/stock_tickers.json` | [SEC Stock Tickers](https://www.sec.gov/files/company_tickers_exchange.json) | Public Domain | 5,000 | `ticker`, `name`, `cik`, `exchange` | — | no: refused with HTTP 403 |
+| `shared/color_names.json` | [CSS Color Names](https://raw.githubusercontent.com/bahamas10/css-color-names/master/css-color-names.json) | MIT | 140 | `name`, `hex` | `color.name` | yes |
+| `shared/cryptocurrencies.json` | [Cryptocurrencies](https://raw.githubusercontent.com/crypti/cryptocurrencies/master/cryptocurrencies.json) | MIT | 1,000 | `symbol`, `name` | — | yes |
+
+### Accounting
+
+| File | Source | License | Least rows | Fields | Used by | Checked 12/2026 |
+|------|--------|---------|-----------:|--------|---------|-----------------|
+| `shared/accounting_plans.json` | [European Accounting Plans](https://raw.githubusercontent.com/odoo/odoo/18.0/addons/) | LGPL-3 | 100 | `country`, `code`, `name`, `name_en`, `level` | `accounting.*` | ES and DE; not FR, PT, BE, IT |
+
+### ERP (Odoo)
+
+| File | Source | License | Least rows | Fields | Used by | Checked 12/2026 |
+|------|--------|---------|-----------:|--------|---------|-----------------|
+| `shared/erp_countries.json` | [Odoo Countries](https://raw.githubusercontent.com/odoo/odoo/17.0/odoo/addons/base/data/res_country_data.xml) | LGPL-3.0 | 200 | `name`, `code`, `phone_code`, `currency_code`, `vat_label` | — | yes |
+| `shared/erp_states.json` | [Odoo States/Provinces](https://raw.githubusercontent.com/odoo/odoo/17.0/odoo/addons/base/data/res.country.state.csv) | LGPL-3.0 | 500 | `name`, `code`, `country_code` | — | yes |
+| `shared/erp_currencies.json` | [Odoo Currencies](https://raw.githubusercontent.com/odoo/odoo/17.0/odoo/addons/base/data/res_currency_data.xml) | LGPL-3.0 | 100 | `name`, `code`, `symbol`, `rounding`, `position` | — | yes |
+| `shared/erp_uom.json` | [Odoo Units of Measure](https://raw.githubusercontent.com/odoo/odoo/17.0/addons/uom/data/uom_data.xml) | LGPL-3.0 | 10 | `name`, `category`, `uom_type`, `factor` | `erp.uom` | yes |
+| `shared/erp_payment_terms.json` | [Odoo Payment Terms](https://raw.githubusercontent.com/odoo/odoo/17.0/addons/account/data/account_data.xml) | LGPL-3.0 | 5 | `name`, `note` | `erp.payment_term` | yes |
+| `shared/erp_incoterms.json` | [Odoo Incoterms](https://raw.githubusercontent.com/odoo/odoo/17.0/addons/account/data/account_incoterms_data.xml) | LGPL-3.0 | 10 | `name`, `code` | `erp.incoterm` | yes |
+
+### E-commerce
+
+| File | Source | License | Least rows | Fields | Used by | Checked 12/2026 |
+|------|--------|---------|-----------:|--------|---------|-----------------|
+| `shared/beauty_products.json` | [Open Beauty Facts](https://static.openbeautyfacts.org/data/en.openbeautyfacts.org.products.csv.gz) | ODbL | 10,000 | `name`, `brand`, `category` | — | yes |
+| `shared/consumer_products.json` | [Open Products Facts](https://static.openproductsfacts.org/data/en.openproductsfacts.org.products.csv.gz) | ODbL | 5,000 | `name`, `brand`, `category` | — | yes |
+
+### Food
+
+| File | Source | License | Least rows | Fields | Used by | Checked 12/2026 |
+|------|--------|---------|-----------:|--------|---------|-----------------|
+| `shared/food_products.json` | [Open Food Facts](https://static.openfoodfacts.org/data/en.openfoodfacts.org.products.csv.gz) | ODbL | 50,000 | `name`, `brand`, `category`, `country`, `barcode` | — | yes |
+
+### Codes and classifications
+
+| File | Source | License | Least rows | Fields | Used by | Checked 12/2026 |
+|------|--------|---------|-----------:|--------|---------|-----------------|
+| `shared/naics_codes.json` | [NAICS Industry Codes](https://data.bls.gov/cew/doc/titles/industry/industry_titles.csv) | Public Domain | 1,000 | `code`, `description` | `taxonomy.naics_*` | yes |
+| `shared/isic_codes.json` | [ISIC Rev.4 Codes](https://unstats.un.org/unsd/classifications/Econ/Download/In%20Text/ISIC_Rev_4_english_structure.Txt) | Public Domain | 700 | `code`, `description` | `taxonomy.isic_*` | yes |
+| `shared/hs_codes.json` | [HS Codes](https://raw.githubusercontent.com/datasets/harmonized-system/master/data/harmonized-system.csv) | Public Domain | 1,000 | `code`, `description` | `taxonomy.hs_*` | yes |
+| `shared/mcc_codes.json` | [MCC Codes](https://raw.githubusercontent.com/greggles/mcc-codes/main/mcc_codes.csv) | MIT | 500 | `code`, `description` | `taxonomy.mcc_*` | yes |
+| `shared/lei_registry.json` | [LEI Registry](https://api.gleif.org/api/v1/lei-records) | CC0 | 4,000 | `lei`, `name`, `country` | `taxonomy.lei_*` | yes |
+| `shared/cofog_codes.json` | [COFOG Codes](https://raw.githubusercontent.com/datasets/cofog/master/data/cofog.csv) | Public Domain | 50 | `code`, `description` | `taxonomy.cofog_*` | yes |
+| `shared/atc_codes.json` | [ATC Codes](https://raw.githubusercontent.com/fabkury/atcd/master/WHO%20ATC-DDD%202021-12-03.csv) | Public Domain | 5,000 | `code`, `name` | `taxonomy.atc_*` | yes |
+| `shared/un_m49.json` | [UN M.49 Regions](https://raw.githubusercontent.com/lukes/ISO-3166-Countries-with-Regional-Codes/master/all/all.csv) | Public Domain | 240 | `code`, `name`, `region`, `sub_region` | `taxonomy.unm49_*` | yes |
+| `shared/iso_3166_2.json` | [ISO 3166-2 Subdivisions](https://raw.githubusercontent.com/olahol/iso-3166-2.json/master/iso-3166-2.json) | MIT | 3,000 | `code`, `name`, `country` | `taxonomy.iso3166_2_*` | yes |
+| `shared/ncbi_taxonomy.json` | [NCBI Taxonomy](https://ftp.ncbi.nlm.nih.gov/pub/taxonomy/taxdmp.zip) | Public Domain | 10,000 | `taxon_id`, `scientific_name`, `rank` | `taxonomy.ncbi_*` | no: tables not in the sample |
+
+### Media
+
+| File | Source | License | Least rows | Fields | Used by | Checked 12/2026 |
+|------|--------|---------|-----------:|--------|---------|-----------------|
+| `shared/musicbrainz_artists.json` | [MusicBrainz Artists](https://data.metabrainz.org/pub/musicbrainz/data/fullexport/) | CC0 | 20,000 | `name`, `sort_name`, `artist_type` | — | no: table not in the sample |
+| `shared/imdb_names.json` | [IMDb Names](https://datasets.imdbws.com/name.basics.tsv.gz) | Non-commercial | 20,000 | `name`, `birth_year`, `professions` | — | yes |
+
+### Science
+
+| File | Source | License | Least rows | Fields | Used by | Checked 12/2026 |
+|------|--------|---------|-----------:|--------|---------|-----------------|
+| `shared/pubchem_compounds.json` | [PubChem Compounds](https://ftp.ncbi.nlm.nih.gov/pubchem/Compound/Extras/CID-Title.gz) | Public Domain | 50,000 | `cid`, `name` | — | yes |
+
+## Formats
+
+Each file is an array of objects with the fields shown above, except `shared/job_titles.json`, which holds two arrays:
+
 ```json
 {"occupations": [
   {"soc_code": "15-1252.00", "title": "Software Developers", "description": "...", "zone": 4}
@@ -109,226 +202,4 @@ The corpus system downloads structured data from public sources and stores it as
 ]}
 ```
 
-**URLs:**
-- `https://www.onetcenter.org/dl_files/database/db_28_3_text/Occupation%20Data.txt`
-- `https://www.onetcenter.org/dl_files/database/db_28_3_text/Alternate%20Titles.txt`
-- `https://www.onetcenter.org/dl_files/database/db_28_3_text/Job%20Zones.txt`
-
----
-
-### Companies & Commerce
-
-| File | Source | License | Records | Notes |
-|------|--------|---------|---------|-------|
-| `shared/stock_tickers.json` | SEC EDGAR | Public Domain | 10,433 | Ticker, company name, exchange (NYSE/Nasdaq/OTC) |
-| `shared/companies.json` | Wikidata SPARQL | CC0 | ~6,800 | Global companies with country + industry |
-| `shared/german_companies.json` | OffeneRegister.de | CC0 | 10,000 | German company register (streamed from 773 MB bz2) |
-
-**Stock ticker format:**
-```json
-{"ticker": "AAPL", "name": "APPLE INC", "cik": 320193, "exchange": "Nasdaq"}
-```
-
-**URLs:**
-- `https://www.sec.gov/files/company_tickers_exchange.json` (requires UA with email)
-- `https://query.wikidata.org/sparql` (SPARQL query for Q4830453 instances)
-- `https://daten.offeneregister.de/de_companies_ocdata.jsonl.bz2`
-
----
-
-### Products & Food
-
-| File | Source | License | Records | Notes |
-|------|--------|---------|---------|-------|
-| `shared/products.json` | Best Buy Open Dataset | Public Domain | 51,645 | Name, SKU, price, manufacturer, category |
-| `shared/product_categories.json` | Google Product Taxonomy | CC BY 4.0 | 5,595 | Hierarchical category tree |
-| `shared/foods.json` | USDA FoodData Central | Public Domain | 387 | Foundation food names with categories |
-| `shared/food_products.json` | Open Food Facts | ODbL | 50,000 | Branded food products (streamed from 1.2 GB gzip) |
-
-**Product format:**
-```json
-{"name": "Duracell - AAA Batteries (4-Pack)", "sku": "43900", "price": 5.49,
- "manufacturer": "Duracell", "category": "Alkaline Batteries",
- "description": "Compatible with select electronic devices..."}
-```
-
-**URLs:**
-- `https://raw.githubusercontent.com/BestBuyAPIs/open-data-set/master/products.json`
-- `https://www.google.com/basepages/producttype/taxonomy-with-ids.en-US.txt`
-- `https://fdc.nal.usda.gov/fdc-datasets/FoodData_Central_foundation_food_csv_2024-10-31.zip`
-- `https://static.openfoodfacts.org/data/en.openfoodfacts.org.products.csv.gz`
-
----
-
-### Transportation
-
-| File | Source | License | Records | Notes |
-|------|--------|---------|---------|-------|
-| `shared/airports.json` | OurAirports | Public Domain | 4,557 | Large + medium airports with IATA codes |
-| `shared/airlines.json` | OpenFlights | ODbL | 1,013 | Active airlines with IATA/ICAO codes |
-| `shared/vehicles.json` | EPA Fuel Economy | Public Domain | 5,000 | Make, model, year, fuel type (2015+) |
-
-**Airport format:**
-```json
-{"iata_code": "JFK", "name": "John F Kennedy Intl", "city": "New York",
- "country": "US", "lat": 40.6398, "lng": -73.7789, "airport_type": "large_airport"}
-```
-
-**URLs:**
-- `https://davidmegginson.github.io/ourairports-data/airports.csv`
-- `https://raw.githubusercontent.com/jpatokal/openflights/master/data/airlines.dat`
-- `https://www.fueleconomy.gov/feg/epadata/vehicles.csv.zip`
-
----
-
-### Finance & Identifiers
-
-| File | Source | License | Records | Notes |
-|------|--------|---------|---------|-------|
-| `shared/currencies.json` | CLDR + ISO 4217 (Six Group) | Unicode ToU + Free | 178 | Code, name, symbol, decimal digits |
-| `shared/credit_card_bins.json` | BIN List (GitHub) | Public | 1,000 | Card prefix -> brand (Visa, MC, Amex, Discover) |
-
-**Currency format:**
-```json
-{"code": "USD", "name": "US Dollar", "symbol": "$", "decimal_digits": 2}
-```
-
-**URLs:**
-- CLDR: `https://raw.githubusercontent.com/unicode-org/cldr-json/main/cldr-json/cldr-core/supplemental/currencyData.json`
-- ISO 4217: `https://www.six-group.com/dam/download/financial-information/data-center/iso-currrency/lists/list-one.xml`
-- BINs: `https://raw.githubusercontent.com/iannuttall/binlist-data/master/binlist-data.csv`
-
----
-
-### Technical & Network
-
-| File | Source | License | Records | Notes |
-|------|--------|---------|---------|-------|
-| `shared/phone_formats.json` | Google libphonenumber | Apache 2.0 | 254 | Country phone patterns + example numbers |
-| `shared/tlds.json` | IANA | Public Domain | 1,436 | All top-level domains |
-| `shared/mime_types.json` | IANA Media Types | Public Domain | 2,264 | Registered MIME types by category |
-| `shared/mac_vendors.json` | IEEE OUI via maclookup.app | Free | 5,000 | MAC address prefix -> vendor name |
-
-**URLs:**
-- `https://raw.githubusercontent.com/google/libphonenumber/master/resources/PhoneNumberMetadata.xml`
-- `https://data.iana.org/TLD/tlds-alpha-by-domain.txt`
-- `https://www.iana.org/assignments/media-types/media-types.xml`
-- `https://maclookup.app/downloads/csv-database/get-db`
-
----
-
-### Health & Education
-
-| File | Source | License | Records | Notes |
-|------|--------|---------|---------|-------|
-| `shared/icd10_codes.json` | CMS (US) | Public Domain | 74,260 | ICD-10 diagnosis codes + descriptions |
-| `shared/institutions.json` | IPEDS (NCES) | Public Domain | 6,163 | US colleges/universities with city, state, type |
-
-**ICD-10 format:**
-```json
-{"code": "A00.0", "description": "Cholera due to Vibrio cholerae 01, biovar cholerae", "category": "A00"}
-```
-
-**URLs:**
-- `https://www.cms.gov/files/zip/2025-code-descriptions-tabular-order.zip`
-- `https://nces.ed.gov/ipeds/datacenter/data/HD2023.zip`
-
----
-
-### Locale & Internationalization
-
-| File | Source | License | Records | Notes |
-|------|--------|---------|---------|-------|
-| `shared/languages.json` | Library of Congress ISO 639-2 | Public Domain | 183 | Language code, alpha3, English name |
-| `shared/locale_formats.json` | Unicode CLDR | Unicode ToU | 151 | First day of week per territory |
-
-**URLs:**
-- `https://www.loc.gov/standards/iso639-2/ISO-639-2_utf-8.txt`
-- `https://raw.githubusercontent.com/unicode-org/cldr-json/main/cldr-json/cldr-core/supplemental/weekData.json`
-
----
-
-### GitHub-Hosted Open Data (Batch 4)
-
-| File | Source | License | Records | Notes |
-|------|--------|---------|---------|-------|
-| `shared/international_names.json` | sigpwned/popular-names-by-country-dataset | CC0 | ~106K | Forenames + surnames from 106 countries |
-| `shared/color_names.json` | bahamas10/css-color-names | MIT | 148 | CSS named colors with hex values |
-| `shared/vehicles.json` | abhionlyone/us-car-models-data | MIT | ~15K | US car make/model/year 1992-2023 |
-| `shared/books.json` | zygmuntz/goodbooks-10k | CC BY-SA 4.0 | 10,000 | Book titles with authors and language |
-| `shared/cryptocurrencies.json` | crypti/cryptocurrencies | MIT | ~12K | Crypto symbols and names |
-| `shared/company_designators.json` | ProfoundNetworks/company_designator | CC BY-SA 3.0 | ~300 | International corporate entity suffixes (GmbH, Ltd, Inc, S.A., etc.) |
-| `shared/species.json` | species-names/dataset | CC0 | varies | Scientific and common species names (birds, mammals, reptiles) |
-
-**International names format:**
-```json
-{
-  "forenames": [{"name": "Maria", "country": "ES", "gender": "F"}, ...],
-  "surnames": [{"name": "Garcia", "country": "ES", "gender": null}, ...]
-}
-```
-
-**Book format:**
-```json
-{"title": "The Hunger Games", "authors": "Suzanne Collins", "language": "eng"}
-```
-
-**Company designator format:**
-```json
-{"designator": "GmbH", "country": "DE"}
-```
-
-**URLs:**
-- `https://raw.githubusercontent.com/sigpwned/popular-names-by-country-dataset/main/forenames.csv`
-- `https://raw.githubusercontent.com/sigpwned/popular-names-by-country-dataset/main/surnames.csv`
-- `https://raw.githubusercontent.com/bahamas10/css-color-names/master/css-color-names.json`
-- `https://raw.githubusercontent.com/abhionlyone/us-car-models-data/master/cars_data.csv`
-- `https://raw.githubusercontent.com/zygmuntz/goodbooks-10k/master/books.csv`
-- `https://raw.githubusercontent.com/crypti/cryptocurrencies/master/cryptocurrencies.json`
-- `https://raw.githubusercontent.com/ProfoundNetworks/company_designator/master/company_designator/data/company_designator.csv`
-- `https://raw.githubusercontent.com/species-names/dataset/main/{birds,mammals,reptiles}/index.json`
-
----
-
-## Totals
-
-| Category | Files | Records | Size |
-|----------|-------|---------|------|
-| Person Names | 3 | ~116K | ~1.5 MB |
-| Geography | 5 | 79,495 | 12.9 MB |
-| Jobs | 1 | 56,040 | 4.7 MB |
-| Companies | 4 | ~27,500 | 1.9 MB |
-| Products & Food | 4 | ~107,600 | 27.1 MB |
-| Transportation | 3 | ~25K | 2.5 MB |
-| Finance | 3 | ~13K | 0.4 MB |
-| Technical | 4 | 8,954 | 0.6 MB |
-| Health & Education | 2 | 80,423 | 11.8 MB |
-| Locale | 2 | 334 | < 0.1 MB |
-| Books & Media | 1 | 10,000 | ~1.0 MB |
-| Colors | 1 | 148 | < 0.1 MB |
-| Science | 1 | varies | varies |
-| **Total** | **~35** | **~525,000+** | **~65 MB** |
-
-## Usage
-
-```bash
-# Download all corpus data
-datjit corpus update
-
-# Check what's installed
-datjit corpus info
-
-# List available sources
-datjit corpus list
-```
-
-The corpus is downloaded to `~/.datjit/corpus/` and used automatically by the generator when available. Without the corpus, datjit falls back to a minimal embedded dataset of ~200 names and 50 cities.
-
-## Large Source Streaming
-
-Two sources are streamed rather than fully downloaded:
-
-- **Open Food Facts** (1.2 GB gzipped CSV): Decompressed and parsed on-the-fly, extracting only the first 50,000 products with non-empty ASCII-friendly names.
-- **German Handelsregister** (773 MB bz2 JSONL): Decompressed and parsed line-by-line, extracting the first 10,000 company entries.
-
-Both use streaming decompression (`flate2::GzDecoder`, `bzip2::BzDecoder`) to avoid loading the full file into memory.
+Some sources leave out fields that have no value. Classification codes are strings, so that leading zeros are kept.

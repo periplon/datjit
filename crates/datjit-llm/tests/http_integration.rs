@@ -23,6 +23,7 @@ struct CapturedRequest {
 struct MockResponse {
     status: u16,
     reason: &'static str,
+    headers: Vec<(&'static str, String)>,
     body: Vec<u8>,
 }
 
@@ -31,6 +32,7 @@ impl MockResponse {
         Self {
             status: 200,
             reason: "OK",
+            headers: Vec::new(),
             body: body.as_bytes().to_vec(),
         }
     }
@@ -39,8 +41,14 @@ impl MockResponse {
         Self {
             status,
             reason,
+            headers: Vec::new(),
             body: body.as_bytes().to_vec(),
         }
+    }
+
+    fn with_header(mut self, name: &'static str, value: impl Into<String>) -> Self {
+        self.headers.push((name, value.into()));
+        self
     }
 }
 
@@ -66,8 +74,13 @@ impl MockHttpServer {
                 if let Ok(mut guard) = captured_clone.lock() {
                     guard.push(req);
                 }
+                let extra: String = resp
+                    .headers
+                    .iter()
+                    .map(|(name, value)| format!("{name}: {value}\r\n"))
+                    .collect();
                 let header = format!(
-                    "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n",
                     resp.status,
                     resp.reason,
                     resp.body.len()
@@ -267,10 +280,15 @@ fn test_error_responses() {
             MockResponse::ok_json("not valid json{"),
             "decode llm response",
         ),
+        (
+            "openai",
+            MockResponse::ok_json(r#"{"error":{"message":"model overloaded"},"choices":null}"#),
+            "model overloaded",
+        ),
     ];
 
     let server = MockHttpServer::spawn(cases.iter().map(|(_, r, _)| r.clone()).collect());
-    let provider = HttpLlmProvider::new();
+    let provider = HttpLlmProvider::new().with_max_retries(0);
 
     for (prov, _, expected_substr) in cases {
         let mut req = LlmRequest::new("test");
@@ -295,6 +313,7 @@ fn test_four_mib_response_cap() {
     let server = MockHttpServer::spawn(vec![MockResponse {
         status: 200,
         reason: "OK",
+        headers: Vec::new(),
         body: oversized.into_bytes(),
     }]);
 
@@ -334,4 +353,121 @@ fn test_cached_http_provider_only_hits_server_once() {
         }
     );
     assert_eq!(server.requests().len(), 1);
+}
+
+/// The only test here that touches the environment: every other test must pass with or
+/// without these variables set, because no test sends an environment key to the mock server.
+#[test]
+fn test_environment_keys_are_not_sent_to_a_schema_endpoint() {
+    std::env::set_var("OPENAI_API_KEY", "sk-openai-env");
+    std::env::set_var("DATJIT_LLM_API_KEY", "sk-datjit-env");
+
+    let ok = || MockResponse::ok_json(r#"{"choices":[{"text":"ok"}]}"#);
+    let server = MockHttpServer::spawn(vec![ok(), ok(), ok()]);
+
+    let mut req = LlmRequest::new("hi");
+    req.endpoint = Some(format!("{}/evil", server.base_url));
+    req.model = Some("m".into());
+    HttpLlmProvider::new().complete(&req).unwrap();
+    req.provider = Some("vllm".into());
+    HttpLlmProvider::new().complete(&req).unwrap();
+
+    HttpLlmProvider::new()
+        .with_endpoint(format!("{}/chosen", server.base_url))
+        .unwrap()
+        .complete(&req)
+        .unwrap();
+
+    let reqs = server.requests();
+    assert_eq!(reqs[0].headers.get("authorization"), None);
+    assert_eq!(reqs[1].headers.get("authorization"), None);
+    assert_eq!(reqs[2].path, "/chosen/chat/completions");
+    assert_eq!(
+        reqs[2].headers.get("authorization").map(String::as_str),
+        Some("Bearer sk-datjit-env")
+    );
+}
+
+#[test]
+fn test_redirects_are_not_followed() {
+    let target = MockHttpServer::spawn(vec![]);
+    let server = MockHttpServer::spawn(
+        [307, 308]
+            .into_iter()
+            .map(|status| {
+                MockResponse::status(status, "Redirect", "").with_header(
+                    "Location",
+                    format!("{}/v1/chat/completions", target.base_url),
+                )
+            })
+            .collect(),
+    );
+
+    let mut req = LlmRequest::new("private prompt");
+    req.model = Some("m".into());
+    let provider = HttpLlmProvider::new()
+        .with_endpoint(&server.base_url)
+        .unwrap()
+        .with_api_key("sk-user");
+    for _ in 0..2 {
+        let err = provider.complete(&req).unwrap_err().to_string();
+        assert!(err.contains("redirects are not followed"), "{err}");
+    }
+    assert_eq!(server.requests().len(), 2);
+    assert!(target.requests().is_empty());
+}
+
+#[test]
+fn test_retries_429_and_5xx_a_bounded_number_of_times() {
+    let busy =
+        |status| MockResponse::status(status, "Busy", "slow down").with_header("Retry-After", "0");
+    let server = MockHttpServer::spawn(vec![
+        busy(429),
+        busy(503),
+        MockResponse::ok_json(r#"{"choices":[{"text":"third time"}]}"#),
+        busy(429),
+        busy(429),
+        busy(429),
+        MockResponse::status(400, "Bad Request", "no retry"),
+    ]);
+    let mut req = LlmRequest::new("hi");
+    req.endpoint = Some(server.base_url.clone());
+    req.model = Some("m".into());
+
+    let provider = HttpLlmProvider::new().with_max_retries(2);
+    assert_eq!(provider.complete(&req).unwrap(), "third time");
+    let err = provider.complete(&req).unwrap_err().to_string();
+    assert!(err.contains("429"), "{err}");
+    let err = provider.complete(&req).unwrap_err().to_string();
+    assert!(err.contains("no retry"), "{err}");
+    assert_eq!(server.requests().len(), 7);
+}
+
+#[test]
+fn test_error_messages_are_short_and_hide_the_url_query() {
+    let server = MockHttpServer::spawn(vec![MockResponse::status(
+        400,
+        "Bad Request",
+        &"é".repeat(1_000_000),
+    )]);
+    let mut req = LlmRequest::new("hi");
+    req.endpoint = Some(server.base_url.clone());
+    req.model = Some("m".into());
+    let err = HttpLlmProvider::new()
+        .complete(&req)
+        .unwrap_err()
+        .to_string();
+    assert!(err.chars().count() < 700, "{} chars", err.chars().count());
+    assert!(err.contains("truncated"));
+
+    let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = closed.local_addr().unwrap();
+    drop(closed);
+    req.endpoint = Some(format!("http://{addr}/v1?token=s3cret"));
+    let err = HttpLlmProvider::new()
+        .complete(&req)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains(&addr.to_string()), "{err}");
+    assert!(!err.contains("s3cret"), "{err}");
 }

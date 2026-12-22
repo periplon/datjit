@@ -1,7 +1,13 @@
 //! Formal verification of Fisher-Yates permutation preservation and `@coverage(all)`
 //! surjection/bijection guarantees.
 //!
-//! Models `crates/datjit-generator/src/passes/coverage.rs::apply_coverage`.
+//! Models `crates/datjit-generator/src/passes/coverage.rs::Coverage` (`new`, `assign`, `commit`):
+//! `rank` below is `CoveredField::next`, which `commit` advances once per emitted row that took
+//! one of the planned parents. The model takes them in their shuffled order. In production a
+//! row can be rejected: it is then offered the parents after the next one, those that it turned
+//! down get random places among the waiting ones, and a parent of `@coverage` is given up after
+//! `MAX_REJECTIONS`. That is outside this model, and so are the rows that end up with a parent
+//! that was not waiting.
 //!
 //! Proven properties:
 //! 1. **Identity permutation**: `[0, 1, ..., n - 1]` is a valid permutation of `0..n`.
@@ -16,6 +22,10 @@
 //!    every `None` host untouched (`None`), assigns every non-null host into `0..target_count`,
 //!    guarantees surjectivity whenever `non_null_hosts >= target_count`, and guarantees
 //!    injectivity across non-null hosts whenever `non_null_hosts == target_count`.
+//! 6. **`@count` planning** (`coverage.rs::plan_counts`): when `owners * lo <= volume <=
+//!    owners * hi`, the planned picks add up to `volume` and every owner gets between `lo` and
+//!    `hi` of them, whatever the draws. The surplus and shortfall branches, which production
+//!    reports when it fills the collection, are outside the model.
 
 use vstd::arithmetic::div_mod::lemma_small_mod;
 use vstd::prelude::*;
@@ -103,7 +113,7 @@ pub fn swap_perm(p: &mut Vec<usize>, i: usize, j: usize)
     }
 }
 
-/// Full reverse Fisher-Yates shuffle mirroring `coverage.rs:108-114`:
+/// Full reverse Fisher-Yates shuffle mirroring `coverage.rs::Coverage::new`:
 /// `for i in (1..n).rev() { let j = swaps[i - 1]; perm.swap(i, j); }`.
 ///
 /// Proves that for ANY sequence of valid swap draws `swaps[k] <= k + 1`,
@@ -292,7 +302,7 @@ proof fn lemma_rank_witness(hosts: Seq<Option<usize>>, r: nat)
     }
 }
 
-/// Null-preserving `@coverage(all)` assignment mirroring `coverage.rs:93-134`.
+/// Null-preserving `@coverage(all)` assignment mirroring `coverage.rs::Coverage::assign`/`commit`.
 ///
 /// Proves:
 /// 1. **Null preservation**: `out@[i].is_none() <==> hosts@[i].is_none()` (nulls untouched).
@@ -409,6 +419,191 @@ pub fn assign_coverage_preserving_nulls(
     }
 
     out
+}
+
+pub open spec fn total(counts: Seq<usize>) -> nat
+    decreases counts.len(),
+{
+    if counts.len() == 0 {
+        0
+    } else {
+        total(counts.drop_last()) + counts.last() as nat
+    }
+}
+
+proof fn lemma_total_increment(counts: Seq<usize>, i: int, v: usize)
+    requires
+        0 <= i < counts.len(),
+        v == counts[i] + 1,
+    ensures
+        total(counts.update(i, v)) == total(counts) + 1,
+    decreases counts.len(),
+{
+    let next = counts.update(i, v);
+    if i == counts.len() - 1 {
+        assert(next.drop_last() =~= counts.drop_last());
+    } else {
+        assert(next.drop_last() =~= counts.drop_last().update(i, v));
+        lemma_total_increment(counts.drop_last(), i, v);
+    }
+}
+
+proof fn lemma_total_at_least(counts: Seq<usize>, c: usize)
+    requires
+        forall|i: int| 0 <= i < counts.len() ==> #[trigger] counts[i] >= c,
+    ensures
+        total(counts) >= counts.len() * c,
+    decreases counts.len(),
+{
+    if counts.len() > 0 {
+        let init = counts.drop_last();
+        assert forall|i: int| 0 <= i < init.len() implies #[trigger] init[i] >= c by {
+            assert(init[i] == counts[i]);
+        }
+        lemma_total_at_least(init, c);
+        assert((counts.len() - 1) * c + c == counts.len() * c) by (nonlinear_arith);
+    }
+}
+
+proof fn lemma_total_constant(counts: Seq<usize>, c: usize)
+    requires
+        forall|i: int| 0 <= i < counts.len() ==> #[trigger] counts[i] == c,
+    ensures
+        total(counts) == counts.len() * c,
+    decreases counts.len(),
+{
+    if counts.len() > 0 {
+        let init = counts.drop_last();
+        assert forall|i: int| 0 <= i < init.len() implies #[trigger] init[i] == c by {
+            assert(init[i] == counts[i]);
+        }
+        lemma_total_constant(init, c);
+        assert((counts.len() - 1) * c + c == counts.len() * c) by (nonlinear_arith);
+    }
+}
+
+/// `open` lists every owner below `hi` exactly once, and no other.
+pub open spec fn lists_open_owners(open: Seq<usize>, counts: Seq<usize>, hi: usize) -> bool {
+    &&& forall|k: int| 0 <= k < open.len() ==> (#[trigger] open[k]) < counts.len()
+            && counts[open[k] as int] < hi
+    &&& forall|a: int, b: int| 0 <= a < open.len() && 0 <= b < open.len() && a != b
+            ==> open[a] != open[b]
+    &&& forall|o: int| 0 <= o < counts.len() && #[trigger] counts[o] < hi
+            ==> seq_contains_val(open, o)
+}
+
+/// Counts per owner after the mandatory `lo` picks and the random picks up to `volume`,
+/// mirroring `coverage.rs::plan_counts` for volumes that `@count(lo..hi)` allows.
+pub fn plan_counts(
+    order: &Vec<usize>,
+    lo: usize,
+    hi: usize,
+    volume: usize,
+    draws: &Vec<usize>,
+) -> (counts: Vec<usize>)
+    requires
+        lo <= hi,
+        is_permutation(order@, order@.len()),
+        order@.len() * lo <= volume <= order@.len() * hi,
+        draws@.len() == volume - order@.len() * lo,
+    ensures
+        counts@.len() == order@.len(),
+        total(counts@) == volume,
+        forall|o: int| 0 <= o < counts@.len() ==> lo <= #[trigger] counts@[o] <= hi,
+{
+    let mut counts: Vec<usize> = Vec::new();
+    while counts.len() < order.len()
+        invariant
+            counts@.len() <= order@.len(),
+            forall|o: int| 0 <= o < counts@.len() ==> #[trigger] counts@[o] == lo,
+        decreases order@.len() - counts@.len(),
+    {
+        counts.push(lo);
+    }
+    proof {
+        lemma_total_constant(counts@, lo);
+    }
+
+    let mut open: Vec<usize> = Vec::new();
+    if lo < hi {
+        let mut i: usize = 0;
+        while i < order.len()
+            invariant
+                0 <= i <= order@.len(),
+                open@ == order@.subrange(0, i as int),
+            decreases order@.len() - i,
+        {
+            open.push(order[i]);
+            i = i + 1;
+            assert(open@ =~= order@.subrange(0, i as int));
+        }
+        assert(open@ =~= order@);
+        assert(lists_open_owners(open@, counts@, hi));
+    }
+
+    let mut picked: usize = 0;
+    while picked < draws.len()
+        invariant
+            0 <= picked <= draws@.len(),
+            lo <= hi,
+            counts@.len() == order@.len(),
+            volume <= order@.len() * hi,
+            draws@.len() == volume - order@.len() * lo,
+            total(counts@) == order@.len() * lo + picked,
+            forall|o: int| 0 <= o < counts@.len() ==> lo <= #[trigger] counts@[o] <= hi,
+            lists_open_owners(open@, counts@, hi),
+        decreases draws@.len() - picked,
+    {
+        proof {
+            if open@.len() == 0 {
+                assert forall|o: int| 0 <= o < counts@.len() implies #[trigger] counts@[o] >= hi by {
+                    if counts@[o] < hi {
+                        assert(seq_contains_val(open@, o));
+                    }
+                }
+                lemma_total_at_least(counts@, hi);
+                assert(false);
+            }
+        }
+        let at = draws[picked] % open.len();
+        let owner = open[at];
+        let ghost old_counts = counts@;
+        let ghost old_open = open@;
+        let next = counts[owner] + 1;
+        counts.set(owner, next);
+        proof {
+            lemma_total_increment(old_counts, owner as int, next);
+        }
+        if next >= hi {
+            open.swap_remove(at);
+            proof {
+                let last = old_open.len() - 1;
+                assert forall|k: int| 0 <= k < open@.len() implies (#[trigger] open@[k]) < counts@.len()
+                    && counts@[open@[k] as int] < hi by {
+                    let from = if k == at { last } else { k };
+                    assert(open@[k] == old_open[from]);
+                    assert(from != at);
+                    assert(old_open[from] != old_open[at as int]);
+                }
+                assert forall|o: int| 0 <= o < counts@.len() && #[trigger] counts@[o] < hi
+                    implies seq_contains_val(open@, o) by {
+                    assert(o != owner);
+                    assert(old_counts[o] < hi);
+                    assert(seq_contains_val(old_open, o));
+                    let k = choose|k: int| 0 <= k < old_open.len() && old_open[k] == o;
+                    let to = if k == last { at as int } else { k };
+                    assert(open@[to] == o);
+                }
+            }
+        } else {
+            assert forall|o: int| 0 <= o < counts@.len() && #[trigger] counts@[o] < hi
+                implies seq_contains_val(open@, o) by {
+                assert(old_counts[o] < hi);
+            }
+        }
+        picked = picked + 1;
+    }
+    counts
 }
 
 } // verus!

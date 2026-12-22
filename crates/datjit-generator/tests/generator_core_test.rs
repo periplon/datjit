@@ -554,12 +554,22 @@ rules:
         );
     }
 
-    // M7: CrossRow on_violation mutation is preserved on Parent in returned GeneratedDataSet!
-    assert_eq!(
-        ds.entities["Parent"].rows.last().unwrap()["flagged"],
-        Value::Int(1),
-        "CrossRow on_violation.set_fields must persist in returned GeneratedDataSet"
-    );
+    // M7: CrossRow on_violation mutation is preserved in the returned GeneratedDataSet, on the
+    // parents whose items differ and on no other
+    for parent in &ds.entities["Parent"].rows {
+        let id = parent["id"].to_output_string();
+        let rates: HashSet<String> = ds.entities["Item"]
+            .rows
+            .iter()
+            .filter(|item| item["parent"].to_output_string() == id)
+            .map(|item| item["tiny_rate"].to_output_string())
+            .collect();
+        assert_eq!(
+            parent["flagged"] == Value::Int(1),
+            rates.len() > 1,
+            "parent {id} has rates {rates:?}"
+        );
+    }
 
     // M6 & M4 & inward decimal rounding
     let mut saw_nonzero_tiny = false;

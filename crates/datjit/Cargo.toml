@@ -13,12 +13,12 @@ datjit-generator.workspace = true
 datjit-output.workspace = true
 datjit-corpus.workspace = true
 indexmap.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
 
 [dev-dependencies]
 datjit-test.workspace = true
+rusqlite = { version = "0.34", features = ["bundled"] }
 rust_decimal.workspace = true
 tempfile = "3"
 

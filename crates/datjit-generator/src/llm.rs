@@ -11,6 +11,7 @@ use datjit_core::ports::llm::{LlmProvider, LlmRequest};
 use datjit_core::types::{PrimitiveType, TypeExpr};
 use datjit_core::value::Value;
 
+use crate::field_gen::room_for;
 use crate::rng::SeededRng;
 
 const FALLBACK_LOREM: [&str; 4] = [
@@ -121,11 +122,14 @@ pub fn generate_llm_value(
     }
 
     let mut sub = exec.rng.substream(&format!("llm:{prompt}"));
-    Ok(sample_llm_sentence(exec.corpus, exec.locale, &mut sub))
+    sample_llm_sentence(exec.corpus, exec.locale, &mut sub)
 }
 
 /// Generate `count` candidate strings for `@llm_values(count, prompt, ...)` using a live
 /// [`LlmProvider`] when configured, or the deterministic offline stub otherwise.
+///
+/// The offline pool depends only on `exec.rng` and `prompt`: pass a stream that belongs to
+/// the field, not to the row, so that all rows pick from the same pool.
 pub fn generate_llm_values(
     count: usize,
     prompt: &str,
@@ -133,7 +137,7 @@ pub fn generate_llm_values(
     exec: &LlmExecContext<'_>,
 ) -> Result<Vec<String>, DatjitError> {
     let n = count.max(1);
-    let mut out = Vec::with_capacity(n);
+    let mut out = room_for(n).map_err(DatjitError::Generation)?;
 
     if let Some(llm) = exec.provider {
         for i in 0..n {
@@ -153,7 +157,11 @@ pub fn generate_llm_values(
     let base = exec.rng.substream(&format!("llm_values:{prompt}"));
     for i in 0..n {
         let mut item_rng = base.substream(&format!("item:{i}"));
-        out.push(sample_llm_sentence(exec.corpus, exec.locale, &mut item_rng));
+        out.push(sample_llm_sentence(
+            exec.corpus,
+            exec.locale,
+            &mut item_rng,
+        )?);
     }
     Ok(out)
 }
@@ -164,16 +172,16 @@ fn sample_llm_sentence(
     corpus: Option<&dyn CorpusProvider>,
     locale: &str,
     rng: &mut SeededRng,
-) -> String {
+) -> Result<String, DatjitError> {
     if let Some(c) = corpus {
-        if let Ok(Some(Value::String(s))) = c.sample_key_for_locale("text.sentences", locale, rng) {
+        if let Some(Value::String(s)) = c.sample_key_for_locale("text.sentences", locale, rng)? {
             if !s.is_empty() {
-                return s;
+                return Ok(s);
             }
         }
     }
     let idx = rng.gen_range(0..FALLBACK_LOREM.len());
-    FALLBACK_LOREM[idx].to_string()
+    Ok(FALLBACK_LOREM[idx].to_string())
 }
 
 #[cfg(test)]

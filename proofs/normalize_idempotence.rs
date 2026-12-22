@@ -2,7 +2,9 @@
 //! collision-free polymorphic discriminator suffix selection.
 //!
 //! Models `crates/datjit-core/src/normalize.rs`
-//! (`normalize_entity_indexes`, `free_discriminator_name`).
+//! (`normalize_entity_indexes`, `free_discriminator_name`) on abstract index keys. Which
+//! indexes are inferred, and the `normalize_reverse_references` and `normalize_bare_words`
+//! passes, are not modelled.
 //!
 //! Proven properties:
 //! 1. **Manual prefix preservation**: when `manual` index keys are distinct, `manual`

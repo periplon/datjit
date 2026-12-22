@@ -30,19 +30,22 @@ EOF
   exit 1
 fi
 
-# Soundness guardrails: recursively scan all Rust files under proofs/ for
-# assume(...), admit(...), or verifier bypass/axiom attributes.
-if grep -rnE --include='*.rs' '\b(assume|admit)\s*\(' proofs/ >/dev/null 2>&1; then
-  echo "error: forbidden assume(...) or admit(...) call detected in proofs/:" >&2
-  grep -rnE --include='*.rs' '\b(assume|admit)\s*\(' proofs/ >&2
-  exit 1
-fi
+# Soundness guardrails: reject every construct that makes Verus trust an unproven claim in
+# any Rust file under proofs/. Matched as text, so comments must not spell them out either.
+forbid() {
+  local what="$1" pattern="$2" hits
+  if hits="$(grep -rnE --include='*.rs' "$pattern" proofs/)"; then
+    echo "error: forbidden ${what} detected in proofs/:" >&2
+    echo "$hits" >&2
+    exit 1
+  fi
+}
 
-if grep -rnE --include='*.rs' 'verifier\s*(::|\()\s*(external_body|external|external_fn_specification|assume_specification|axiom|exec_allows_no_decreases_clause)\b' proofs/ >/dev/null 2>&1; then
-  echo "error: forbidden Verus trust/bypass attribute detected in proofs/:" >&2
-  grep -rnE --include='*.rs' 'verifier\s*(::|\()\s*(external_body|external|external_fn_specification|assume_specification|axiom|exec_allows_no_decreases_clause)\b' proofs/ >&2
-  exit 1
-fi
+forbid "assume(...) or admit(...) call" '\b(assume|admit)\s*\('
+forbid "assume_specification" '\bassume_specification\b'
+forbid "axiom function" '\baxiom\s+fn\b'
+forbid "Verus trust/bypass attribute" \
+  'verifier\s*(::|\()\s*(external\w*|assume_specification|axiom|exec_allows_no_decreases_clause)\b'
 
 echo "Running Verus formal verification suite: ${VERUS_CMD} --crate-type=lib --triggers-mode silent proofs/lib.rs"
 

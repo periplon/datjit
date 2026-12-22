@@ -8,7 +8,8 @@
 //! Proven properties:
 //! 1. **YAML plain-scalar safety soundness (ASCII-byte conservative model)**:
 //!    `!yaml_needs_quoting_bytes(s)` guarantees `s` is non-empty, has no leading/trailing
-//!    ASCII whitespace, does not start with any YAML indicator or digit, is not a YAML
+//!    ASCII whitespace, does not start with any YAML indicator, digit, `+`, `.`, `=` or `<`
+//!    (so YAML 1.1 numbers, dates, `=` and `<<` are never plain), is not a YAML
 //!    1.1/1.2 boolean/null/special/float keyword (including `inf`, `infinity`, `nan`,
 //!    making it a sound conservative superset of `s.parse::<f64>().is_ok()` on all ASCII
 //!    inputs), and contains zero interior forbidden syntax bytes or ASCII control bytes.
@@ -63,23 +64,23 @@ pub open spec fn seq_lower(s: Seq<u8>) -> Seq<u8> {
     Seq::new(s.len(), |i: int| to_ascii_lower_byte(s[i]))
 }
 
-/// Leading YAML indicator characters (`yaml_writer.rs:245-265`).
+/// Non-digit leading characters that force quoting in `yaml_needs_quoting`.
 pub open spec fn is_yaml_leading_indicator(b: u8) -> bool {
     b == b'!' || b == b'&' || b == b'*' || b == b'-' || b == b'?' || b == b':'
     || b == b'|' || b == b'>' || b == b'\'' || b == b'"' || b == b'%' || b == b'@'
     || b == b'`' || b == b'#' || b == b',' || b == b'[' || b == b']' || b == b'{'
-    || b == b'}' || b == b'+' || b == b'.'
+    || b == b'}' || b == b'+' || b == b'.' || b == b'=' || b == b'<'
 }
 
-/// Interior YAML forbidden characters (`yaml_writer.rs:272-275`).
+/// Characters that force quoting anywhere in `yaml_needs_quoting`.
 pub open spec fn is_yaml_interior_forbidden(b: u8) -> bool {
     b == b':' || b == b'#' || b == b'\n' || b == b'\r' || b == b'\t'
     || b == b'[' || b == b']' || b == b'{' || b == b'}' || b == b','
     || is_ascii_control(b)
 }
 
-/// Case-insensitive YAML 1.1/1.2 boolean, null, special, and ASCII float keywords
-/// (`yaml_writer.rs:232-235` + `parse::<f64>()` keywords `inf`, `infinity`, `nan`).
+/// Case-insensitive YAML 1.1/1.2 boolean, null, special, and ASCII float keywords of
+/// `yaml_needs_quoting`.
 pub open spec fn is_yaml_keyword(s: Seq<u8>) -> bool {
     let lo = seq_lower(s);
     lo =~= seq![b't', b'r', b'u', b'e']
@@ -215,7 +216,7 @@ fn check_yaml_leading_indicator(b: u8) -> (ok: bool)
     b == b'!' || b == b'&' || b == b'*' || b == b'-' || b == b'?' || b == b':'
     || b == b'|' || b == b'>' || b == b'\'' || b == b'"' || b == b'%' || b == b'@'
     || b == b'`' || b == b'#' || b == b',' || b == b'[' || b == b']' || b == b'{'
-    || b == b'}' || b == b'+' || b == b'.'
+    || b == b'}' || b == b'+' || b == b'.' || b == b'=' || b == b'<'
 }
 
 fn check_yaml_interior_forbidden(b: u8) -> (ok: bool)

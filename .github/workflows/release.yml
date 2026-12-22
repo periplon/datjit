@@ -13,8 +13,23 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Run clippy
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - name: Run tests
+        run: cargo test --workspace --all-features --locked
+
   build:
     name: Build (${{ matrix.target }})
+    needs: test
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -63,7 +78,7 @@ jobs:
           fi
 
           archive="datjit_${version}_${TARGET}.tar.gz"
-          tar -C "${bin_dir}" -czf "${archive}" datjit
+          tar -czf "${archive}" -C "${bin_dir}" datjit -C "${GITHUB_WORKSPACE}" LICENSE
           if command -v sha256sum >/dev/null 2>&1; then
             sha256sum "${archive}" > "${archive}.sha256"
           else

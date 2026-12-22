@@ -1,6 +1,8 @@
 # DDL Corpus Source Guide
 
-Where to get real data for every semantic type in the DDL spec, organized by category. Each source is public, downloadable, and includes frequency/distribution data where possible.
+Where to get real data for the semantic types in the DDL spec, organized by category. Each source is public, downloadable, and includes frequency/distribution data where possible.
+
+This is a guide for finding data, not a list of what `datjit` ships. The generator uses its embedded corpus unless you name another directory. The datasets that `datjit corpus update` installs, and the format of overlay files, are in [corpus-sources.md](corpus-sources.md). To use any other source below, convert it to an overlay file.
 
 ---
 
@@ -302,7 +304,6 @@ Source word lists from:
 - Amazon product taxonomy: https://www.amazon.com/gp/browse.html
 - Google Product Taxonomy: https://www.google.com/basepages/producttype/taxonomy-with-ids.en-US.txt (CC BY 4.0-compatible usage)
   - 6,000+ product categories in a hierarchy
-  - Great for scoping `@domain()` tags
 
 ### SKU Patterns
 No corpus — pure pattern generation: `"SKU-{AA}-{0000}"`
@@ -340,75 +341,30 @@ Faker.js (https://github.com/faker-js/faker) is itself the best aggregated corpu
 | `commerce.productName` | `product.title` | `src/locales/*/commerce/product_name.ts` |
 | `internet.email` | `email` | derived from person names |
 
-**Strategy**: Use Faker.js data as your base corpus for all locales, then enrich high-priority locales (en-US, your target markets) with government statistical sources for better frequency weighting and coverage.
+**Strategy**: The embedded corpus is for en-US. For another locale, start from the Faker.js data, save it as overlay files in a directory named after the locale (`de-DE/person.first.json`), then enrich it with government statistical sources for better frequency weighting and coverage.
 
 ---
 
-## 12. Corpus Architecture
+## 12. From a Source to an Overlay
 
-### File Structure
+An overlay is one JSON file per semantic type, in the corpus directory or in the directory of a locale:
 
 ```
-/corpus
-  /meta
-    locales.json           # supported locales, fallback chains
-    semantic_tags.json     # tag → corpus file mapping
-  /en-US
-    person_first.json      # [{name, gender, weight}, ...]
-    person_last.json       # [{name, weight, ethnicity_dist}, ...]
-    cities.json            # [{name, state, zip, lat, lng, pop, tz, area_code}, ...]
-    streets.json           # [{name, suffix}, ...]  (from TIGER)
-    job_titles.json        # [{title, soc_code, department, zone, salary_p25_p75}, ...]
-    phone_formats.json     # [{pattern, area_codes}, ...]
-    company_words.json     # {prefixes, cores, suffixes, patterns}
-    product_words.json     # {by_domain: {electronics: {adj, noun}, ...}}
-    email_domains.json     # [{domain, weight}, ...]
-  /ja-JP
-    person_first.json
-    person_last.json
-    cities.json
-    ...
-  /shared
-    countries.json         # [{code, name, currency, phone_prefix, ...}]
-    timezones.json         # from IANA
-    currencies.json        # [{code, symbol, name, decimal_places}]
-    colors.json            # [{name, hex}]
-    iban_formats.json      # [{country, pattern, check_method}]
+<corpus dir>/
+  de-DE/
+    person.first.json      # [{"name": "Anna", "weight": 1.2}, ...]
+    person.last.json
+    address.city.json
+    phone.area_codes.json
+  company.industry.json    # for every locale without its own file
+  custom.planet.json       # adds the type custom.planet
 ```
 
-### Coherence Index
+1. Turn the source into a JSON array of strings, or of objects with `name` and `weight`. Use counts or shares as weights; they need not add up to 1.
+2. Save it as `<type>.json`.
+3. Put it in `~/.datjit/corpus`, or name another directory with `--corpus-dir` or `DATJIT_CORPUS_DIR`.
+4. Check it with `datjit corpus info --corpus-dir <dir>`, which reports files that cannot be used.
 
-The key insight is that many corpus files need cross-references for coherent generation:
+### Coherence
 
-```json
-// cities.json entry enables coherent address + phone + timezone
-{
-  "name": "Springfield",
-  "state": "IL",
-  "state_full": "Illinois",
-  "zip_ranges": ["62701-62709", "62711-62712"],
-  "lat": 39.7817,
-  "lng": -89.6501,
-  "population": 114394,
-  "timezone": "America/Chicago",
-  "area_codes": ["217"],
-  "county": "Sangamon"
-}
-```
-
-Picking a city first, then deriving state, ZIP, timezone, area code, and coordinates from it is how you get coherence without an LLM.
-
-### Size Estimates
-
-| Corpus file | Entries | Compressed size |
-|---|---|---|
-| US first names (SSA) | ~110K | ~1.5 MB |
-| US surnames (Census) | ~162K | ~3 MB |
-| Cities worldwide (GeoNames 1000+) | ~140K | ~8 MB |
-| US addresses (OpenAddresses sample) | ~1M (sampled) | ~40 MB |
-| Job titles (O*NET alternate) | ~43K | ~1 MB |
-| Phone formats (libphonenumber) | ~250 countries | ~200 KB |
-| All Faker.js locales | ~70 locales | ~5 MB |
-| **Total working corpus** | | **~60 MB** |
-
-Fits comfortably in memory. No database needed.
+The city records that link a state, a ZIP code, a timezone and an area code are embedded: about 50 US cities, and larger cities elsewhere with a country, a timezone and a dialling prefix only. A `location` coherence group always picks a US city from them. An overlay replaces the values of a single type and is not linked to these records: with a city from an overlay, `address.state @from(city)` gives a state that has nothing to do with it.

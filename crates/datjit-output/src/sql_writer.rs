@@ -1,24 +1,36 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io::Write;
 
 use datjit_core::error::DatjitError;
-use datjit_core::model::{DdlDocument, Entity, Index, IndexSource};
+use datjit_core::model::{DdlDocument, Decorator, Entity, Field, Index, IndexSource};
 use datjit_core::ports::generator::{EntityData, GeneratedDataSet};
 use datjit_core::ports::{OutputWriter, SqlIndexMode, WriteOptions};
+use datjit_core::sql_fragment::check_index_sql;
 use datjit_core::types::{CompoundType, PrimitiveType, ReferenceType, TypeExpr};
 use datjit_core::value::Value;
 use indexmap::IndexMap;
 
 use crate::encode::{
-    hex_encode, render_value_json_text, resolve_entity_order, resolve_field_order,
+    hex_encode, option_or_builder, render_value_csv_cell, render_value_json_text,
+    resolve_entity_order, resolve_field_order,
 };
 
 /// Maximum depth when recursively resolving SQL types across entity references.
 const MAX_REF_TYPE_DEPTH: usize = 8;
 
+/// InnoDB's limit on the total width of one index (`DYNAMIC` row format, 16 KiB pages).
+const MYSQL_MAX_KEY_BYTES: usize = 3072;
+
+/// `VARCHAR`/`VARBINARY` length of a MySQL key column whose schema declares no maximum.
+const MYSQL_DEFAULT_KEY_LEN: usize = 255;
+
+/// Charset and collation of MySQL string key columns. The default `_ci` collations would
+/// reject generated values that differ only in case or accents as duplicates.
+const MYSQL_KEY_COLLATION: &str = "CHARACTER SET utf8mb4 COLLATE utf8mb4_bin";
+
 /// SQL dialect for output generation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SqlDialect {
     Postgres,
     Mysql,
@@ -137,33 +149,40 @@ impl OutputWriter for SqlWriter {
             Some(d) if !d.is_empty() => d.parse::<SqlDialect>()?,
             _ => self.dialect,
         };
-        let batch_size = if opts.sql_batch_size == 0 {
-            self.batch_size.max(1)
-        } else {
-            opts.sql_batch_size
+        let unset = WriteOptions::default();
+        let batch_size = match opts.sql_batch_size {
+            0 => self.batch_size,
+            n => option_or_builder(n, unset.sql_batch_size, self.batch_size),
         };
         let cfg = SqlEmitConfig {
             dialect,
-            batch_size,
-            create_tables: opts.sql_create_tables,
-            sql_indexes: opts.sql_indexes,
+            batch_size: batch_size.max(1),
+            create_tables: option_or_builder(
+                opts.sql_create_tables,
+                unset.sql_create_tables,
+                self.create_tables,
+            ),
+            sql_indexes: option_or_builder(opts.sql_indexes, unset.sql_indexes, self.sql_indexes),
         };
 
         let order = resolve_entity_order(data, doc, opts.entity_filter.as_deref())?;
+        check_schema_text(&order, data, doc)?;
+        check_case_collisions(&order, data, doc, dialect)?;
+        let index_names = resolve_index_names(doc, &cfg);
+        let mut types = SqlTypes::new(doc);
+
         for (idx, entity_name) in order.iter().enumerate() {
             if idx > 0 {
-                dest.write_all(b"\n")
-                    .map_err(|e| DatjitError::Output(e.to_string()))?;
+                write_str(dest, "\n")?;
             }
             if let Some(entity_data) = data.entities.get(*entity_name) {
-                let entity_schema = doc.and_then(|d| d.entities.get(*entity_name));
-                let columns = resolve_field_order(entity_data, doc, entity_name);
+                let columns = sql_columns(entity_data, doc, entity_name);
                 write_entity_sql(
                     entity_name,
                     entity_data,
-                    entity_schema,
-                    doc,
+                    &mut types,
                     &columns,
+                    &index_names,
                     &cfg,
                     dest,
                 )?;
@@ -191,127 +210,483 @@ impl OutputWriter for SqlWriter {
     }
 }
 
-fn write_entity_sql(
+/// Columns of a table: the output fields without reverse has-many collections, whose foreign
+/// key is a column of the other table.
+fn sql_columns<'a>(
+    entity_data: &'a EntityData,
+    doc: Option<&'a DdlDocument>,
+    entity_name: &str,
+) -> Vec<&'a str> {
+    let schema = doc.and_then(|d| d.entities.get(entity_name));
+    let is_reverse = |name: &str| {
+        schema
+            .and_then(|ent| ent.fields.get(name))
+            .is_some_and(|f| f.inverse_field.is_some())
+    };
+    let mut columns = resolve_field_order(entity_data, doc, entity_name);
+    columns.retain(|name| !is_reverse(name));
+    columns
+}
+
+/// Reject, before anything is written, text that no quoting can make safe: raw index SQL
+/// that leaves its statement, and NUL characters. PostgreSQL cannot store NUL and SQLite
+/// stops reading there, so it is refused in every dialect and at any depth of a value.
+fn check_schema_text(
+    order: &[&str],
+    data: &GeneratedDataSet,
+    doc: Option<&DdlDocument>,
+) -> Result<(), DatjitError> {
+    let nul = |place: String| {
+        Err(DatjitError::Output(format!(
+            "{place} contains a NUL character, which SQL text cannot hold"
+        )))
+    };
+    for &entity_name in order {
+        if entity_name.contains('\0') {
+            return nul(format!("entity name {entity_name:?}"));
+        }
+        if let Some(entity) = doc.and_then(|d| d.entities.get(entity_name)) {
+            check_index_sql(entity_name, entity)?;
+            if let Some(idx) = entity.indexes.iter().find(|i| i.name.contains('\0')) {
+                return nul(format!("{entity_name} index name {:?}", idx.name));
+            }
+        }
+        let Some(entity_data) = data.entities.get(entity_name) else {
+            continue;
+        };
+        for column in sql_columns(entity_data, doc, entity_name) {
+            if column.contains('\0') {
+                return nul(format!("{entity_name} column name {column:?}"));
+            }
+            let mut values = entity_data.rows.iter().filter_map(|row| row.get(column));
+            if values.any(contains_nul) {
+                return nul(format!("a value of {entity_name}.{column}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn contains_nul(value: &Value) -> bool {
+    match value.unwrap_ref() {
+        Value::List(items) | Value::Tuple(items) => items.iter().any(contains_nul),
+        Value::Map(pairs) => pairs
+            .iter()
+            .any(|(k, v)| k.contains('\0') || contains_nul(v)),
+        other => other.as_str().is_some_and(|s| s.contains('\0')),
+    }
+}
+
+/// Reject names that are distinct in the schema but equal to a case-insensitive backend.
+fn check_case_collisions(
+    order: &[&str],
+    data: &GeneratedDataSet,
+    doc: Option<&DdlDocument>,
+    dialect: SqlDialect,
+) -> Result<(), DatjitError> {
+    let check = |what: &str, names: &[&str]| -> Result<(), DatjitError> {
+        let mut seen: HashMap<String, &str> = HashMap::new();
+        for &name in names {
+            if let Some(first) = seen.insert(fold_ident(name, dialect), name) {
+                return Err(DatjitError::Output(format!(
+                    "{what} names {first:?} and {name:?} collide: {dialect} compares them without case"
+                )));
+            }
+        }
+        Ok(())
+    };
+
+    // MySQL table names follow the server's file system, so only its columns are checked.
+    if dialect == SqlDialect::Sqlite {
+        check("table", order)?;
+    }
+    if dialect != SqlDialect::Postgres {
+        for entity_name in order {
+            if let Some(entity_data) = data.entities.get(*entity_name) {
+                let columns = sql_columns(entity_data, doc, entity_name);
+                check(&format!("{entity_name} column"), &columns)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Fold an identifier the way `dialect` compares quoted identifiers.
+fn fold_ident(name: &str, dialect: SqlDialect) -> String {
+    match dialect {
+        SqlDialect::Postgres => name.to_string(),
+        SqlDialect::Mysql => name.to_lowercase(),
+        SqlDialect::Sqlite => name.to_ascii_lowercase(),
+    }
+}
+
+/// Indexes of `entity` selected by `mode`, in declaration order.
+fn selected_indexes(entity: &Entity, mode: SqlIndexMode) -> impl Iterator<Item = &Index> {
+    entity.indexes.iter().filter(move |idx| {
+        !idx.fields.is_empty()
+            && match mode {
+                SqlIndexMode::None => false,
+                SqlIndexMode::Manual => idx.source == IndexSource::Manual,
+                SqlIndexMode::Auto => true,
+            }
+    })
+}
+
+/// Emitted index names per entity, parallel to [`selected_indexes`].
+type IndexNames = HashMap<String, Vec<String>>;
+
+/// Choose index names for the whole document.
+///
+/// PostgreSQL (per schema) and SQLite (per database) keep tables and indexes in one
+/// namespace, so a name used more than once there is qualified with its table name. Names
+/// depend on the document only, never on which entities are written. MySQL scopes index
+/// names to the table and keeps them as declared.
+fn resolve_index_names(doc: Option<&DdlDocument>, cfg: &SqlEmitConfig) -> IndexNames {
+    let mut names = IndexNames::new();
+    let Some(doc) = doc else {
+        return names;
+    };
+    let fold = |name: &str| fold_ident(name, cfg.dialect);
+
+    let mut uses: HashMap<String, usize> = HashMap::new();
+    if cfg.dialect != SqlDialect::Mysql {
+        for table in doc.entities.keys() {
+            *uses
+                .entry(fold(&object_name(table, cfg.dialect)))
+                .or_default() += 1;
+        }
+        for entity in doc.entities.values() {
+            for idx in selected_indexes(entity, cfg.sql_indexes) {
+                *uses
+                    .entry(fold(&clamp_ident(&idx.name, cfg.dialect)))
+                    .or_default() += 1;
+            }
+        }
+    }
+
+    // `uses` only grows, so names that fold alike can resume where the last one stopped. A
+    // clamped name ends in a hash of its own spelling and has to be tried from the start.
+    let mut next_suffix: HashMap<String, usize> = HashMap::new();
+    for (table, entity) in &doc.entities {
+        let mut entity_names = Vec::new();
+        for idx in selected_indexes(entity, cfg.sql_indexes) {
+            let declared = clamp_ident(&idx.name, cfg.dialect);
+            if uses.get(&fold(&declared)).is_none_or(|&n| n <= 1) {
+                entity_names.push(declared);
+                continue;
+            }
+            let qualified = format!("{table}_{}", idx.name);
+            let mut candidate = clamp_ident(&qualified, cfg.dialect);
+            if uses.contains_key(&fold(&candidate)) {
+                let next = next_suffix.entry(fold(&qualified)).or_insert(2);
+                let resumed = format!("{qualified}_{next}");
+                let mut suffix = if resumed.len() <= cfg.dialect.ident_byte_limit() {
+                    *next
+                } else {
+                    2
+                };
+                while uses.contains_key(&fold(&candidate)) {
+                    candidate = clamp_ident(&format!("{qualified}_{suffix}"), cfg.dialect);
+                    suffix += 1;
+                }
+                *next = suffix.max(*next);
+            }
+            uses.insert(fold(&candidate), 1);
+            entity_names.push(candidate);
+        }
+        names.insert(table.clone(), entity_names);
+    }
+    names
+}
+
+/// How a column takes part in MySQL indexes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyUse {
+    /// Usable at full width.
+    Full,
+    /// Values exceed the index limit, so only a prefix of this length can be indexed.
+    Prefix(usize),
+    /// The column type cannot be indexed.
+    Unsupported,
+}
+
+/// One emitted column.
+struct Column<'a> {
+    name: &'a str,
+    quoted: String,
+    sql_type: String,
+    /// Values must be JSON documents.
+    json: bool,
+    primary: bool,
+    key_use: KeyUse,
+}
+
+fn write_entity_sql<'a>(
     entity_name: &str,
     entity_data: &EntityData,
-    entity_schema: Option<&Entity>,
-    doc: Option<&DdlDocument>,
+    types: &mut SqlTypes<'a>,
     columns: &[&str],
+    index_names: &IndexNames,
     cfg: &SqlEmitConfig,
     dest: &mut dyn Write,
 ) -> Result<(), DatjitError> {
-    let table_name = quote_identifier(entity_name, cfg.dialect);
+    let schema = types.entity(entity_name);
+    let table_q = quote_object(entity_name, cfg.dialect);
 
-    if cfg.create_tables {
-        let spec = CreateTableSpec {
-            table_name: &table_name,
-            entity_name,
-            entity_data,
-            entity_schema,
-            doc,
-            columns,
-            dialect: cfg.dialect,
-        };
-        write_create_table(&spec, dest)?;
+    if columns.is_empty() {
+        return write_note(
+            dest,
+            &format!("table {table_q} omitted: it has no output columns"),
+        );
+    }
+    for name in std::iter::once(&entity_name).chain(columns) {
+        let short = object_name(name, cfg.dialect);
+        if short != *name {
+            write_note(
+                dest,
+                &format!(
+                    "name {name:?} exceeds the {} limit, shortened to {short:?}",
+                    cfg.dialect
+                ),
+            )?;
+        }
     }
 
-    if let Some(ent) = entity_schema {
-        write_indexes(ent, entity_name, cfg.dialect, cfg.sql_indexes, dest)?;
-    }
-
-    if entity_data.rows.is_empty() {
-        return Ok(());
-    }
-
-    let json_cols: HashSet<&str> = match entity_schema {
+    let primary: Vec<&str> = match schema {
         Some(ent) => columns
             .iter()
             .copied()
-            .filter(|col| {
-                ent.fields
-                    .get(*col)
-                    .is_some_and(|f| is_json_column(&f.type_expr, doc))
-            })
+            .filter(|c| ent.fields.get(*c).is_some_and(Field::is_primary))
             .collect(),
-        None => HashSet::new(),
+        None => Vec::new(),
     };
+    // Indexes on columns that are not written (`@internal`) cannot be created.
+    let written: HashSet<&str> = columns.iter().copied().collect();
+    let mut indexes: Vec<(&Index, &str)> = Vec::new();
+    if let (Some(ent), Some(names)) = (schema, index_names.get(entity_name)) {
+        for (idx, name) in selected_indexes(ent, cfg.sql_indexes).zip(names) {
+            match idx.fields.iter().find(|f| !written.contains(f.as_str())) {
+                Some(missing) => write_note(
+                    dest,
+                    &format!("index {name:?} omitted: column {missing:?} is not in the output"),
+                )?,
+                None => indexes.push((idx, name.as_str())),
+            }
+        }
+    }
 
+    let mut keys: Vec<Vec<&str>> = Vec::new();
+    if !primary.is_empty() {
+        keys.push(primary);
+    }
+    keys.extend(
+        indexes
+            .iter()
+            .map(|(idx, _)| idx.fields.iter().map(String::as_str).collect()),
+    );
+    let cols = plan_columns(schema, entity_data, types, columns, &keys, cfg.dialect);
+    let by_name = columns_by_name(&cols);
+
+    if cfg.create_tables {
+        write_create_table(&table_q, &cols, dest)?;
+    }
+    for (idx, name) in indexes {
+        write_index(idx, name, &table_q, &by_name, cfg.dialect, dest)?;
+    }
     for chunk in entity_data.rows.chunks(cfg.batch_size) {
-        write_insert_batch(&table_name, columns, chunk, &json_cols, cfg.dialect, dest)?;
+        write_insert_batch(&table_q, &cols, chunk, cfg.dialect, dest)?;
     }
-
     Ok(())
 }
 
-struct CreateTableSpec<'a> {
-    table_name: &'a str,
-    entity_name: &'a str,
-    entity_data: &'a EntityData,
-    entity_schema: Option<&'a Entity>,
-    doc: Option<&'a DdlDocument>,
-    columns: &'a [&'a str],
-    dialect: SqlDialect,
+/// The columns by name, for the parts of a table that refer to them.
+fn columns_by_name<'c, 'n>(cols: &'c [Column<'n>]) -> HashMap<&'n str, &'c Column<'n>> {
+    cols.iter().map(|c| (c.name, c)).collect()
 }
 
-fn write_create_table(spec: &CreateTableSpec<'_>, dest: &mut dyn Write) -> Result<(), DatjitError> {
-    write_str(dest, &format!("CREATE TABLE {} (\n", spec.table_name))?;
+fn plan_columns<'a, 'n>(
+    schema: Option<&'a Entity>,
+    entity_data: &EntityData,
+    types: &mut SqlTypes<'a>,
+    columns: &[&'n str],
+    keys: &[Vec<&str>],
+    dialect: SqlDialect,
+) -> Vec<Column<'n>> {
+    let mut cols: Vec<Column<'n>> = columns
+        .iter()
+        .map(|&name| {
+            let field = schema.and_then(|ent| ent.fields.get(name));
+            let (sql_type, json) = match field {
+                Some(f) => (
+                    types.of_field(f, dialect, schema, 0),
+                    types.of_field(f, SqlDialect::Postgres, schema, 0)
+                        == json_sql_type(SqlDialect::Postgres),
+                ),
+                None => (infer_sql_type(name, entity_data, dialect), false),
+            };
+            Column {
+                name,
+                quoted: quote_object(name, dialect),
+                sql_type,
+                json,
+                primary: field.is_some_and(Field::is_primary),
+                key_use: KeyUse::Full,
+            }
+        })
+        .collect();
 
-    for (i, &col) in spec.columns.iter().enumerate() {
-        let sql_type = match spec.entity_schema.and_then(|ent| ent.fields.get(col)) {
-            Some(field) => sql_type_for(
-                &field.type_expr,
-                spec.dialect,
-                spec.doc,
-                Some(spec.entity_name),
-            ),
-            None => infer_sql_type(col, spec.entity_data, spec.dialect),
-        };
-        let col_name = quote_identifier(col, spec.dialect);
-        let separator = if i + 1 < spec.columns.len() { "," } else { "" };
-        write_str(dest, &format!("  {col_name} {sql_type}{separator}\n"))?;
+    if dialect == SqlDialect::Mysql {
+        let limits = mysql_key_limits(&cols, keys);
+        for col in &mut cols {
+            if let Some(&limit) = limits.get(col.name) {
+                let field = schema.and_then(|ent| ent.fields.get(col.name));
+                size_mysql_key_column(col, limit, field, entity_data);
+            }
+        }
+    }
+    cols
+}
+
+/// Bytes one character of a variable-width MySQL column takes in an index.
+fn mysql_unit_bytes(sql_type: &str) -> Option<usize> {
+    match sql_type {
+        "TEXT" => Some(4),
+        "BLOB" => Some(1),
+        _ => None,
+    }
+}
+
+/// Largest length each key column may have so that every index containing it stays within
+/// [`MYSQL_MAX_KEY_BYTES`], sharing an index's budget equally among its variable columns.
+fn mysql_key_limits(cols: &[Column<'_>], keys: &[Vec<&str>]) -> HashMap<String, usize> {
+    let by_name = columns_by_name(cols);
+    let type_of = |name: &str| by_name.get(name).map_or("", |c| c.sql_type.as_str());
+    let mut limits: HashMap<String, usize> = HashMap::new();
+    for key in keys {
+        let variable = key
+            .iter()
+            .filter(|c| mysql_unit_bytes(type_of(c)).is_some())
+            .count();
+        // CHAR(36) is 144 bytes in utf8mb4; every other fixed type fits in 32.
+        let fixed: usize = key
+            .iter()
+            .filter(|c| mysql_unit_bytes(type_of(c)).is_none())
+            .map(|c| if type_of(c) == "CHAR(36)" { 144 } else { 32 })
+            .sum();
+        for col in key {
+            let limit = match mysql_unit_bytes(type_of(col)) {
+                Some(unit) => MYSQL_MAX_KEY_BYTES.saturating_sub(fixed) / variable.max(1) / unit,
+                None => 0,
+            };
+            limits
+                .entry((*col).to_string())
+                .and_modify(|l| *l = limit.min(*l))
+                .or_insert(limit);
+        }
+    }
+    limits
+}
+
+/// Give a MySQL key column a bounded type: `TEXT` and `BLOB` need an explicit key length
+/// (error 1170) and `JSON` cannot be a key at all (error 3152).
+fn size_mysql_key_column(
+    col: &mut Column<'_>,
+    limit: usize,
+    field: Option<&Field>,
+    entity_data: &EntityData,
+) {
+    if col.sql_type == json_sql_type(SqlDialect::Mysql) {
+        col.key_use = KeyUse::Unsupported;
+        return;
+    }
+    if mysql_unit_bytes(&col.sql_type).is_none() {
+        return;
     }
 
-    write_str(dest, ");\n")?;
-    Ok(())
+    let longest = entity_data
+        .rows
+        .iter()
+        .filter_map(|row| row.get(col.name))
+        .map(|v| match v.unwrap_ref() {
+            Value::Bytes(b) => b.len(),
+            other => render_value_csv_cell(other).chars().count(),
+        })
+        .max()
+        .unwrap_or(0);
+    if longest > limit {
+        col.key_use = KeyUse::Prefix(limit);
+        return;
+    }
+
+    let declared = field
+        .and_then(declared_max_len)
+        .unwrap_or(MYSQL_DEFAULT_KEY_LEN);
+    let len = declared.max(longest).min(limit).max(1);
+    col.sql_type = if col.sql_type == "BLOB" {
+        format!("VARBINARY({len})")
+    } else {
+        format!("VARCHAR({len}) {MYSQL_KEY_COLLATION}")
+    };
 }
 
-/// Emit `CREATE [UNIQUE ]INDEX` statements for `entity` according to `mode` and `dialect`.
-fn write_indexes(
-    entity: &Entity,
-    table_name: &str,
-    dialect: SqlDialect,
-    mode: SqlIndexMode,
+/// Maximum length declared by `@len(lo..hi)`, `string(n)` or `bytes(n)`.
+fn declared_max_len(field: &Field) -> Option<usize> {
+    let from_len = field.decorators.iter().find_map(|d| match d {
+        Decorator::Len(_, hi) => Some(*hi),
+        _ => None,
+    });
+    from_len.or(match field.type_expr.unwrap_nullable() {
+        TypeExpr::Primitive(PrimitiveType::String(n) | PrimitiveType::Bytes(n)) => *n,
+        _ => None,
+    })
+}
+
+fn write_create_table(
+    table_q: &str,
+    cols: &[Column<'_>],
     dest: &mut dyn Write,
 ) -> Result<(), DatjitError> {
-    if mode == SqlIndexMode::None {
-        return Ok(());
+    let key_cols: Vec<&Column<'_>> = cols.iter().filter(|c| c.primary).collect();
+    let blocked = key_cols.iter().find(|c| c.key_use != KeyUse::Full);
+    if let Some(col) = blocked {
+        write_note(
+            dest,
+            &format!(
+                "PRIMARY KEY of {table_q} omitted: MySQL cannot index all of {}",
+                col.quoted
+            ),
+        )?;
     }
 
-    let table_q = quote_identifier(table_name, dialect);
-    for idx in &entity.indexes {
-        if mode == SqlIndexMode::Manual && idx.source != IndexSource::Manual {
-            continue;
-        }
-        if idx.fields.is_empty() {
-            continue;
-        }
-        let stmt = format_create_index(idx, &table_q, dialect);
-        write_str(dest, &stmt)?;
+    let mut lines: Vec<String> = cols
+        .iter()
+        .map(|c| {
+            // SQLite allows NULL in a PRIMARY KEY unless NOT NULL is explicit.
+            let not_null = if c.primary { " NOT NULL" } else { "" };
+            format!("  {} {}{not_null}", c.quoted, c.sql_type)
+        })
+        .collect();
+    if !key_cols.is_empty() && blocked.is_none() {
+        let names: Vec<&str> = key_cols.iter().map(|c| c.quoted.as_str()).collect();
+        lines.push(format!("  PRIMARY KEY ({})", names.join(", ")));
     }
-    Ok(())
+    write_str(
+        dest,
+        &format!("CREATE TABLE {table_q} (\n{}\n);\n", lines.join(",\n")),
+    )
 }
 
-fn format_create_index(idx: &Index, table_q: &str, dialect: SqlDialect) -> String {
-    let clamped = clamp_ident(&idx.name, dialect);
-    let name_q = quote_identifier(&clamped, dialect);
-    let cols: Vec<String> = idx
-        .fields
-        .iter()
-        .map(|f| quote_identifier(f, dialect))
-        .collect();
-    let col_list = cols.join(", ");
-    let unique = if idx.unique { "UNIQUE " } else { "" };
-    let method = idx
+/// Emit one `CREATE [UNIQUE ]INDEX`, with a note for every part the dialect cannot express.
+fn write_index(
+    idx: &Index,
+    name: &str,
+    table_q: &str,
+    cols: &HashMap<&str, &Column<'_>>,
+    dialect: SqlDialect,
+    dest: &mut dyn Write,
+) -> Result<(), DatjitError> {
+    let name_q = quote_identifier(name, dialect);
+    let mut method = idx
         .method
         .as_deref()
         .map(str::trim)
@@ -321,45 +696,111 @@ fn format_create_index(idx: &Index, table_q: &str, dialect: SqlDialect) -> Strin
         .as_deref()
         .map(str::trim)
         .filter(|w| !w.is_empty());
+    let mut unique = idx.unique;
+    let mut parts = Vec::with_capacity(idx.fields.len());
 
-    let mut stmt = String::new();
-    stmt.push_str("CREATE ");
-    stmt.push_str(unique);
-    stmt.push_str("INDEX ");
-    stmt.push_str(&name_q);
-
-    match dialect {
-        SqlDialect::Mysql => {
-            // MySQL: USING precedes ON; partial WHERE clauses are unsupported and omitted.
-            if let Some(m) = method {
-                stmt.push_str(" USING ");
-                stmt.push_str(m);
+    for field in &idx.fields {
+        let Some(col) = cols.get(field.as_str()) else {
+            continue;
+        };
+        match col.key_use {
+            KeyUse::Full => parts.push(col.quoted.clone()),
+            KeyUse::Prefix(len) => {
+                if unique {
+                    unique = false;
+                    write_note(
+                        dest,
+                        &format!(
+                            "index {name_q} is not UNIQUE: values of {} exceed the MySQL key limit",
+                            col.quoted
+                        ),
+                    )?;
+                }
+                parts.push(format!("{}({len})", col.quoted));
             }
-            stmt.push_str(&format!(" ON {table_q} ({col_list})"));
-        }
-        SqlDialect::Postgres => {
-            stmt.push_str(&format!(" ON {table_q}"));
-            if let Some(m) = method {
-                stmt.push_str(" USING ");
-                stmt.push_str(m);
-            }
-            stmt.push_str(&format!(" ({col_list})"));
-            if let Some(w) = where_clause {
-                stmt.push_str(" WHERE ");
-                stmt.push_str(w);
-            }
-        }
-        SqlDialect::Sqlite => {
-            // SQLite: USING index method is unsupported and omitted; partial WHERE is kept.
-            stmt.push_str(&format!(" ON {table_q} ({col_list})"));
-            if let Some(w) = where_clause {
-                stmt.push_str(" WHERE ");
-                stmt.push_str(w);
+            KeyUse::Unsupported => {
+                return write_note(
+                    dest,
+                    &format!(
+                        "index {name_q} omitted: MySQL cannot index {} column {}",
+                        col.sql_type, col.quoted
+                    ),
+                );
             }
         }
     }
-    stmt.push_str(";\n");
-    stmt
+
+    if dialect == SqlDialect::Mysql {
+        if where_clause.is_some() {
+            let effect = if unique {
+                "it covers all rows and is not UNIQUE"
+            } else {
+                "it covers all rows"
+            };
+            write_note(
+                dest,
+                &format!("index {name_q}: MySQL has no partial indexes, so {effect}"),
+            )?;
+            unique = false;
+        }
+        if let Some(m) =
+            method.filter(|m| !["btree", "hash"].contains(&m.to_ascii_lowercase().as_str()))
+        {
+            write_note(
+                dest,
+                &format!("index {name_q}: MySQL has no {m:?} index method, using the default"),
+            )?;
+            method = None;
+        }
+    }
+
+    let unique = if unique { "UNIQUE " } else { "" };
+    let using = method.map_or(String::new(), |m| format!(" USING {m}"));
+    let filter = where_clause.map_or(String::new(), |w| format!(" WHERE {w}"));
+    let col_list = parts.join(", ");
+    let stmt = match dialect {
+        SqlDialect::Mysql => {
+            format!("CREATE {unique}INDEX {name_q}{using} ON {table_q} ({col_list});\n")
+        }
+        SqlDialect::Postgres => {
+            format!("CREATE {unique}INDEX {name_q} ON {table_q}{using} ({col_list}){filter};\n")
+        }
+        // SQLite has no index methods.
+        SqlDialect::Sqlite => {
+            format!("CREATE {unique}INDEX {name_q} ON {table_q} ({col_list}){filter};\n")
+        }
+    };
+    write_str(dest, &stmt)
+}
+
+/// Write a one-line SQL comment; control characters are blanked so names cannot end it.
+fn write_note(dest: &mut dyn Write, text: &str) -> Result<(), DatjitError> {
+    let line: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    write_str(dest, &format!("-- datjit: {line}\n"))
+}
+
+/// Table or column name as the backend stores it.
+///
+/// PostgreSQL truncates names over 63 bytes, which can merge two columns, and MySQL rejects
+/// names over 64 characters. SQLite has no limit.
+fn object_name(name: &str, dialect: SqlDialect) -> String {
+    let too_long = match dialect {
+        SqlDialect::Postgres => name.len() > dialect.ident_byte_limit(),
+        SqlDialect::Mysql => name.chars().count() > dialect.ident_byte_limit(),
+        SqlDialect::Sqlite => false,
+    };
+    if too_long {
+        clamp_ident(name, dialect)
+    } else {
+        name.to_string()
+    }
+}
+
+fn quote_object(name: &str, dialect: SqlDialect) -> String {
+    quote_identifier(&object_name(name, dialect), dialect)
 }
 
 /// Clamp an identifier to the dialect's byte budget (`63` on Postgres, `64` on MySQL/SQLite).
@@ -398,30 +839,27 @@ fn fnv1a_32(bytes: &[u8]) -> u32 {
 }
 
 fn write_insert_batch(
-    table_name: &str,
-    columns: &[&str],
+    table_q: &str,
+    cols: &[Column<'_>],
     rows: &[IndexMap<String, Value>],
-    json_cols: &HashSet<&str>,
     dialect: SqlDialect,
     dest: &mut dyn Write,
 ) -> Result<(), DatjitError> {
-    let col_names: Vec<String> = columns
-        .iter()
-        .map(|c| quote_identifier(c, dialect))
-        .collect();
-    let col_list = col_names.join(", ");
-
+    let names: Vec<&str> = cols.iter().map(|c| c.quoted.as_str()).collect();
     write_str(
         dest,
-        &format!("INSERT INTO {table_name} ({col_list}) VALUES\n"),
+        &format!("INSERT INTO {table_q} ({}) VALUES\n", names.join(", ")),
     )?;
 
     for (row_idx, row) in rows.iter().enumerate() {
-        let values: Vec<String> = columns
+        let values: Vec<String> = cols
             .iter()
-            .map(|&col| match row.get(col) {
+            .map(|col| match row.get(col.name) {
                 None => "NULL".to_string(),
-                Some(v) if json_cols.contains(col) => json_sql_literal(v),
+                Some(v) if col.json => json_sql_literal(v, dialect),
+                Some(v) if col.sql_type == datetime_sql_type(SqlDialect::Mysql) => {
+                    mysql_datetime_literal(v)
+                }
                 Some(v) => value_to_sql(v, dialect),
             })
             .collect();
@@ -433,39 +871,29 @@ fn write_insert_batch(
     Ok(())
 }
 
-/// Report whether a column's declared [`TypeExpr`] maps to a JSON/JSONB column,
-/// requiring all non-null literals (including scalar leaves) to be valid JSON text.
-pub fn is_json_column(ty: &TypeExpr, doc: Option<&DdlDocument>) -> bool {
-    match ty {
-        TypeExpr::Compound(CompoundType::Nullable(inner)) => is_json_column(inner, doc),
-        TypeExpr::Primitive(PrimitiveType::Json | PrimitiveType::Any) => true,
-        TypeExpr::Compound(
-            CompoundType::List(_) | CompoundType::Map(_, _) | CompoundType::Tuple(_),
-        ) => true,
-        TypeExpr::Compound(CompoundType::Union(members)) => {
-            let non_null: Vec<&TypeExpr> = members
-                .iter()
-                .filter(|m| !matches!(m, TypeExpr::Primitive(PrimitiveType::Null)))
-                .collect();
-            !non_null.is_empty() && non_null.iter().all(|m| is_json_column(m, doc))
-        }
-        TypeExpr::Semantic(st) if st.full_name() == "geo.point" => true,
-        TypeExpr::Named(name) => doc.is_some_and(|d| d.types.contains_key(name)),
-        TypeExpr::Reference(ReferenceType::HasMany { .. } | ReferenceType::ManyToMany { .. }) => {
-            true
-        }
-        _ => false,
-    }
-}
-
 /// Format a value destined for a JSON/JSONB SQL column.
 ///
 /// `Null` stays SQL `NULL`; any other value (including scalar leaves like strings,
 /// ints, or bools) is rendered as valid compact JSON inside a single-quoted SQL literal.
-pub fn json_sql_literal(value: &Value) -> String {
+pub fn json_sql_literal(value: &Value, dialect: SqlDialect) -> String {
     match value.unwrap_ref() {
         Value::Null => "NULL".to_string(),
-        other => escape_sql_string(&render_value_json_text(other)),
+        other => escape_sql_string(&render_value_json_text(other), dialect),
+    }
+}
+
+/// `DATETIME` rejects the `Z` designator (error 1292); generated instants are UTC.
+fn mysql_datetime_literal(value: &Value) -> String {
+    let value = value.unwrap_ref();
+    match value.as_str() {
+        Some(s) => {
+            let utc = ["Z", "z", "+00:00"]
+                .iter()
+                .find_map(|zone| s.strip_suffix(zone))
+                .unwrap_or(s);
+            escape_sql_string(utc, SqlDialect::Mysql)
+        }
+        None => value_to_sql(value, SqlDialect::Mysql),
     }
 }
 
@@ -490,7 +918,7 @@ fn value_to_sql(value: &Value, dialect: SqlDialect) -> String {
         | Value::Date(s)
         | Value::Time(s)
         | Value::Duration(s)
-        | Value::Uuid(s) => escape_sql_string(s),
+        | Value::Uuid(s) => escape_sql_string(s, dialect),
         Value::Bytes(b) => {
             let hex = hex_encode(b);
             match dialect {
@@ -499,15 +927,23 @@ fn value_to_sql(value: &Value, dialect: SqlDialect) -> String {
             }
         }
         Value::List(_) | Value::Map(_) | Value::Tuple(_) => {
-            escape_sql_string(&render_value_json_text(value))
+            escape_sql_string(&render_value_json_text(value), dialect)
         }
         Value::Ref(_entity, pk) => value_to_sql(pk, dialect),
     }
 }
 
-fn escape_sql_string(s: &str) -> String {
-    let escaped = s.replace('\'', "''");
-    format!("'{escaped}'")
+/// Quote a string literal for `dialect`.
+///
+/// MySQL also treats `\` as an escape character inside literals (unless the session enables
+/// `NO_BACKSLASH_ESCAPES`), so it is doubled there. PostgreSQL (with its default
+/// `standard_conforming_strings`) and SQLite take it literally.
+fn escape_sql_string(s: &str, dialect: SqlDialect) -> String {
+    let quoted = s.replace('\'', "''");
+    match dialect {
+        SqlDialect::Mysql => format!("'{}'", quoted.replace('\\', "\\\\")),
+        SqlDialect::Postgres | SqlDialect::Sqlite => format!("'{quoted}'"),
+    }
 }
 
 /// Quote a SQL identifier safely for `dialect`, doubling embedded quote characters.
@@ -520,171 +956,165 @@ pub fn quote_identifier(name: &str, dialect: SqlDialect) -> String {
     }
 }
 
-/// Map a schema [`TypeExpr`] to the target SQL column type for `dialect`.
+/// Column types of one document.
 ///
-/// Resolves [`ReferenceType`] targets recursively through `doc` (supporting both
-/// primary keys and alternate-key columns `->Entity.col`).
-pub fn sql_type_for(
-    ty: &TypeExpr,
-    dialect: SqlDialect,
-    doc: Option<&DdlDocument>,
-    current_entity: Option<&str>,
-) -> String {
-    sql_type_for_inner(ty, dialect, doc, current_entity, 0)
+/// A reference has the type of the column it points to, which may be a union of further
+/// references. Each column is therefore resolved once per depth and remembered: following
+/// every path again would take time exponential in [`MAX_REF_TYPE_DEPTH`].
+struct SqlTypes<'a> {
+    doc: Option<&'a DdlDocument>,
+    /// Keyed by the address of an entity borrowed from `doc`.
+    key_fields: HashMap<*const Entity, Option<&'a Field>>,
+    /// Keyed by the address of a field borrowed from `doc`.
+    fields: HashMap<(*const Field, SqlDialect, usize), String>,
 }
 
-fn sql_type_for_inner(
-    ty: &TypeExpr,
-    dialect: SqlDialect,
-    doc: Option<&DdlDocument>,
-    current_entity: Option<&str>,
-    depth: usize,
-) -> String {
-    if depth >= MAX_REF_TYPE_DEPTH {
-        return "TEXT".to_string();
+impl<'a> SqlTypes<'a> {
+    fn new(doc: Option<&'a DdlDocument>) -> Self {
+        Self {
+            doc,
+            key_fields: HashMap::new(),
+            fields: HashMap::new(),
+        }
     }
 
-    match ty {
-        TypeExpr::Compound(CompoundType::Nullable(inner)) => {
-            sql_type_for_inner(inner, dialect, doc, current_entity, depth + 1)
+    fn entity(&self, name: &str) -> Option<&'a Entity> {
+        self.doc?.entities.get(name)
+    }
+
+    fn of(
+        &mut self,
+        ty: &TypeExpr,
+        dialect: SqlDialect,
+        current: Option<&'a Entity>,
+        depth: usize,
+    ) -> String {
+        if depth >= MAX_REF_TYPE_DEPTH {
+            return "TEXT".to_string();
         }
-        TypeExpr::Primitive(prim) => primitive_sql_type(prim, dialect),
-        TypeExpr::Compound(
-            CompoundType::List(_) | CompoundType::Map(_, _) | CompoundType::Tuple(_),
-        ) => json_sql_type(dialect).to_string(),
-        TypeExpr::Compound(CompoundType::Union(members)) => {
-            let mut resolved: Option<String> = None;
-            for member in members {
-                if matches!(member, TypeExpr::Primitive(PrimitiveType::Null)) {
-                    continue;
-                }
-                let t = sql_type_for_inner(member, dialect, doc, current_entity, depth + 1);
-                match &resolved {
-                    None => resolved = Some(t),
-                    Some(prev) if prev == &t => {}
-                    Some(_) => return "TEXT".to_string(),
+
+        match ty {
+            TypeExpr::Compound(CompoundType::Nullable(inner)) => {
+                self.of(inner, dialect, current, depth + 1)
+            }
+            TypeExpr::Primitive(prim) => primitive_sql_type(prim, dialect),
+            TypeExpr::Compound(
+                CompoundType::List(_) | CompoundType::Map(_, _) | CompoundType::Tuple(_),
+            ) => json_sql_type(dialect).to_string(),
+            TypeExpr::Compound(CompoundType::Union(members)) => common_sql_type(
+                members
+                    .iter()
+                    .filter(|m| !matches!(m, TypeExpr::Primitive(PrimitiveType::Null)))
+                    .map(|m| self.of(m, dialect, current, depth + 1)),
+            ),
+            TypeExpr::Semantic(st) => {
+                let full = st.full_name();
+                match full.as_str() {
+                    "uuid" => uuid_sql_type(dialect).to_string(),
+                    "person.age" => int_sql_type(dialect).to_string(),
+                    "person.dob" => date_sql_type(dialect).to_string(),
+                    "geo.lat" | "geo.lng" | "currency.usd" | "currency.eur" => {
+                        float_sql_type(dialect).to_string()
+                    }
+                    "geo.point" => json_sql_type(dialect).to_string(),
+                    _ => "TEXT".to_string(),
                 }
             }
-            resolved.unwrap_or_else(|| "TEXT".to_string())
-        }
-        TypeExpr::Semantic(st) => {
-            let full = st.full_name();
-            match full.as_str() {
-                "uuid" => uuid_sql_type(dialect).to_string(),
-                "person.age" => int_sql_type(dialect).to_string(),
-                "person.dob" => date_sql_type(dialect).to_string(),
-                "geo.lat" | "geo.lng" | "currency.usd" | "currency.eur" => {
-                    float_sql_type(dialect).to_string()
+            TypeExpr::Enum(_) => "TEXT".to_string(),
+            TypeExpr::Named(name) => {
+                if self.doc.is_some_and(|d| d.types.contains_key(name)) {
+                    json_sql_type(dialect).to_string()
+                } else {
+                    "TEXT".to_string()
                 }
-                "geo.point" => json_sql_type(dialect).to_string(),
-                _ => "TEXT".to_string(),
             }
+            TypeExpr::Reference(ref_ty) => self.of_reference(ref_ty, dialect, current, depth),
         }
-        TypeExpr::Enum(_) => "TEXT".to_string(),
-        TypeExpr::Named(name) => {
-            if doc.is_some_and(|d| d.types.contains_key(name)) {
+    }
+
+    /// Type of a declared field of `entity`: `@render(text)` stores text whatever the
+    /// declared type is.
+    fn of_field(
+        &mut self,
+        field: &'a Field,
+        dialect: SqlDialect,
+        entity: Option<&'a Entity>,
+        depth: usize,
+    ) -> String {
+        let key = (std::ptr::from_ref(field), dialect, depth);
+        if let Some(known) = self.fields.get(&key) {
+            return known.clone();
+        }
+        let sql_type = if field.is_render_text() {
+            "TEXT".to_string()
+        } else {
+            self.of(&field.type_expr, dialect, entity, depth)
+        };
+        self.fields.insert(key, sql_type.clone());
+        sql_type
+    }
+
+    /// Type of the column a reference to `target` holds: `column`, or else its key field.
+    fn of_target(
+        &mut self,
+        target: Option<&'a Entity>,
+        column: Option<&str>,
+        dialect: SqlDialect,
+        depth: usize,
+    ) -> String {
+        let field = target.and_then(|entity| match column {
+            Some(name) => entity.fields.get(name),
+            None => *self
+                .key_fields
+                .entry(std::ptr::from_ref(entity))
+                .or_insert_with(|| entity.key_field()),
+        });
+        match field {
+            Some(field) => self.of_field(field, dialect, target, depth + 1),
+            None => "TEXT".to_string(),
+        }
+    }
+
+    fn of_reference(
+        &mut self,
+        ref_ty: &ReferenceType,
+        dialect: SqlDialect,
+        current: Option<&'a Entity>,
+        depth: usize,
+    ) -> String {
+        match ref_ty {
+            ReferenceType::BelongsTo {
+                target,
+                target_field,
+                ..
+            } => {
+                let entity = if target == "self" {
+                    current
+                } else {
+                    self.entity(target)
+                };
+                self.of_target(entity, target_field.as_deref(), dialect, depth)
+            }
+            ReferenceType::SelfRef { target_field, .. } => {
+                self.of_target(current, target_field.as_deref(), dialect, depth)
+            }
+            ReferenceType::HasMany { .. } | ReferenceType::ManyToMany { .. } => {
                 json_sql_type(dialect).to_string()
-            } else {
-                "TEXT".to_string()
             }
-        }
-        TypeExpr::Reference(ref_ty) => {
-            resolve_reference_sql_type(ref_ty, dialect, doc, current_entity, depth)
+            ReferenceType::Polymorphic { targets } => common_sql_type(
+                targets
+                    .iter()
+                    .map(|t| self.of_target(self.entity(t), None, dialect, depth)),
+            ),
         }
     }
 }
 
-fn resolve_reference_sql_type(
-    ref_ty: &ReferenceType,
-    dialect: SqlDialect,
-    doc: Option<&DdlDocument>,
-    current_entity: Option<&str>,
-    depth: usize,
-) -> String {
-    match ref_ty {
-        ReferenceType::BelongsTo {
-            target,
-            target_field,
-            ..
-        } => {
-            let resolved_target = if target == "self" {
-                current_entity
-            } else {
-                Some(target.as_str())
-            };
-            if let (Some(d), Some(target_name)) = (doc, resolved_target) {
-                if let Some(target_ent) = d.entities.get(target_name) {
-                    let col = match target_field.as_deref() {
-                        Some(name) => target_ent.fields.get(name),
-                        None => target_ent.primary_key(),
-                    };
-                    if let Some(field) = col {
-                        return sql_type_for_inner(
-                            &field.type_expr,
-                            dialect,
-                            Some(d),
-                            Some(target_name),
-                            depth + 1,
-                        );
-                    }
-                }
-            }
-            "TEXT".to_string()
-        }
-        ReferenceType::SelfRef { target_field, .. } => {
-            if let (Some(d), Some(ent_name)) = (doc, current_entity) {
-                if let Some(ent) = d.entities.get(ent_name) {
-                    let col = match target_field.as_deref() {
-                        Some(name) => ent.fields.get(name),
-                        None => ent.primary_key(),
-                    };
-                    if let Some(field) = col {
-                        return sql_type_for_inner(
-                            &field.type_expr,
-                            dialect,
-                            Some(d),
-                            Some(ent_name),
-                            depth + 1,
-                        );
-                    }
-                }
-            }
-            "TEXT".to_string()
-        }
-        ReferenceType::HasMany { .. } | ReferenceType::ManyToMany { .. } => {
-            json_sql_type(dialect).to_string()
-        }
-        ReferenceType::Polymorphic { targets } => {
-            if let Some(d) = doc {
-                let mut resolved: Option<String> = None;
-                for target in targets {
-                    let t = if let Some(ent) = d.entities.get(target) {
-                        if let Some(pk) = ent.primary_key() {
-                            sql_type_for_inner(
-                                &pk.type_expr,
-                                dialect,
-                                Some(d),
-                                Some(target),
-                                depth + 1,
-                            )
-                        } else {
-                            "TEXT".to_string()
-                        }
-                    } else {
-                        "TEXT".to_string()
-                    };
-                    match &resolved {
-                        None => resolved = Some(t),
-                        Some(prev) if prev == &t => {}
-                        Some(_) => return "TEXT".to_string(),
-                    }
-                }
-                if let Some(t) = resolved {
-                    return t;
-                }
-            }
-            "TEXT".to_string()
-        }
+/// The type all alternatives share, or `TEXT` if they differ or there are none.
+fn common_sql_type(mut types: impl Iterator<Item = String>) -> String {
+    match types.next() {
+        Some(first) if types.all(|t| t == first) => first,
+        _ => "TEXT".to_string(),
     }
 }
 
@@ -846,6 +1276,21 @@ mod tests {
 
         dataset.entities.insert("users".into(), entity);
         dataset
+    }
+
+    /// Map a schema [`TypeExpr`] to the target SQL column type for `dialect`.
+    ///
+    /// Resolves [`ReferenceType`] targets recursively through `doc` (supporting both
+    /// primary keys and alternate-key columns `->Entity.col`).
+    fn sql_type_for(
+        ty: &TypeExpr,
+        dialect: SqlDialect,
+        doc: Option<&DdlDocument>,
+        current_entity: Option<&str>,
+    ) -> String {
+        let mut types = SqlTypes::new(doc);
+        let current = current_entity.and_then(|name| types.entity(name));
+        types.of(ty, dialect, current, 0)
     }
 
     #[test]
@@ -1296,7 +1741,8 @@ mod tests {
         assert!(!pg_none.contains("CREATE UNIQUE INDEX"));
         assert!(!pg_none.contains("CREATE INDEX"));
 
-        // MySQL: USING precedes ON, WHERE omitted!
+        // MySQL: USING precedes ON. Without WHERE a UNIQUE index would cover rows the schema
+        // excludes, so it is emitted as a plain index with a note.
         let mut buf = Vec::new();
         writer
             .write_with_options(
@@ -1312,10 +1758,14 @@ mod tests {
             .unwrap();
         let my = String::from_utf8(buf).unwrap();
         assert!(
-            my.contains("CREATE UNIQUE INDEX `idx_user_email` USING btree ON `User` (`email`);"),
+            my.contains("CREATE INDEX `idx_user_email` USING btree ON `User` (`email`);"),
             "my:\n{my}"
         );
         assert!(!my.contains("WHERE"));
+        assert!(
+            my.contains("-- datjit: index `idx_user_email`"),
+            "my:\n{my}"
+        );
 
         // SQLite: USING omitted, WHERE kept!
         let mut buf = Vec::new();
@@ -1401,6 +1851,21 @@ mod tests {
         );
         assert_eq!("MySQL".parse::<SqlDialect>().unwrap(), SqlDialect::Mysql);
         assert_eq!("SQLite".parse::<SqlDialect>().unwrap(), SqlDialect::Sqlite);
+    }
+
+    #[test]
+    fn test_reference_to_an_entity_without_primary_key_has_the_type_of_its_key_field() {
+        let ty = TypeExpr::Primitive(PrimitiveType::Int(None));
+        let mut target = Entity::new("T");
+        target.fields.insert("k".into(), Field::new("k", ty));
+        let doc = document(vec![target]);
+        let reference = TypeExpr::Reference(ReferenceType::BelongsTo {
+            target: "T".into(),
+            target_field: None,
+            optional: false,
+        });
+        let sql_type = sql_type_for(&reference, SqlDialect::Postgres, Some(&doc), None);
+        assert_eq!(sql_type, int_sql_type(SqlDialect::Postgres));
     }
 
     #[test]
@@ -1533,13 +1998,11 @@ mod tests {
             sql_type_for(&named_compound, SqlDialect::Postgres, Some(&doc), None),
             "JSONB"
         );
-        assert!(is_json_column(&named_compound, Some(&doc)));
         let named_enum = TypeExpr::Named("Status".into());
         assert_eq!(
             sql_type_for(&named_enum, SqlDialect::Postgres, Some(&doc), None),
             "TEXT"
         );
-        assert!(!is_json_column(&named_enum, Some(&doc)));
 
         // Union([Json, Null]) and geo.point are JSON columns and emit valid JSONB literals
         let union_json = TypeExpr::Compound(CompoundType::Union(vec![
@@ -1550,20 +2013,21 @@ mod tests {
             sql_type_for(&union_json, SqlDialect::Postgres, Some(&doc), None),
             "JSONB"
         );
-        assert!(is_json_column(&union_json, Some(&doc)));
 
         let union_mixed = TypeExpr::Compound(CompoundType::Union(vec![
             TypeExpr::Primitive(PrimitiveType::Json),
             TypeExpr::Primitive(PrimitiveType::String(None)),
         ]));
-        assert!(!is_json_column(&union_mixed, Some(&doc)));
+        assert_eq!(
+            sql_type_for(&union_mixed, SqlDialect::Postgres, Some(&doc), None),
+            "TEXT"
+        );
 
         let geo_pt = TypeExpr::Semantic(SemanticType::new("geo", "point"));
         assert_eq!(
             sql_type_for(&geo_pt, SqlDialect::Postgres, Some(&doc), None),
             "JSONB"
         );
-        assert!(is_json_column(&geo_pt, Some(&doc)));
 
         let mut item = Entity::new("Item");
         item.fields
@@ -1641,5 +2105,437 @@ mod tests {
             sql.contains("\"parent_id\" UUID"),
             "expected BelongsTo(self) to resolve to UUID, got:\n{sql}"
         );
+    }
+
+    fn field(name: &str, ty: TypeExpr, decorators: Vec<Decorator>) -> (String, Field) {
+        (
+            name.to_string(),
+            Field::new(name, ty).with_decorators(decorators),
+        )
+    }
+
+    fn text() -> TypeExpr {
+        TypeExpr::Primitive(PrimitiveType::String(None))
+    }
+
+    fn entity(name: &str, fields: Vec<(String, Field)>) -> Entity {
+        let mut ent = Entity::new(name);
+        ent.fields = fields.into_iter().collect();
+        ent
+    }
+
+    fn index(name: &str, fields: &[&str], unique: bool) -> Index {
+        Index {
+            name: name.into(),
+            fields: fields.iter().map(|f| f.to_string()).collect(),
+            unique,
+            where_clause: None,
+            method: None,
+            source: IndexSource::Manual,
+        }
+    }
+
+    fn document(entities: Vec<Entity>) -> DdlDocument {
+        let mut doc = DdlDocument::new("t");
+        doc.entities = entities.into_iter().map(|e| (e.name.clone(), e)).collect();
+        doc
+    }
+
+    /// One row per inner `Vec`, holding the entity's non-internal fields in order.
+    fn dataset(doc: &DdlDocument, rows: Vec<(&str, Vec<Vec<Value>>)>) -> GeneratedDataSet {
+        let mut ds = GeneratedDataSet::new();
+        for (name, rows) in rows {
+            let columns: Vec<String> = doc.entities[name]
+                .fields
+                .values()
+                .filter(|f| !f.is_internal())
+                .map(|f| f.name.clone())
+                .collect();
+            let mut data = EntityData::new(name, columns.clone());
+            data.rows = rows
+                .into_iter()
+                .map(|values| columns.iter().cloned().zip(values).collect())
+                .collect();
+            ds.entities.insert(name.into(), data);
+        }
+        ds
+    }
+
+    fn try_render(
+        dialect: SqlDialect,
+        doc: &DdlDocument,
+        ds: &GeneratedDataSet,
+    ) -> Result<String, DatjitError> {
+        let mut buf = Vec::new();
+        SqlWriter::new(dialect).write_with_options(
+            ds,
+            Some(doc),
+            &mut buf,
+            &WriteOptions::default(),
+        )?;
+        Ok(String::from_utf8(buf).unwrap())
+    }
+
+    fn render(dialect: SqlDialect, doc: &DdlDocument, ds: &GeneratedDataSet) -> String {
+        try_render(dialect, doc, ds).unwrap()
+    }
+
+    /// Decode a MySQL string literal the way its lexer does; `None` if it does not end at
+    /// the last quote.
+    fn mysql_decode(literal: &str) -> Option<String> {
+        let inner = literal.strip_prefix('\'')?.strip_suffix('\'')?;
+        let mut out = String::new();
+        let mut chars = inner.chars();
+        while let Some(c) = chars.next() {
+            match c {
+                '\\' => match chars.next()? {
+                    'n' => out.push('\n'),
+                    't' => out.push('\t'),
+                    'r' => out.push('\r'),
+                    '0' => out.push('\0'),
+                    other => out.push(other),
+                },
+                '\'' if chars.next() != Some('\'') => return None,
+                other => out.push(other),
+            }
+        }
+        Some(out)
+    }
+
+    #[test]
+    fn test_mysql_literals_escape_backslashes() {
+        for raw in [
+            r"C:\temp",
+            r"it\'s, (SELECT 1)) -- ",
+            r"ends\",
+            r"\\",
+            "Robert'); DROP TABLE x;--",
+        ] {
+            let literal = escape_sql_string(raw, SqlDialect::Mysql);
+            assert_eq!(mysql_decode(&literal).as_deref(), Some(raw), "{literal}");
+            for dialect in [SqlDialect::Postgres, SqlDialect::Sqlite] {
+                assert_eq!(
+                    escape_sql_string(raw, dialect),
+                    format!("'{}'", raw.replace('\'', "''"))
+                );
+            }
+        }
+
+        let list = Value::List(vec![
+            Value::String("embedded \"double\" quotes".into()),
+            Value::String("line\nbreak".into()),
+        ]);
+        let decoded = mysql_decode(&json_sql_literal(&list, SqlDialect::Mysql)).unwrap();
+        assert_eq!(decoded, render_value_json_text(&list));
+    }
+
+    #[test]
+    fn test_mysql_key_columns_have_bounded_types() {
+        let mut ent = entity(
+            "A",
+            vec![
+                field("id", text(), vec![Decorator::Primary]),
+                field("code", text(), vec![Decorator::Len(1, 40)]),
+                field("name", text(), vec![]),
+                field(
+                    "raw",
+                    TypeExpr::Primitive(PrimitiveType::Bytes(Some(8))),
+                    vec![],
+                ),
+                field("body", text(), vec![]),
+                field("meta", TypeExpr::Primitive(PrimitiveType::Json), vec![]),
+                field("plain", text(), vec![]),
+            ],
+        );
+        ent.indexes = vec![
+            index("by_code", &["code"], true),
+            index("by_wide", &["name", "id"], false),
+            index("by_raw", &["raw"], false),
+            index("by_body", &["body"], true),
+            index("by_meta", &["meta"], false),
+        ];
+        let doc = document(vec![ent]);
+        let s = |v: &str| Value::String(v.into());
+        let row = vec![
+            s("a"),
+            s("c"),
+            s(&"n".repeat(300)),
+            Value::Bytes(vec![1; 8]),
+            s(&"b".repeat(4096)),
+            Value::Map(vec![]),
+            s("p"),
+        ];
+        let ds = dataset(&doc, vec![("A", vec![row])]);
+
+        let my = render(SqlDialect::Mysql, &doc, &ds);
+        for expected in [
+            "`id` VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,\n",
+            "`code` VARCHAR(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin,\n",
+            "`name` VARCHAR(300) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin,\n",
+            "`raw` VARBINARY(8),\n",
+            "`body` TEXT,\n",
+            "`plain` TEXT,\n",
+            "PRIMARY KEY (`id`)\n",
+            "CREATE UNIQUE INDEX `by_code` ON `A` (`code`);",
+            "-- datjit: index `by_body` is not UNIQUE",
+            "CREATE INDEX `by_body` ON `A` (`body`(768));",
+            "-- datjit: index `by_meta` omitted",
+        ] {
+            assert!(my.contains(expected), "missing {expected:?} in:\n{my}");
+        }
+        assert!(!my.contains("CREATE INDEX `by_meta`"), "{my}");
+
+        // The other dialects index TEXT directly.
+        let pg = render(SqlDialect::Postgres, &doc, &ds);
+        assert!(pg.contains("\"id\" TEXT NOT NULL"), "{pg}");
+        assert!(pg.contains("CREATE UNIQUE INDEX \"by_body\""), "{pg}");
+        assert!(!pg.contains("VARCHAR"), "{pg}");
+    }
+
+    #[test]
+    fn test_mysql_composite_keys_share_the_key_limit() {
+        let names = ["a", "b", "c", "d", "e"];
+        let mut ent = entity(
+            "A",
+            names.iter().map(|n| field(n, text(), vec![])).collect(),
+        );
+        ent.indexes = vec![index("wide", &names, false)];
+        let doc = document(vec![ent]);
+        let my = render(SqlDialect::Mysql, &doc, &dataset(&doc, vec![("A", vec![])]));
+        // 5 * 153 * 4 = 3060 bytes, within 3072.
+        assert_eq!(my.matches("VARCHAR(153)").count(), 5, "{my}");
+    }
+
+    #[test]
+    fn test_mysql_unsupported_index_method_is_dropped_with_a_note() {
+        let mut ent = entity("A", vec![field("n", text(), vec![])]);
+        let mut idx = index("by_n", &["n"], false);
+        idx.method = Some("gin".into());
+        ent.indexes = vec![idx];
+        let doc = document(vec![ent]);
+        let ds = dataset(&doc, vec![("A", vec![])]);
+        let my = render(SqlDialect::Mysql, &doc, &ds);
+        assert!(my.contains("CREATE INDEX `by_n` ON `A` (`n`);"), "{my}");
+        assert!(
+            my.contains("-- datjit: index `by_n`: MySQL has no \"gin\""),
+            "{my}"
+        );
+        assert!(render(SqlDialect::Postgres, &doc, &ds).contains("USING gin"));
+    }
+
+    #[test]
+    fn test_index_names_are_unique_across_tables() {
+        let make = |name: &str| {
+            let mut ent = entity(name, vec![field("code", text(), vec![])]);
+            ent.indexes = vec![index("by_code", &["code"], false)];
+            ent
+        };
+        let mut c = make("C");
+        c.indexes[0].name = "only_c".into();
+        let doc = document(vec![make("A"), make("B"), c]);
+        let ds = dataset(&doc, vec![("A", vec![]), ("B", vec![]), ("C", vec![])]);
+        for dialect in [SqlDialect::Postgres, SqlDialect::Sqlite] {
+            let sql = render(dialect, &doc, &ds);
+            for expected in ["\"A_by_code\" ON", "\"B_by_code\" ON", "\"only_c\" ON"] {
+                assert!(sql.contains(expected), "missing {expected} in:\n{sql}");
+            }
+        }
+        // MySQL scopes index names to the table.
+        let my = render(SqlDialect::Mysql, &doc, &ds);
+        assert_eq!(my.matches("INDEX `by_code`").count(), 2, "{my}");
+
+        // Writing one entity gives the names of the full output.
+        let mut buf = Vec::new();
+        let opts = WriteOptions {
+            entity_filter: Some("B".into()),
+            ..WriteOptions::default()
+        };
+        SqlWriter::default()
+            .write_with_options(&ds, Some(&doc), &mut buf, &opts)
+            .unwrap();
+        assert!(String::from_utf8(buf).unwrap().contains("\"B_by_code\""));
+    }
+
+    #[test]
+    fn test_reference_to_json_key_emits_json_literals() {
+        let doc = document(vec![
+            entity(
+                "B",
+                vec![field(
+                    "id",
+                    TypeExpr::Primitive(PrimitiveType::Any),
+                    vec![Decorator::Primary],
+                )],
+            ),
+            entity(
+                "C",
+                vec![field(
+                    "b",
+                    TypeExpr::Reference(ReferenceType::BelongsTo {
+                        target: "B".into(),
+                        target_field: None,
+                        optional: false,
+                    }),
+                    vec![],
+                )],
+            ),
+        ]);
+        let refer = |v: Value| vec![Value::Ref("B".into(), Box::new(v))];
+        let ds = dataset(
+            &doc,
+            vec![(
+                "C",
+                vec![refer(Value::Bool(false)), refer(Value::String("v".into()))],
+            )],
+        );
+        let pg = render(SqlDialect::Postgres, &doc, &ds);
+        assert!(pg.contains("\"b\" JSONB"), "{pg}");
+        assert!(pg.contains("('false'),\n  ('\"v\"');"), "{pg}");
+    }
+
+    #[test]
+    fn test_render_text_columns_are_text_and_mysql_datetimes_drop_the_zone() {
+        let render_text = || {
+            vec![Decorator::Render {
+                mode: "text".into(),
+            }]
+        };
+        let datetime = || TypeExpr::Primitive(PrimitiveType::DateTime);
+        let doc = document(vec![entity(
+            "A",
+            vec![
+                field(
+                    "ok",
+                    TypeExpr::Primitive(PrimitiveType::Bool),
+                    render_text(),
+                ),
+                field("shown", datetime(), render_text()),
+                field("at", datetime(), vec![]),
+            ],
+        )]);
+        let stamp = "2021-04-19T08:52:39Z";
+        let ds = dataset(
+            &doc,
+            vec![(
+                "A",
+                vec![vec![
+                    Value::String("false".into()),
+                    Value::String(stamp.into()),
+                    Value::DateTime(stamp.into()),
+                ]],
+            )],
+        );
+        let my = render(SqlDialect::Mysql, &doc, &ds);
+        assert!(
+            my.contains("`ok` TEXT,\n  `shown` TEXT,\n  `at` DATETIME\n"),
+            "{my}"
+        );
+        assert!(
+            my.contains("('false', '2021-04-19T08:52:39Z', '2021-04-19T08:52:39')"),
+            "{my}"
+        );
+        let pg = render(SqlDialect::Postgres, &doc, &ds);
+        assert_eq!(pg.matches(stamp).count(), 2, "{pg}");
+    }
+
+    #[test]
+    fn test_unwritable_tables_and_colliding_names() {
+        let int = || TypeExpr::Primitive(PrimitiveType::Int(None));
+
+        let doc = document(vec![entity(
+            "A",
+            vec![field(
+                "id",
+                int(),
+                vec![Decorator::Primary, Decorator::Internal],
+            )],
+        )]);
+        let ds = dataset(&doc, vec![("A", vec![vec![], vec![]])]);
+        assert_eq!(
+            render(SqlDialect::Sqlite, &doc, &ds),
+            "-- datjit: table \"A\" omitted: it has no output columns\n"
+        );
+
+        let doc = document(vec![entity(
+            "A",
+            vec![field("id", int(), vec![]), field("Id", int(), vec![])],
+        )]);
+        let ds = dataset(&doc, vec![("A", vec![])]);
+        for dialect in [SqlDialect::Sqlite, SqlDialect::Mysql] {
+            let err = try_render(dialect, &doc, &ds).unwrap_err().to_string();
+            assert!(err.contains("\"id\" and \"Id\" collide"), "{err}");
+        }
+        assert!(render(SqlDialect::Postgres, &doc, &ds).contains("\"Id\" BIGINT"));
+
+        let prefix = "x".repeat(63);
+        let (a, b) = (format!("{prefix}a"), format!("{prefix}b"));
+        let doc = document(vec![entity(
+            "A",
+            vec![field(&a, int(), vec![]), field(&b, int(), vec![])],
+        )]);
+        let ds = dataset(&doc, vec![("A", vec![vec![Value::Int(1), Value::Int(2)]])]);
+        let pg = render(SqlDialect::Postgres, &doc, &ds);
+        for name in [&a, &b] {
+            let short = clamp_ident(name, SqlDialect::Postgres);
+            assert_eq!(pg.matches(&format!("\"{short}\"")).count(), 3, "{pg}");
+        }
+        assert!(render(SqlDialect::Sqlite, &doc, &ds).contains(&format!("\"{a}\"")));
+    }
+
+    #[test]
+    fn test_builder_settings_apply_through_write_with_options() {
+        let ds = sample_dataset();
+        let run = |opts: &WriteOptions| {
+            let mut buf = Vec::new();
+            SqlWriter::new(SqlDialect::Sqlite)
+                .with_batch_size(1)
+                .with_create_tables(false)
+                .write_with_options(&ds, None, &mut buf, opts)
+                .unwrap();
+            String::from_utf8(buf).unwrap()
+        };
+        let built = run(&WriteOptions::default());
+        assert!(!built.contains("CREATE TABLE"), "{built}");
+        assert_eq!(built.matches("INSERT INTO").count(), 2, "{built}");
+
+        let overridden = run(&WriteOptions {
+            sql_batch_size: 2,
+            ..WriteOptions::default()
+        });
+        assert_eq!(overridden.matches("INSERT INTO").count(), 1);
+    }
+
+    #[test]
+    fn test_reverse_collections_are_not_columns() {
+        let mut posts = field(
+            "posts",
+            TypeExpr::Reference(ReferenceType::HasMany {
+                target: "Post".into(),
+                target_field: None,
+            }),
+            vec![],
+        );
+        posts.1.inverse_field = Some("user".into());
+        let doc = document(vec![entity(
+            "User",
+            vec![field("id", text(), vec![]), posts],
+        )]);
+        let row = vec![
+            Value::String("u1".into()),
+            Value::List(vec![Value::String("p1".into())]),
+        ];
+        let ds = dataset(&doc, vec![("User", vec![row])]);
+        for dialect in [SqlDialect::Postgres, SqlDialect::Mysql, SqlDialect::Sqlite] {
+            let sql = render(dialect, &doc, &ds);
+            assert!(sql.contains("'u1'"), "{sql}");
+            assert!(!sql.contains("posts") && !sql.contains("p1"), "{sql}");
+        }
+
+        let mut json = Vec::new();
+        crate::JsonWriter::default()
+            .write_with_options(&ds, Some(&doc), &mut json, &WriteOptions::default())
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&json).unwrap();
+        assert_eq!(json["User"][0]["posts"], serde_json::json!(["p1"]));
     }
 }

@@ -1074,7 +1074,7 @@ fn test_internal_stateful_field_excluded_from_output() {
 }
 
 #[test]
-fn test_downstream_lookup_sees_post_dirty_parent_values() {
+fn test_downstream_lookup_keeps_the_clean_parent_value() {
     let mut doc = DdlDocument::new("dirty_sync");
     doc.seed = Some(21);
 
@@ -1130,22 +1130,62 @@ fn test_downstream_lookup_sees_post_dirty_parent_values() {
     doc.volume.insert("Child".into(), VolumeSpec::Exact(8));
 
     let ds = GenerationEngine::without_corpus().generate(&doc).unwrap();
-    let parent_tags: HashMap<i64, Value> = ds.entities["Parent"]
-        .rows
-        .iter()
-        .map(|r| {
-            let tag = r["tag"].clone();
-            // Dirty whitespace @rate=1.0 must have modified every parent tag
-            assert_ne!(tag, Value::String("clean_value".into()));
-            (r["id"].as_i64().unwrap(), tag)
-        })
-        .collect();
-
-    for row in &ds.entities["Child"].rows {
-        let pid = unwrap_ref(&row["parent"]).as_i64().unwrap();
-        assert_eq!(
-            row["parent_tag"], parent_tags[&pid],
-            "downstream @lookup must observe post-@dirty parent values from ctx.generated"
-        );
+    for row in &ds.entities["Parent"].rows {
+        assert_ne!(row["tag"], Value::String("clean_value".into()));
     }
+    for row in &ds.entities["Child"].rows {
+        assert_eq!(row["parent_tag"], Value::String("clean_value".into()));
+    }
+}
+
+#[test]
+fn test_dirt_in_one_column_changes_nothing_else() {
+    let is_dirty = |d: &Decorator| matches!(d, Decorator::Dirty { .. });
+    let engine = corpus_engine();
+    let mut damaged = 0;
+    for entry in std::fs::read_dir(fixture_path("")).expect("fixtures") {
+        let path = entry.expect("fixture").path();
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        if !name.ends_with(".yaml") || name == "invalid.yaml" {
+            continue;
+        }
+        let mut clean = load_fixture(&name);
+        for volume in clean.volume.values_mut() {
+            if matches!(volume, VolumeSpec::Exact(n) if *n > 12) {
+                *volume = VolumeSpec::Exact(12);
+            }
+        }
+        for entity in clean.entities.values_mut() {
+            entity.meta.retain(|d| !is_dirty(d));
+            for field in entity.fields.values_mut() {
+                field.decorators.retain(|d| !is_dirty(d));
+            }
+        }
+        let Ok(expected) = engine.generate(&clean) else {
+            continue;
+        };
+        for (entity, def) in &clean.entities {
+            for field in def.fields.keys() {
+                let mut doc = clean.clone();
+                doc.entities[entity].fields[field]
+                    .decorators
+                    .push(Decorator::Dirty {
+                        rate: Some(0.7),
+                        kinds: vec!["null".into(), "typo".into(), "format_mix".into()],
+                    });
+                let mut ds = engine
+                    .generate(&doc)
+                    .unwrap_or_else(|e| panic!("{name}: @dirty on {entity}.{field}: {e}"));
+                let clean_rows = &expected.entities[entity].rows;
+                for (row, clean_row) in ds.entities[entity].rows.iter_mut().zip(clean_rows) {
+                    if let (Some(cell), Some(was)) = (row.get_mut(field), clean_row.get(field)) {
+                        damaged += usize::from(cell != was);
+                        *cell = was.clone();
+                    }
+                }
+                assert_datasets_eq(&ds, &expected, &format!("{name}: {entity}.{field}"));
+            }
+        }
+    }
+    assert!(damaged > 1000, "{damaged}");
 }

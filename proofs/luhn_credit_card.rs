@@ -1,12 +1,14 @@
 //! Formal verification of Luhn credit-card check digit generation and validation.
 //!
-//! Models `crates/datjit-corpus/src/registry.rs::luhn_check_digit` (production) and
-//! `luhn_validate` (`#[cfg(test)]` verification helper in `registry.rs`).
+//! Models `crates/datjit-corpus/src/registry.rs::luhn_check_digit` (production), the final
+//! step of `gen_credit_card` that appends it (`luhn_append_check`), and `luhn_validate`
+//! (`#[cfg(test)]` verification helper in `registry.rs`). Network prefixes and grouping are
+//! covered by unit tests, not by this proof.
 //!
 //! Proven properties:
 //! 1. **Check-digit range**: `luhn_check_digit(digits)` always returns `c < 10`.
-//! 2. **Luhn validity**: for ANY decimal digit payload `d` (specifically including all
-//!    15-digit credit card payloads), `luhn_valid(d.push(luhn_check_digit(d))) == true`!
+//! 2. **Luhn validity**: for ANY decimal digit payload `d` (in particular the
+//!    14-digit payload of a 15-digit amex number and the 15-digit payload of the others), `luhn_valid(d.push(luhn_check_digit(d))) == true`!
 //! 3. **Uniqueness**: `luhn_check_digit(d)` is the UNIQUE digit `c ∈ 0..10` such that
 //!    `luhn_valid(d.push(c)) == true`.
 
@@ -77,7 +79,7 @@ pub proof fn lemma_luhn_push_check(payload: Seq<u8>, c: u8)
 
 /// Compute the Luhn check digit for any decimal digit payload (matching `registry.rs::luhn_check_digit`).
 ///
-/// Works for any payload length up to `1_000_000` (including standard 15-digit credit card payloads)
+/// Works for any payload length up to `1_000_000` (credit card payloads have 14 or 15)
 /// and guarantees `c < 10` AND `luhn_valid(digits@.push(c)) == true`.
 pub fn luhn_check_digit(digits: &Vec<u8>) -> (check: u8)
     requires
@@ -160,33 +162,33 @@ pub fn luhn_check_digit(digits: &Vec<u8>) -> (check: u8)
     check
 }
 
-/// Specialization theorem for 15-digit credit card payloads -> 16-digit valid Luhn cards.
-pub fn luhn_credit_card_15(payload15: &Vec<u8>) -> (card16: Vec<u8>)
+/// Appending the check digit, as `registry.rs::gen_credit_card` does for its 14-digit (amex)
+/// and 15-digit payloads, keeps the payload and yields a Luhn-valid number one digit longer.
+pub fn luhn_append_check(payload: &Vec<u8>) -> (card: Vec<u8>)
     requires
-        payload15@.len() == 15,
-        all_decimal_digits(payload15@),
+        payload@.len() <= 1_000_000,
+        all_decimal_digits(payload@),
     ensures
-        card16@.len() == 16,
-        card16@.subrange(0, 15) =~= payload15@,
-        luhn_valid(card16@),
+        card@.len() == payload@.len() + 1,
+        card@.drop_last() =~= payload@,
+        luhn_valid(card@),
 {
-    let c = luhn_check_digit(payload15);
+    let c = luhn_check_digit(payload);
     let mut card = Vec::new();
     let mut i: usize = 0;
-    while i < 15
+    while i < payload.len()
         invariant
-            0 <= i <= 15,
-            payload15@.len() == 15,
+            0 <= i <= payload@.len(),
             card@.len() == i,
-            forall|j: int| 0 <= j < i ==> card@[j] == payload15@[j],
-        decreases 15 - i,
+            forall|j: int| 0 <= j < i ==> card@[j] == payload@[j],
+        decreases payload@.len() - i,
     {
-        card.push(payload15[i]);
+        card.push(payload[i]);
         i = i + 1;
     }
     card.push(c);
     proof {
-        assert(card@ =~= payload15@.push(c));
+        assert(card@ =~= payload@.push(c));
     }
     card
 }

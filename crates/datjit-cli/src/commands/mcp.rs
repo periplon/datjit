@@ -12,6 +12,9 @@ pub fn run() -> CliResult {
     let opts = McpOptions {
         version: env!("CARGO_PKG_VERSION").to_string(),
     };
-    serve(stdin.lock(), stdout.lock(), &svc, opts)?;
-    Ok(())
+    match serve(stdin.lock(), stdout.lock(), &svc, opts) {
+        // The client closed its end: a normal shutdown.
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        other => Ok(other?),
+    }
 }

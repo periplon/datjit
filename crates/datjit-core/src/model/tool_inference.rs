@@ -1,6 +1,10 @@
+use indexmap::IndexMap;
+
 use super::decorator::Decorator;
+use super::document::{DdlDocument, DeleteStrategy, ToolOverrides};
 use super::entity::{Entity, Field};
-use crate::types::{PrimitiveType, TypeExpr};
+use crate::normalize::is_polymorphic_reference;
+use crate::types::{PrimitiveType, ReferenceType, TypeExpr};
 
 /// The full set of inferred CRUD tools for an entity.
 #[derive(Debug, Clone)]
@@ -11,8 +15,8 @@ pub struct InferredTools {
     pub create: Option<CreateTool>,
     pub update: Option<UpdateTool>,
     pub delete: Option<DeleteTool>,
-    /// Custom MCP tools declared in the DDL schema.
-    pub custom_tools: Vec<super::mcp_tool::McpToolDef>,
+    /// Sub-tools derived from has-many and many-to-many references.
+    pub relationships: Vec<RelationshipTool>,
     /// Trigger metadata for field change propagation.
     pub triggers: Vec<TriggerInfo>,
 }
@@ -28,6 +32,26 @@ pub struct TriggerInfo {
     pub validated_rules: Vec<String>,
 }
 
+/// A tool that works on the related rows of one record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelationshipTool {
+    /// `Customer.orders`, `Post.tags.list`, `Post.tags.link` or `Post.tags.unlink`.
+    pub name: String,
+    pub action: RelationshipAction,
+    /// Entity whose rows are listed, linked or unlinked.
+    pub target: String,
+    /// For a reverse has-many: the field of `target` to filter by, as in
+    /// `Order.list(customer=<id>)`.
+    pub filter: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RelationshipAction {
+    List,
+    Link,
+    Unlink,
+}
+
 /// List tool with filtering, sorting, searching, and pagination.
 #[derive(Debug, Clone)]
 pub struct ListTool {
@@ -35,6 +59,7 @@ pub struct ListTool {
     pub sorts: Vec<String>,
     pub search_fields: Vec<String>,
     pub page_size: usize,
+    pub max_page_size: Option<usize>,
 }
 
 /// Get-by-id tool.
@@ -48,6 +73,8 @@ pub struct GetTool {
 pub struct CreateTool {
     pub required_fields: Vec<String>,
     pub optional_fields: Vec<String>,
+    /// Values used when a field is left out, from `tools.<Entity>.create.defaults`.
+    pub defaults: IndexMap<String, String>,
 }
 
 /// Update tool with mutable fields.
@@ -62,67 +89,37 @@ pub struct DeleteTool {
     pub strategy: String,
 }
 
-/// Infer the CRUD tool surface for an entity based on its definition and decorators.
-pub fn infer_tools(entity: &Entity) -> InferredTools {
-    let is_readonly = entity.is_readonly();
-    let is_immutable = entity.is_immutable();
-    let has_no_delete = entity.meta.iter().any(|d| matches!(d, Decorator::NoDelete));
-    let has_soft_delete = entity
-        .meta
+/// Infer the tools of every entity in `doc`, with named enums resolved and the `tools:`
+/// overrides applied.
+pub fn infer_document_tools(doc: &DdlDocument) -> Vec<InferredTools> {
+    doc.entities
         .iter()
-        .any(|d| matches!(d, Decorator::SoftDelete));
-
-    let pk_name = entity
-        .primary_key()
-        .map(|f| f.name.clone())
-        .unwrap_or_else(|| "id".into());
-
-    // Page size from @paginated on the entity meta, default 25
-    let page_size = entity
-        .meta
-        .iter()
-        .find_map(|d| match d {
-            Decorator::Paginated(n) => Some(*n),
-            _ => None,
+        .map(|(name, entity)| {
+            let is_enum = |ty: &str| doc.enums.contains_key(ty) && !doc.types.contains_key(ty);
+            let mut tools = infer(entity, &is_enum);
+            if let Some(overrides) = doc.tools.get(name) {
+                apply_overrides(&mut tools, entity, overrides);
+            }
+            tools
         })
-        .unwrap_or(25);
+        .collect()
+}
 
-    // List tool: always present
-    let list = Some(infer_list_tool(entity, page_size));
+/// Infer the tools of one entity from its definition alone. Named enums and `tools:`
+/// overrides need the document: prefer [`infer_document_tools`].
+pub fn infer_tools(entity: &Entity) -> InferredTools {
+    infer(entity, &|_| false)
+}
 
-    // Get tool: always present
-    let get = Some(GetTool {
-        primary_key: pk_name,
-    });
+fn infer(entity: &Entity, is_enum: &dyn Fn(&str) -> bool) -> InferredTools {
+    let has_meta = |wanted: &Decorator| entity.meta.contains(wanted);
+    let can_create = !entity.is_readonly();
+    let can_change = can_create && !entity.is_immutable();
 
-    // Create tool: not if readonly
-    let create = if is_readonly {
-        None
-    } else {
-        Some(infer_create_tool(entity))
-    };
-
-    // Update tool: not if readonly or immutable
-    let update = if is_readonly || is_immutable {
-        None
-    } else {
-        Some(infer_update_tool(entity))
-    };
-
-    // Delete tool: not if readonly, immutable, or @no_delete
-    let delete = if is_readonly || is_immutable || has_no_delete {
-        None
-    } else {
-        let strategy = if has_soft_delete {
-            "soft".into()
-        } else {
-            "hard".into()
-        };
-        Some(DeleteTool { strategy })
-    };
-
-    // Build trigger info from entity triggers
-    let triggers: Vec<TriggerInfo> = entity
+    let primary_key = entity
+        .primary_key()
+        .map_or_else(|| "id".into(), |f| f.name.clone());
+    let triggers = entity
         .triggers
         .iter()
         .map(|t| TriggerInfo {
@@ -134,193 +131,295 @@ pub fn infer_tools(entity: &Entity) -> InferredTools {
 
     InferredTools {
         entity_name: entity.name.clone(),
-        list,
-        get,
-        create,
-        update,
-        delete,
-        custom_tools: Vec::new(),
+        list: Some(infer_list_tool(entity, is_enum)),
+        get: Some(GetTool { primary_key }),
+        create: can_create.then(|| infer_create_tool(entity)),
+        update: can_change.then(|| infer_update_tool(entity)),
+        delete: (can_change && !has_meta(&Decorator::NoDelete)).then(|| infer_delete_tool(entity)),
+        relationships: infer_relationships(entity, can_change),
         triggers,
     }
 }
 
-fn infer_list_tool(entity: &Entity, page_size: usize) -> ListTool {
+fn infer_delete_tool(entity: &Entity) -> DeleteTool {
+    let is_soft = entity.meta.contains(&Decorator::SoftDelete);
+    DeleteTool {
+        strategy: if is_soft { "soft" } else { "hard" }.into(),
+    }
+}
+
+/// Apply explicit `tools:` settings. Configuring a tool that the entity's decorators rule
+/// out brings it back; `disabled` removes it.
+fn apply_overrides(tools: &mut InferredTools, entity: &Entity, overrides: &ToolOverrides) {
+    if let Some(list) = &overrides.list {
+        if list.disabled {
+            tools.list = None;
+        } else if let Some(tool) = &mut tools.list {
+            if let Some(filters) = &list.filters {
+                tool.filters.clone_from(filters);
+            }
+            if let Some(sorts) = &list.sorts {
+                tool.sorts.clone_from(sorts);
+            }
+            tool.max_page_size = list.max_page_size;
+            let page_size = list.page_size.unwrap_or(tool.page_size);
+            tool.page_size = list.max_page_size.map_or(page_size, |m| page_size.min(m));
+        }
+    }
+    if let Some(create) = &overrides.create {
+        tools.create = (!create.disabled).then(|| {
+            let inferred = infer_create_tool(entity);
+            let defaults = create.defaults.clone().unwrap_or_default();
+            let given = |list: &Option<Vec<String>>, name: &String| {
+                list.as_ref().is_some_and(|names| names.contains(name))
+            };
+            let required = create.required.clone().unwrap_or_else(|| {
+                let mut fields = inferred.required_fields.clone();
+                fields.retain(|f| !given(&create.optional, f) && !defaults.contains_key(f));
+                fields
+            });
+            let mut optional = create.optional.clone().unwrap_or_else(|| {
+                let mut fields = inferred.optional_fields;
+                fields.extend(inferred.required_fields);
+                fields
+            });
+            for field in defaults.keys() {
+                if !optional.contains(field) {
+                    optional.push(field.clone());
+                }
+            }
+            CreateTool {
+                optional_fields: optional
+                    .into_iter()
+                    .filter(|f| !required.contains(f))
+                    .collect(),
+                required_fields: required,
+                defaults,
+            }
+        });
+    }
+    if let Some(update) = &overrides.update {
+        tools.update = (!update.disabled).then(|| {
+            let mut mutable_fields = update
+                .mutable
+                .clone()
+                .unwrap_or_else(|| infer_update_tool(entity).mutable_fields);
+            let immutable = update.immutable.as_deref().unwrap_or_default();
+            mutable_fields.retain(|f| !immutable.contains(f));
+            UpdateTool { mutable_fields }
+        });
+    }
+    if let Some(delete) = &overrides.delete {
+        tools.delete = (!delete.disabled).then(|| match delete.strategy {
+            Some(DeleteStrategy::Soft) => DeleteTool {
+                strategy: "soft".into(),
+            },
+            Some(DeleteStrategy::Hard) => DeleteTool {
+                strategy: "hard".into(),
+            },
+            None => infer_delete_tool(entity),
+        });
+    }
+}
+
+fn infer_relationships(entity: &Entity, can_change: bool) -> Vec<RelationshipTool> {
+    let mut tools = Vec::new();
+    for field in entity.fields.values().filter(|f| !f.is_internal()) {
+        let name = format!("{}.{}", entity.name, field.name);
+        let tool = |name: String, action, target: &String| RelationshipTool {
+            name,
+            action,
+            target: match target.as_str() {
+                "self" => entity.name.clone(),
+                other => other.to_string(),
+            },
+            filter: field.inverse_field.clone(),
+        };
+        match field.type_expr.unwrap_nullable() {
+            TypeExpr::Reference(ReferenceType::HasMany { target, .. }) => {
+                tools.push(tool(name, RelationshipAction::List, target));
+            }
+            TypeExpr::Reference(ReferenceType::ManyToMany { target, .. }) => {
+                tools.push(tool(
+                    format!("{name}.list"),
+                    RelationshipAction::List,
+                    target,
+                ));
+                if can_change && !has(field, &Decorator::Immutable) {
+                    tools.push(tool(
+                        format!("{name}.link"),
+                        RelationshipAction::Link,
+                        target,
+                    ));
+                    tools.push(tool(
+                        format!("{name}.unlink"),
+                        RelationshipAction::Unlink,
+                        target,
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    tools
+}
+
+fn infer_list_tool(entity: &Entity, is_enum: &dyn Fn(&str) -> bool) -> ListTool {
     let mut filters = Vec::new();
     let mut sorts = Vec::new();
     let mut search_fields = Vec::new();
+    let add_date = |name: &str, filters: &mut Vec<String>| {
+        filters.extend([
+            name.to_string(),
+            format!("{name}_after"),
+            format!("{name}_before"),
+        ]);
+    };
 
     for field in entity.fields.values() {
-        // Skip @write_only fields from list output
-        if field
-            .decorators
-            .iter()
-            .any(|d| matches!(d, Decorator::WriteOnly))
+        let source = deciding_field(entity, field);
+        if source.is_internal()
+            || source.inverse_field.is_some()
+            || has(source, &Decorator::WriteOnly)
         {
             continue;
         }
-
-        // Filters
-        if is_filterable(field) {
+        if is_date_type(&field.type_expr) {
+            add_date(&field.name, &mut filters);
+        } else if is_filterable(field, is_enum) {
             filters.push(field.name.clone());
-
-            // Date/datetime fields get _after/_before virtual filters
-            if is_date_type(&field.type_expr) {
-                filters.push(format!("{}_after", field.name));
-                filters.push(format!("{}_before", field.name));
-            }
         }
-
-        // Sorts
         if is_sortable(field) {
             sorts.push(field.name.clone());
         }
-
-        // Search
-        if field
-            .decorators
-            .iter()
-            .any(|d| matches!(d, Decorator::Searchable))
-        {
+        if has(field, &Decorator::Searchable) {
             search_fields.push(field.name.clone());
         }
     }
+    for column in entity.implicit_columns() {
+        if column.ends_with("_at") && !entity.fields.contains_key(column) {
+            add_date(column, &mut filters);
+            sorts.push(column.to_string());
+        }
+    }
 
+    let page_size = entity.meta.iter().find_map(|d| match d {
+        Decorator::Paginated(n) => Some(*n),
+        _ => None,
+    });
     ListTool {
         filters,
         sorts,
         search_fields,
-        page_size,
+        page_size: page_size.unwrap_or(DEFAULT_PAGE_SIZE),
+        max_page_size: None,
     }
 }
 
-fn is_filterable(field: &Field) -> bool {
-    // Explicitly @filterable
-    if field
-        .decorators
-        .iter()
-        .any(|d| matches!(d, Decorator::Filterable))
-    {
-        return true;
-    }
-    // @index fields
-    if field
-        .decorators
-        .iter()
-        .any(|d| matches!(d, Decorator::Index))
-    {
-        return true;
-    }
-    // Enum fields
-    if matches!(field.type_expr, TypeExpr::Enum(_)) {
-        return true;
-    }
-    // Reference fields
-    if matches!(field.type_expr, TypeExpr::Reference(_)) {
-        return true;
-    }
-    // Bool fields
-    if matches!(field.type_expr, TypeExpr::Primitive(PrimitiveType::Bool)) {
-        return true;
-    }
-    // Date/datetime fields
-    if is_date_type(&field.type_expr) {
-        return true;
-    }
-    false
+const DEFAULT_PAGE_SIZE: usize = 25;
+
+fn has(field: &Field, wanted: &Decorator) -> bool {
+    field.decorators.contains(wanted)
+}
+
+fn is_filterable(field: &Field, is_enum: &dyn Fn(&str) -> bool) -> bool {
+    has(field, &Decorator::Filterable)
+        || has(field, &Decorator::Index)
+        || field.discriminator_for.is_some()
+        || is_polymorphic_reference(&field.type_expr)
+        || match field.type_expr.unwrap_nullable() {
+            TypeExpr::Enum(_)
+            | TypeExpr::Reference(_)
+            | TypeExpr::Primitive(PrimitiveType::Bool) => true,
+            TypeExpr::Named(name) => is_enum(name),
+            _ => false,
+        }
 }
 
 fn is_sortable(field: &Field) -> bool {
-    // Explicitly @sortable
-    if field
-        .decorators
-        .iter()
-        .any(|d| matches!(d, Decorator::Sortable))
-    {
-        return true;
-    }
-    // @primary fields
-    if field.is_primary() {
-        return true;
-    }
-    // Date/datetime fields
-    if is_date_type(&field.type_expr) {
-        return true;
-    }
-    // Numeric @index fields
-    if field
-        .decorators
-        .iter()
-        .any(|d| matches!(d, Decorator::Index))
-        && is_numeric_type(&field.type_expr)
-    {
-        return true;
-    }
-    false
+    has(field, &Decorator::Sortable)
+        || field.is_primary()
+        || is_date_type(&field.type_expr)
+        || (has(field, &Decorator::Index) && is_numeric_type(&field.type_expr))
 }
 
-fn is_date_type(t: &TypeExpr) -> bool {
+fn is_date_type(ty: &TypeExpr) -> bool {
     matches!(
-        t,
+        ty.unwrap_nullable(),
         TypeExpr::Primitive(PrimitiveType::Date | PrimitiveType::DateTime)
     )
 }
 
-fn is_numeric_type(t: &TypeExpr) -> bool {
+fn is_numeric_type(ty: &TypeExpr) -> bool {
     matches!(
-        t,
+        ty.unwrap_nullable(),
         TypeExpr::Primitive(
             PrimitiveType::Int(_) | PrimitiveType::Float(_) | PrimitiveType::Decimal(_, _)
         )
     )
 }
 
+/// Whether a client supplies the value: not generated, computed, hidden from the output, or
+/// the reverse side of another entity's reference.
+fn is_input(field: &Field) -> bool {
+    !(field.is_auto()
+        || field.is_primary()
+        || field.is_derived()
+        || field.is_computed()
+        || field.is_default_chain()
+        || field.is_internal()
+        || field.inverse_field.is_some())
+}
+
+/// The field that decides how `field` is treated: a synthetic `<ref>_type` discriminator
+/// follows the reference it belongs to.
+fn deciding_field<'a>(entity: &'a Entity, field: &'a Field) -> &'a Field {
+    field
+        .discriminator_for
+        .as_ref()
+        .and_then(|source| entity.fields.get(source))
+        .unwrap_or(field)
+}
+
+fn may_be_omitted(field: &Field) -> bool {
+    let is_nullable = field.type_expr.unwrap_nullable() != &field.type_expr;
+    is_nullable
+        || field.is_optional()
+        || field
+            .decorators
+            .iter()
+            .any(|d| matches!(d, Decorator::Default(_)))
+        || matches!(
+            &field.type_expr,
+            TypeExpr::Reference(r) if r.is_optional()
+                || matches!(r, ReferenceType::HasMany { .. } | ReferenceType::ManyToMany { .. })
+        )
+}
+
 fn infer_create_tool(entity: &Entity) -> CreateTool {
-    let mut required_fields = Vec::new();
-    let mut optional_fields = Vec::new();
-
-    for field in entity.fields.values() {
-        // Skip @auto, @primary, @derived
-        if field.is_auto() || field.is_primary() || field.is_derived() {
-            continue;
-        }
-
-        // @optional or @default fields are optional, rest required
-        if field.is_optional()
-            || field
-                .decorators
-                .iter()
-                .any(|d| matches!(d, Decorator::Default(_)))
-        {
-            optional_fields.push(field.name.clone());
-        } else {
-            required_fields.push(field.name.clone());
-        }
-    }
-
+    let (optional, required): (Vec<&Field>, Vec<&Field>) = entity
+        .fields
+        .values()
+        .filter(|f| is_input(deciding_field(entity, f)))
+        .partition(|f| may_be_omitted(deciding_field(entity, f)));
+    let names = |fields: Vec<&Field>| fields.into_iter().map(|f| f.name.clone()).collect();
     CreateTool {
-        required_fields,
-        optional_fields,
+        required_fields: names(required),
+        optional_fields: names(optional),
+        defaults: IndexMap::new(),
     }
 }
 
 fn infer_update_tool(entity: &Entity) -> UpdateTool {
-    let mut mutable_fields = Vec::new();
-
-    for field in entity.fields.values() {
-        // Skip @auto, @primary, @immutable, @derived
-        if field.is_auto() || field.is_primary() || field.is_derived() {
-            continue;
-        }
-        if field
-            .decorators
-            .iter()
-            .any(|d| matches!(d, Decorator::Immutable))
-        {
-            continue;
-        }
-        mutable_fields.push(field.name.clone());
-    }
-
+    let mutable_fields = entity
+        .fields
+        .values()
+        .filter(|field| {
+            let field = deciding_field(entity, field);
+            is_input(field) && !has(field, &Decorator::Immutable)
+        })
+        .map(|field| field.name.clone())
+        .collect();
     UpdateTool { mutable_fields }
 }
 

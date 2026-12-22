@@ -55,28 +55,6 @@ impl PrimitiveType {
             _ => None,
         }
     }
-
-    /// Check if a name is a known primitive type.
-    pub fn is_primitive_name(name: &str) -> bool {
-        matches!(
-            name,
-            "string"
-                | "int"
-                | "float"
-                | "bool"
-                | "datetime"
-                | "date"
-                | "time"
-                | "duration"
-                | "uuid"
-                | "bytes"
-                | "null"
-                | "any"
-                | "decimal"
-                | "json"
-                | "object"
-        )
-    }
 }
 
 #[cfg(test)]
@@ -105,16 +83,6 @@ mod tests {
             Some(PrimitiveType::Json)
         );
         assert_eq!(PrimitiveType::from_name("unknown"), None);
-    }
-
-    #[test]
-    fn test_is_primitive_name() {
-        assert!(PrimitiveType::is_primitive_name("string"));
-        assert!(PrimitiveType::is_primitive_name("decimal"));
-        assert!(PrimitiveType::is_primitive_name("json"));
-        assert!(PrimitiveType::is_primitive_name("object"));
-        assert!(!PrimitiveType::is_primitive_name("person"));
-        assert!(!PrimitiveType::is_primitive_name("email"));
     }
 
     #[test]

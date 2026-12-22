@@ -1,6 +1,9 @@
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
+use crate::error::DatjitError;
+use crate::regex_subset::{parse_regex, template_regex, RegexNode};
+
 /// A target for `@min`, `@max`, `@emin`, `@emax` — either a literal bound or a sibling field identifier.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum BoundTarget {
@@ -216,6 +219,48 @@ pub enum PatternKind {
     Template(String),
 }
 
+impl PatternKind {
+    /// Classify the argument of `@pattern("...")`: a template when it has `{...}` groups
+    /// and all of them are placeholders, otherwise a regular expression, which must lie
+    /// within the subset accepted by [`parse_regex`].
+    pub fn parse(src: &str) -> Result<Self, DatjitError> {
+        if is_template(src) {
+            return Ok(PatternKind::Template(src.to_string()));
+        }
+        parse_regex(src)?;
+        Ok(PatternKind::Regex(src.to_string()))
+    }
+
+    /// A regular expression for the texts of the pattern. Placeholders that depend on the row,
+    /// such as `{seq}`, stand for any text.
+    pub fn regex(&self) -> Result<RegexNode, DatjitError> {
+        match self {
+            PatternKind::Regex(source) => parse_regex(source),
+            PatternKind::Template(template) => Ok(template_regex(template, |_| None)),
+        }
+    }
+}
+
+fn is_template(src: &str) -> bool {
+    let mut groups = src.split('{');
+    let has_stray_brace = groups.next().is_some_and(|prefix| prefix.contains('}'));
+    let mut placeholders = 0usize;
+    let all_known = groups.all(|group| {
+        placeholders += 1;
+        group
+            .split_once('}')
+            .is_some_and(|(name, rest)| is_placeholder(name) && !rest.contains('}'))
+    });
+    all_known && placeholders > 0 && !has_stray_brace
+}
+
+fn is_placeholder(name: &str) -> bool {
+    matches!(name, "word" | "WORD" | "uuid" | "seq" | "first" | "last")
+        || ['A', 'a', '0', '#']
+            .iter()
+            .any(|&kind| !name.is_empty() && name.chars().all(|c| c == kind))
+}
+
 /// Count specification for relationships.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CountSpec {
@@ -317,10 +362,34 @@ pub enum BinaryOp {
     Or,
 }
 
+impl BinaryOp {
+    pub fn is_comparison(self) -> bool {
+        matches!(
+            self,
+            Self::Eq | Self::Neq | Self::Lt | Self::Gt | Self::Lte | Self::Gte
+        )
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum UnaryOp {
     Not,
     Neg,
+}
+
+/// Fewest and most items of a list: `@count`, or else `@len`, or else 0 to 4.
+pub fn list_len(decorators: &[Decorator]) -> (usize, usize) {
+    let count = decorators.iter().find_map(|d| match d {
+        Decorator::Count(CountSpec::Exact(n)) => Some((*n, *n)),
+        Decorator::Count(CountSpec::Range(lo, hi)) => Some((*lo, *hi)),
+        _ => None,
+    });
+    let len = decorators.iter().find_map(|d| match d {
+        Decorator::Len(lo, hi) => Some((*lo, *hi)),
+        _ => None,
+    });
+    let (lo, hi) = count.or(len).unwrap_or((0, 4));
+    (lo, hi.max(lo))
 }
 
 #[cfg(test)]
@@ -332,6 +401,29 @@ mod tests {
         let fp = FieldPath::parse("Order.shipped_at");
         assert_eq!(fp.segments, vec!["Order", "shipped_at"]);
         assert_eq!(fp.to_dotted(), "Order.shipped_at");
+    }
+
+    #[test]
+    fn test_pattern_kind_classification() {
+        for template in [
+            "SKU-{AA}-{0000}",
+            "{word}-{WORD}",
+            "{uuid}/{seq}/{####}/{a}",
+        ] {
+            assert_eq!(
+                PatternKind::parse(template).unwrap(),
+                PatternKind::Template(template.into())
+            );
+        }
+        for regex in ["[A-Z]{3}-[0-9]{4}", r"^\d+$", "PLAIN", "x{2,}"] {
+            assert_eq!(
+                PatternKind::parse(regex).unwrap(),
+                PatternKind::Regex(regex.into())
+            );
+        }
+        for invalid in ["{middle}@x.com", "{AA", "AA}", "{}", "[A-Z]{3}-{0000}"] {
+            assert!(PatternKind::parse(invalid).is_err(), "{invalid}");
+        }
     }
 
     #[test]

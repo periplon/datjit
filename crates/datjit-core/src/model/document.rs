@@ -128,15 +128,17 @@ pub struct ToolOverrides {
     pub delete: Option<DeleteOverride>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ListOverride {
+    #[serde(default)]
+    pub disabled: bool,
     pub filters: Option<Vec<String>>,
     pub sorts: Option<Vec<String>>,
     pub page_size: Option<usize>,
     pub max_page_size: Option<usize>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct MutationOverride {
     pub disabled: bool,
     pub required: Option<Vec<String>>,

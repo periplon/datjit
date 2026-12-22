@@ -1,39 +1,57 @@
-//! Single-field generation: `@null_rate`, `@optional`, `@pattern`, `@llm`/`@llm_values`,
-//! `@values` short-circuit, exact `Decimal`, `@dist`, weighted named enums, recursive
-//! `types:` expansion, to-many/alt-key references, and polymorphic references with
-//! synthetic discriminator emission.
+//! Single-field generation. A value comes from a value-producing decorator (`@pattern`,
+//! `@llm`, `@llm_values`, `@values`) or from the declared type (numbers and dates within
+//! their bounds and `@dist`, enums, corpus types, references, `types:`, lists), is shaped
+//! by the remaining decorators, and is converted to the declared type last.
 
-use std::collections::HashSet;
-use std::str::FromStr;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
 
-use chrono::{Duration, NaiveTime, Utc};
 use indexmap::IndexMap;
 use rand::Rng;
-use rust_decimal::Decimal;
 
+use datjit_core::arguments::text_length_bounds;
 use datjit_core::error::DatjitError;
-use datjit_core::model::decorator::{CountSpec, Decorator, Distribution, PatternKind, RangeValue};
+use datjit_core::model::decorator::{list_len, CountSpec, Decorator, Distribution, PatternKind};
 use datjit_core::model::entity::{Entity, Field};
-use datjit_core::model::enum_def::EnumDef;
-use datjit_core::model::TypeDef;
+use datjit_core::model::{DdlDocument, NullStrategy, TypeDef};
+use datjit_core::ports::GenerationProfile;
+use datjit_core::regex_subset::{parse_regex, template_regex};
 use datjit_core::types::*;
+use datjit_core::util::strip_quotes;
 use datjit_core::value::Value;
 
 use crate::context::GenerationContext;
 use crate::decorator_apply::{
-    apply_decorators_at, apply_values, parse_time_bound, resolve_time_of_day_bounds,
+    apply_bounds, apply_decorators_at, coerce, default_value, parse_typed_literal,
 };
-use crate::distribution::{sample_distribution, sample_weighted_index};
+use crate::distribution::{sample_weighted_index, WeightedIndex};
+use crate::engine::generate_single_row_field;
+use crate::interval::{declared_interval, discrete_error, field_error, sample_bounded, Unit};
 use crate::llm::{
     find_entity_llm, generate_llm_value, generate_llm_values, should_inherit_entity_llm,
     LlmExecContext,
 };
+use crate::locale::own_locale;
+use crate::passes::lookup::row_index_by_key;
 use crate::passes::profile::apply_profile_substitution;
-use crate::pattern::expand_pattern;
-use crate::primitive_gen::{generate_primitive_at, scale_decimal_bound, to_exact_scale};
-use crate::rng::SeededRng;
+use crate::passes::typedefs::resolve_typedef;
+use crate::passes::{type_has_reference, within_type};
+use crate::pattern::{expand_pattern, generate_with_length, Pattern, MAX_REGEX_EXTRA_LEN};
+use crate::primitive_gen::{generate_primitive_at, generate_text};
+use crate::rng::{random_uuid_v4, SeededRng};
+use crate::tables::{address, Choice, EnumValues};
+use crate::work::text_steps;
 
 const MAX_TYPEDEF_DEPTH: usize = 16;
+
+/// Strings generated from a regex before giving up on the lower `@len` bound.
+const MAX_PATTERN_ATTEMPTS: usize = 100;
+
+/// What each of them after the first costs, apart from its length.
+const GLANCES_PER_ATTEMPT: usize = 8;
+
+/// Longest text drawn for a `@len` whose lower bound does not ask for more.
+const MAX_DEFAULT_TEXT_LEN: usize = 200;
 
 /// Output of generating one field: the field's value plus an optional companion
 /// discriminator update for polymorphic references.
@@ -41,22 +59,6 @@ const MAX_TYPEDEF_DEPTH: usize = 16;
 pub struct FieldGenOutcome {
     pub value: Value,
     pub discriminator: Option<(String, Value)>,
-}
-
-impl FieldGenOutcome {
-    fn plain(value: Value) -> Self {
-        Self {
-            value,
-            discriminator: None,
-        }
-    }
-
-    fn with_disc(value: Value, disc: Option<(String, Value)>) -> Self {
-        Self {
-            value,
-            discriminator: disc,
-        }
-    }
 }
 
 /// Generate a shaped value for a single field within `entity`.
@@ -76,16 +78,174 @@ fn generate_field_inner(
     rng: &mut SeededRng,
     depth: usize,
 ) -> Result<FieldGenOutcome, DatjitError> {
+    ctx.work.spend(1)?;
     let mut outcome = generate_field_value_inner(field, entity, ctx, rng, depth)?;
-    outcome.value = apply_profile_substitution(
-        Some(entity),
-        field,
-        outcome.value,
-        ctx.profile,
-        ctx.clock.now(),
-        rng,
-    );
+    outcome.value = substitute_boundary(outcome.value, field, entity, ctx, rng);
     Ok(outcome)
+}
+
+/// Apply the generation profile, whose tables know neither every bound nor `null_strategy`:
+/// dates move into their bounds, other values that the schema rules out are not used.
+pub(crate) fn substitute_boundary(
+    value: Value,
+    field: &Field,
+    entity: &Entity,
+    ctx: &GenerationContext<'_>,
+    rng: &mut SeededRng,
+) -> Value {
+    if ctx.profile == GenerationProfile::Realistic {
+        return value;
+    }
+    let groups = entity.coherence_groups.values();
+    ctx.work.glance(groups.map(Vec::len).sum());
+    let now = ctx.clock.now();
+    let drawn = value.clone();
+    let shown = apply_profile_substitution(Some(entity), field, value, ctx.profile, now, rng);
+    if shown == drawn {
+        return drawn;
+    }
+    let decorators = &field.decorators;
+    let is_weighted = |d: &Decorator| matches!(d, Decorator::Dist(Distribution::Weighted(_)));
+    let ruled_out = decorators.iter().any(is_weighted)
+        || match &shown {
+            Value::Null => null_strategy(ctx) == &NullStrategy::Never,
+            Value::List(items) => {
+                let (lo, hi) = len_bounds(decorators).unwrap_or((0, usize::MAX));
+                let lo = lo.max(usize::from(decorators.contains(&Decorator::NotEmpty)));
+                !(lo..=hi).contains(&items.len())
+            }
+            _ => false,
+        };
+    match shown {
+        _ if ruled_out => drawn,
+        Value::Date(_) | Value::DateTime(_) => {
+            apply_bounds(shown, field, None, now).unwrap_or(drawn)
+        }
+        shown => shown,
+    }
+}
+
+/// Generate a value as the `realistic` profile would.
+pub(crate) fn generate_unprofiled(
+    field: &Field,
+    entity: &Entity,
+    ctx: &mut GenerationContext<'_>,
+    rng: &mut SeededRng,
+) -> Result<Value, DatjitError> {
+    Ok(generate_field_value_inner(field, entity, ctx, rng, 0)?.value)
+}
+
+/// Whether `@null_rate`, `@optional` or a nullable type may still yield null: with
+/// `@not_empty` only when a `@default` stands in for it.
+fn may_be_null(decorators: &[Decorator]) -> bool {
+    !decorators.contains(&Decorator::NotEmpty)
+        || decorators
+            .iter()
+            .any(|d| matches!(d, Decorator::Default(_)))
+}
+
+fn null_rate(decorators: &[Decorator]) -> Option<f64> {
+    decorators.iter().find_map(|d| match d {
+        Decorator::NullRate(rate) => Some(rate.clamp(0.0, 1.0)),
+        _ => None,
+    })
+}
+
+/// Null probability of optional constructs with `null_strategy: sparse`.
+const SPARSE_NULL_RATE: f64 = 0.8;
+
+fn null_strategy<'a>(ctx: &GenerationContext<'a>) -> &'a NullStrategy {
+    &ctx.doc.generation.null_strategy
+}
+
+/// Draw a null with the built-in probability of an optional construct. An explicit
+/// `@null_rate` replaces that probability, so nothing is drawn then.
+fn implicit_null(
+    decorators: &[Decorator],
+    probability: f64,
+    ctx: &GenerationContext<'_>,
+    rng: &mut SeededRng,
+) -> bool {
+    if null_rate(decorators).is_some() || !may_be_null(decorators) {
+        return false;
+    }
+    let probability = match null_strategy(ctx) {
+        NullStrategy::Sparse => SPARSE_NULL_RATE,
+        NullStrategy::Realistic | NullStrategy::Never => probability,
+    };
+    // Drawn for `never` too, so that the values themselves do not depend on the strategy.
+    rng.gen_bool(probability) && null_strategy(ctx) != &NullStrategy::Never
+}
+
+/// Draw the null chance that the field's own decorators declare.
+fn field_null(field: &Field, ctx: &GenerationContext<'_>, rng: &mut SeededRng) -> bool {
+    if !may_be_null(&field.decorators) {
+        return false;
+    }
+    match null_rate(&field.decorators) {
+        Some(rate) => rng.gen_bool(rate) && null_strategy(ctx) != &NullStrategy::Never,
+        None => field.is_optional() && implicit_null(&field.decorators, 0.15, ctx, rng),
+    }
+}
+
+/// Name the field in an error that does not say where it comes from.
+pub(crate) fn in_field(entity: &Entity, field: &Field, err: DatjitError) -> DatjitError {
+    match err {
+        DatjitError::Validation {
+            entity: None,
+            field: None,
+            message,
+        } => {
+            let prefix = format!("field '{}': ", field.name);
+            let message = message
+                .strip_prefix(&prefix)
+                .unwrap_or(&message)
+                .to_string();
+            DatjitError::validation_field(&entity.name, &field.name, message)
+        }
+        DatjitError::Generation(message) => {
+            DatjitError::Generation(format!("{}.{}: {message}", entity.name, field.name))
+        }
+        other => other,
+    }
+}
+
+/// Shape a raw value with the field's decorators and convert it to the declared type.
+pub(crate) fn finish(
+    value: Value,
+    field: &Field,
+    entity: &Entity,
+    ctx: &mut GenerationContext<'_>,
+    rng: &mut SeededRng,
+) -> Result<Value, DatjitError> {
+    if let Value::String(text) = &value {
+        ctx.work.spend(text_steps(text.len()))?;
+    }
+    let value = within_type(value, entity, field, ctx);
+    apply_decorators_at(value, field, ctx.clock.now(), rng)
+        .and_then(|shaped| coerce(shaped, &field.type_expr, ctx.doc, Some(&ctx.tables)))
+        .map_err(|e| in_field(entity, field, e))
+}
+
+/// Finish a value computed from sibling fields as if it had been generated for `field`:
+/// null chance, decorators and declared type.
+pub(crate) fn finish_derived_value(
+    value: Value,
+    field: &Field,
+    entity: &Entity,
+    ctx: &mut GenerationContext<'_>,
+    rng: &mut SeededRng,
+) -> Result<Value, DatjitError> {
+    let nullable = matches!(
+        field.type_expr,
+        TypeExpr::Compound(CompoundType::Nullable(_))
+    );
+    let null = field_null(field, ctx, rng)
+        || (nullable && implicit_null(&field.decorators, 0.2, ctx, rng));
+    let value = if null { Value::Null } else { value };
+    let value =
+        or_default_row(value, field, entity, ctx).map_err(|e| in_field(entity, field, e))?;
+    finish(value, field, entity, ctx, rng)
 }
 
 fn generate_field_value_inner(
@@ -95,151 +255,274 @@ fn generate_field_value_inner(
     rng: &mut SeededRng,
     depth: usize,
 ) -> Result<FieldGenOutcome, DatjitError> {
-    let null_disc = || {
-        field
-            .discriminator
-            .as_ref()
-            .map(|d| (d.clone(), Value::Null))
+    let mut disc = None;
+    let raw = if field_null(field, ctx, rng) {
+        Value::Null
+    } else {
+        let run_locale = own_locale(field, &entity.fields)
+            .map(|own| std::mem::replace(&mut ctx.locale, own.to_string()));
+        let raw = generate_raw_value(field, entity, ctx, rng, depth, &mut disc);
+        if let Some(locale) = run_locale {
+            ctx.locale = locale;
+        }
+        raw.map_err(|e| in_field(entity, field, e))?
     };
+    let was_null = raw.is_null();
+    let raw = or_default_row(raw, field, entity, ctx).map_err(|e| in_field(entity, field, e))?;
+    let value = finish(raw, field, entity, ctx, rng)?;
+    if value.is_null() {
+        let null_disc = || field.discriminator.clone().map(|d| (d, Value::Null));
+        disc = disc.or_else(null_disc);
+    } else if was_null {
+        disc = None;
+    }
+    Ok(FieldGenOutcome {
+        value,
+        discriminator: disc,
+    })
+}
 
-    let has_null_recovery = field
-        .decorators
-        .iter()
-        .any(|d| matches!(d, Decorator::Default(_) | Decorator::NotEmpty));
+/// An empty vector with room for `count` items, or the reason why there is none.
+pub(crate) fn room_for<T>(count: usize) -> Result<Vec<T>, String> {
+    let mut items = Vec::new();
+    items
+        .try_reserve_exact(count)
+        .map_err(|_| format!("{count} items or characters do not fit into memory"))?;
+    Ok(items)
+}
 
-    let recover_null =
-        |rng: &mut SeededRng, now: chrono::DateTime<Utc>| -> Result<FieldGenOutcome, DatjitError> {
-            if has_null_recovery {
-                let shaped = apply_decorators_at(Value::Null, field, now, rng)?;
-                let disc = if shaped.is_null() { null_disc() } else { None };
-                return Ok(FieldGenOutcome::with_disc(shaped, disc));
-            }
-            Ok(FieldGenOutcome::with_disc(Value::Null, null_disc()))
-        };
-
-    // 1. @null_rate
-    for dec in &field.decorators {
-        if let Decorator::NullRate(rate) = dec {
-            if rng.gen_bool(rate.clamp(0.0, 1.0)) {
-                return recover_null(rng, ctx.clock.now());
-            }
+/// Generate the value before shaping. Value-producing decorators replace the default
+/// generator of the type; on a list they apply to its elements.
+fn generate_raw_value(
+    field: &Field,
+    entity: &Entity,
+    ctx: &mut GenerationContext<'_>,
+    rng: &mut SeededRng,
+    depth: usize,
+    disc_out: &mut Option<(String, Value)>,
+) -> Result<Value, DatjitError> {
+    let is_list = matches!(
+        field.type_expr.unwrap_nullable(),
+        TypeExpr::Compound(CompoundType::List(_))
+    );
+    if let Some((shortest, _)) = len_bounds(&field.decorators) {
+        ctx.work.spend(text_steps(shortest))?;
+        if !is_list {
+            room_for::<u8>(shortest).map_err(|e| field_error(&field.name, e))?;
         }
     }
-
-    // 2. @optional -> small null probability
-    if field.is_optional() && rng.gen_bool(0.15) {
-        return recover_null(rng, ctx.clock.now());
-    }
-
-    // 3. @pattern(Template(...)) short-circuits, keyed per "{entity}.{field}"
-    for dec in &field.decorators {
-        if let Decorator::Pattern(PatternKind::Template(tmpl)) = dec {
-            let counter_key = format!("{}.{}", entity.name, field.name);
-            let counter = ctx.counters.entry(counter_key).or_insert(0);
-            let expanded = expand_pattern(tmpl, rng, counter);
-            let shaped = apply_decorators_at(Value::String(expanded), field, ctx.clock.now(), rng)?;
-            return Ok(FieldGenOutcome::plain(shaped));
+    if !is_list {
+        if let Some(value) = generate_from_decorators(field, entity, ctx, rng)? {
+            return Ok(value);
         }
     }
-
-    // 4a. Field-level @llm(...)
-    for dec in &field.decorators {
-        if let Decorator::Llm { prompt, overrides } = dec {
-            let exec = LlmExecContext {
-                config: ctx.doc.generation.llm.as_ref(),
-                provider: ctx.llm.as_deref(),
-                corpus: ctx.corpus.as_deref(),
-                locale: &ctx.locale,
-                rng,
-            };
-            let text = generate_llm_value(prompt, overrides, &exec)?;
-            let shaped = apply_decorators_at(Value::String(text), field, ctx.clock.now(), rng)?;
-            return Ok(FieldGenOutcome::plain(shaped));
-        }
-    }
-
-    // 4b. Entity-level _meta: @llm(...) inheritance on eligible bare string fields
-    if let Some((prompt, overrides)) = find_entity_llm(entity) {
-        if should_inherit_entity_llm(field) {
-            let exec = LlmExecContext {
-                config: ctx.doc.generation.llm.as_ref(),
-                provider: ctx.llm.as_deref(),
-                corpus: ctx.corpus.as_deref(),
-                locale: &ctx.locale,
-                rng,
-            };
-            let text = generate_llm_value(prompt, overrides, &exec)?;
-            let shaped = apply_decorators_at(Value::String(text), field, ctx.clock.now(), rng)?;
-            return Ok(FieldGenOutcome::plain(shaped));
-        }
-    }
-
-    // 4c. Field-level @llm_values(N, "prompt", ...)
-    for dec in &field.decorators {
-        if let Decorator::LlmValues {
-            count,
-            prompt,
-            overrides,
-        } = dec
-        {
-            let exec = LlmExecContext {
-                config: ctx.doc.generation.llm.as_ref(),
-                provider: ctx.llm.as_deref(),
-                corpus: ctx.corpus.as_deref(),
-                locale: &ctx.locale,
-                rng,
-            };
-            let pool = generate_llm_values(*count, prompt, overrides, &exec)?;
-            if !pool.is_empty() {
-                let idx = rng.gen_range(0..pool.len());
-                let shaped = apply_decorators_at(
-                    Value::String(pool[idx].clone()),
-                    field,
-                    ctx.clock.now(),
-                    rng,
-                )?;
-                return Ok(FieldGenOutcome::plain(shaped));
-            }
-        }
-    }
-
-    // 5. @values(...) short-circuit BEFORE base type generation, returning typed literals
-    for dec in &field.decorators {
-        if let Decorator::Values(allowed) = dec {
-            let val = apply_values(allowed, &field.type_expr, rng)?;
-            return Ok(FieldGenOutcome::plain(val));
-        }
-    }
-
-    // 6. Base generation by TypeExpr
-    let mut disc_out: Option<(String, Value)> = None;
     let target = FieldGenTarget {
         field,
         decorators: &field.decorators,
         entity,
         depth,
     };
-    let val = generate_for_type(&field.type_expr, &target, ctx, rng, &mut disc_out)?;
-
-    if val.is_null() {
-        if has_null_recovery {
-            let shaped = apply_decorators_at(Value::Null, field, ctx.clock.now(), rng)?;
-            let disc = if shaped.is_null() {
-                disc_out.or_else(null_disc)
-            } else {
-                None
-            };
-            return Ok(FieldGenOutcome::with_disc(shaped, disc));
-        }
-        let disc = disc_out.or_else(null_disc);
-        return Ok(FieldGenOutcome::with_disc(Value::Null, disc));
-    }
-
-    // 7. Post-generation decorator shaping
-    let shaped = apply_decorators_at(val, field, ctx.clock.now(), rng)?;
-    Ok(FieldGenOutcome::with_disc(shaped, disc_out))
+    generate_for_type(&field.type_expr, &target, ctx, rng, disc_out)
 }
 
+/// Produce the value from `@pattern`, `@llm`, `@llm_values` or `@values`, in that order. With
+/// `@values`, the pattern only says what they look like.
+fn generate_from_decorators(
+    field: &Field,
+    entity: &Entity,
+    ctx: &mut GenerationContext<'_>,
+    rng: &mut SeededRng,
+) -> Result<Option<Value>, DatjitError> {
+    let is_listed = |d: &Decorator| matches!(d, Decorator::Values(_));
+    if !field.decorators.iter().any(is_listed) {
+        if let Some(text) = generate_from_pattern(field, entity, None, ctx, rng)? {
+            return Ok(Some(text));
+        }
+    }
+
+    let exec = LlmExecContext {
+        config: ctx.doc.generation.llm.as_ref(),
+        provider: ctx.llm.as_deref(),
+        corpus: ctx.corpus.as_deref(),
+        locale: &ctx.locale,
+        rng,
+    };
+    let own_llm = field.decorators.iter().find_map(|d| match d {
+        Decorator::Llm { prompt, overrides } => Some((prompt.as_str(), overrides)),
+        _ => None,
+    });
+    let inherited = || find_entity_llm(entity).filter(|_| should_inherit_entity_llm(field));
+    if let Some((prompt, overrides)) = own_llm.or_else(inherited) {
+        ctx.work.spend(text_steps(prompt.len()))?;
+        return generate_llm_value(prompt, overrides, &exec).map(|text| Some(Value::String(text)));
+    }
+
+    for dec in &field.decorators {
+        match dec {
+            Decorator::LlmValues {
+                count,
+                prompt,
+                overrides,
+            } => {
+                // One pool per field: its stream must not depend on the row.
+                ctx.work
+                    .spend(count.saturating_add(text_steps(prompt.len())))?;
+                let pool_rng =
+                    SeededRng::new(0).substream(&format!("pool:{}.{}", entity.name, field.name));
+                let exec = LlmExecContext {
+                    rng: &pool_rng,
+                    ..exec
+                };
+                let mut pool = generate_llm_values(*count, prompt, overrides, &exec)?;
+                let idx = rng.gen_range(0..pool.len());
+                return Ok(Some(Value::String(pool.swap_remove(idx))));
+            }
+            Decorator::Values(allowed) => {
+                let idx = choice_of_values(allowed, field, ctx)?.draw(rng);
+                let value = parse_typed_literal(&allowed[idx], &field.type_expr);
+                return refer_to(value, field, entity, ctx).map(Some);
+            }
+            _ => {}
+        }
+    }
+    Ok(None)
+}
+
+/// The choice among the values `allowed` by the `@values` of `field`.
+pub(crate) fn choice_of_values(
+    allowed: &[String],
+    field: &Field,
+    ctx: &GenerationContext<'_>,
+) -> Result<Rc<Choice>, DatjitError> {
+    ctx.tables.of(field).choice(address(allowed), || {
+        ctx.work.glance(allowed.len());
+        let positions = first_positions(allowed.iter().map(|v| strip_quotes(v.trim())));
+        let find = |label: &str| positions.get(label).copied();
+        let own = || Rc::new(Choice::Uniform(allowed.len()));
+        choice_of(&field.name, find, allowed.len(), &field.decorators, own)
+    })
+}
+
+/// First and last name filling the `{first}` and `{last}` placeholders of a template.
+pub(crate) type NameParts = (String, String);
+
+/// Expand the field's `@pattern`, if it has one. `names` comes from the field's `@from`
+/// source; without it a template that uses `{first}` or `{last}` yields null.
+pub(crate) fn generate_from_pattern(
+    field: &Field,
+    entity: &Entity,
+    names: Option<&NameParts>,
+    ctx: &mut GenerationContext<'_>,
+    rng: &mut SeededRng,
+) -> Result<Option<Value>, DatjitError> {
+    let Some(pattern) = field.decorators.iter().find_map(|d| match d {
+        Decorator::Pattern(pattern) => Some(pattern),
+        _ => None,
+    }) else {
+        return Ok(None);
+    };
+    let (lo, hi) = text_length_bounds(field);
+    let fits = |text: &str| (lo..=hi).contains(&text.chars().count());
+    let too_long = || {
+        field_error(
+            &field.name,
+            "@pattern produces strings longer than the field allows",
+        )
+    };
+
+    match pattern {
+        PatternKind::Regex(source) => {
+            let tables = ctx.tables.of(field);
+            let pattern = match tables.pattern.get() {
+                Some(pattern) => pattern,
+                None => {
+                    ctx.work.spend(text_steps(source.len()))?;
+                    let pattern = Pattern::new(parse_regex(source)?);
+                    tables.pattern.get_or_init(|| pattern)
+                }
+            };
+            let shortest = pattern.min_len();
+            let extra = hi.checked_sub(shortest).ok_or_else(too_long)?;
+            let extra = extra.min(MAX_REGEX_EXTRA_LEN);
+            ctx.work.spend(text_steps(shortest))?;
+            let text = (0..MAX_PATTERN_ATTEMPTS)
+                .map_while(|attempt| {
+                    let text = pattern.generate(extra, rng, &ctx.work);
+                    ctx.work
+                        .glance(if attempt > 0 { GLANCES_PER_ATTEMPT } else { 0 });
+                    ctx.work.add(text_steps(text.len())).then_some(text)
+                })
+                .find(|text| fits(text))
+                .or_else(|| generate_with_length(&pattern.regex, (lo, hi), rng, &ctx.work));
+            ctx.work.check()?;
+            let text = text.ok_or_else(|| {
+                field_error(
+                    &field.name,
+                    "@pattern gives no text of the length that the field allows",
+                )
+            })?;
+            Ok(Some(Value::String(text)))
+        }
+        PatternKind::Template(template) => {
+            let counter_key = format!("{}.{}", entity.name, field.name);
+            let counter = ctx.counters.entry(counter_key).or_insert(0);
+            let mut seq = *counter;
+            let mut text = expand_pattern(template, rng, counter);
+            if uses_name_placeholders(field) {
+                let Some((first, last)) = names else {
+                    return Ok(Some(Value::Null));
+                };
+                text = text.replace("{first}", first).replace("{last}", last);
+            }
+            if fits(&text) {
+                return Ok(Some(Value::String(text)));
+            }
+            let regex = template_regex(template, |name| match name {
+                "seq" => {
+                    seq += 1;
+                    Some(seq.to_string())
+                }
+                "first" => names.map(|(first, _)| first.clone()),
+                "last" => names.map(|(_, last)| last.clone()),
+                _ => Some(random_uuid_v4(rng).to_string()),
+            });
+            let fitting = generate_with_length(&regex, (lo, hi), rng, &ctx.work);
+            ctx.work.check()?;
+            if let Some(text) = fitting {
+                return Ok(Some(Value::String(text)));
+            }
+            // The sequence number or the names of this row leave no text that fits.
+            if let TypeExpr::Primitive(PrimitiveType::String(Some(max))) =
+                field.type_expr.unwrap_nullable()
+            {
+                if text.chars().count() > *max {
+                    return Err(too_long());
+                }
+            }
+            ctx.note(format!(
+                "{}.{}: @pattern gives a text outside @len",
+                entity.name, field.name
+            ));
+            Ok(Some(Value::String(text)))
+        }
+    }
+}
+
+pub(crate) fn uses_name_placeholders(field: &Field) -> bool {
+    field.decorators.iter().any(|d| {
+        matches!(d, Decorator::Pattern(PatternKind::Template(t))
+            if t.contains("{first}") || t.contains("{last}"))
+    })
+}
+
+fn len_bounds(decorators: &[Decorator]) -> Option<(usize, usize)> {
+    decorators.iter().find_map(|d| match d {
+        Decorator::Len(lo, hi) => Some((*lo, (*hi).max(*lo))),
+        _ => None,
+    })
+}
+
+#[derive(Clone, Copy)]
 struct FieldGenTarget<'a> {
     field: &'a Field,
     decorators: &'a [Decorator],
@@ -247,15 +530,55 @@ struct FieldGenTarget<'a> {
     depth: usize,
 }
 
-impl<'a> FieldGenTarget<'a> {
-    fn without_decorators(&self) -> Self {
-        Self {
-            field: self.field,
+/// Decorators of a list field that describe its elements rather than the list.
+fn element_decorators(decorators: &[Decorator]) -> Vec<Decorator> {
+    decorators
+        .iter()
+        .filter(|d| {
+            matches!(
+                d,
+                Decorator::Range { .. }
+                    | Decorator::Min { .. }
+                    | Decorator::Max { .. }
+                    | Decorator::MultipleOf(_)
+                    | Decorator::Dist(_)
+                    | Decorator::Values(_)
+                    | Decorator::Pattern(_)
+                    | Decorator::Llm { .. }
+                    | Decorator::LlmValues { .. }
+            )
+        })
+        .cloned()
+        .collect()
+}
+
+/// Generate one element of a compound value. `field` carries the element type and the
+/// decorators that apply to it.
+fn generate_element(
+    field: &Field,
+    target: &FieldGenTarget<'_>,
+    ctx: &mut GenerationContext<'_>,
+    rng: &mut SeededRng,
+) -> Result<Value, DatjitError> {
+    let mut unused_disc = None;
+    let raw = if field.decorators.is_empty() {
+        let element = FieldGenTarget {
+            field,
             decorators: &[],
-            entity: self.entity,
-            depth: self.depth,
-        }
-    }
+            ..*target
+        };
+        generate_for_type(&field.type_expr, &element, ctx, rng, &mut unused_disc)?
+    } else {
+        generate_raw_value(
+            field,
+            target.entity,
+            ctx,
+            rng,
+            target.depth,
+            &mut unused_disc,
+        )?
+    };
+    finish(raw, field, target.entity, ctx, rng)
 }
 
 fn generate_for_type(
@@ -266,27 +589,22 @@ fn generate_for_type(
     disc_out: &mut Option<(String, Value)>,
 ) -> Result<Value, DatjitError> {
     match type_expr {
-        TypeExpr::Primitive(prim) => Ok(generate_primitive_field(
-            prim,
-            target.decorators,
-            ctx.clock.now(),
-            rng,
-        )),
+        TypeExpr::Primitive(prim) => generate_primitive_field(type_expr, prim, target, ctx, rng),
 
         TypeExpr::Semantic(st) => {
-            if let Some(corpus) = &ctx.corpus {
-                if let Ok(val) = corpus.sample_for_locale(st, &ctx.locale, rng) {
-                    return Ok(val);
-                }
+            let name = target.field.name.as_str();
+            if let Some(value) = generate_weighted_or_bounded(type_expr, target, ctx, rng)? {
+                return Ok(value);
             }
-            Ok(generate_semantic_fallback(st, rng))
+            reject_dist(name, target.decorators)?;
+            sample_semantic(st, ctx, rng)
         }
 
         TypeExpr::Enum(enum_ref) => match enum_ref {
-            EnumRef::Inline(vals) => generate_enum_values(vals, None, target.decorators, rng),
+            EnumRef::Inline(vals) => generate_enum(&EnumValues::Inline(vals), target, ctx, rng),
             EnumRef::Named(name) => {
                 if let Some(def) = ctx.doc.enums.get(name) {
-                    generate_enum_def(def, target.decorators, rng)
+                    generate_enum(&EnumValues::Named(def), target, ctx, rng)
                 } else {
                     Err(DatjitError::UnknownEnum(name.clone()))
                 }
@@ -295,12 +613,12 @@ fn generate_for_type(
 
         TypeExpr::Named(name) => {
             if let Some(def) = ctx.doc.enums.get(name) {
-                return generate_enum_def(def, target.decorators, rng);
+                return generate_enum(&EnumValues::Named(def), target, ctx, rng);
             }
             if let Some(typedef) = ctx.doc.types.get(name) {
                 return generate_typedef(typedef, ctx, rng, target.depth);
             }
-            Ok(Value::String(name.clone()))
+            Err(DatjitError::Generation(format!("unknown type: {name}")))
         }
 
         TypeExpr::Reference(ref_type) => generate_reference(
@@ -315,7 +633,7 @@ fn generate_for_type(
 
         TypeExpr::Compound(compound) => match compound {
             CompoundType::Nullable(inner) => {
-                if rng.gen_bool(0.2) {
+                if implicit_null(target.decorators, 0.2, ctx, rng) {
                     if let Some(disc_name) = &target.field.discriminator {
                         *disc_out = Some((disc_name.clone(), Value::Null));
                     }
@@ -325,99 +643,101 @@ fn generate_for_type(
                 }
             }
             CompoundType::List(inner) => {
-                let (min_items, max_items) = list_count_range(target.decorators);
+                let (mut min_items, mut max_items) = list_len(target.decorators);
+                if target.decorators.contains(&Decorator::NotEmpty) {
+                    min_items = min_items.max(1);
+                    max_items = max_items.max(1);
+                }
                 let count = if max_items > min_items {
                     rng.gen_range(min_items..=max_items)
                 } else {
                     min_items
                 };
 
-                let elem_target = target.without_decorators();
-                let unique = target
-                    .decorators
-                    .iter()
-                    .any(|d| matches!(d, Decorator::UniqueItems));
+                let decorators = || element_decorators(target.decorators);
+                let element = ctx.tables.element(target.field, inner, decorators);
+                let unique = target.decorators.contains(&Decorator::UniqueItems);
+                ctx.work.spend(count)?;
+                let mut items = room_for(count).map_err(|e| field_error(&target.field.name, e))?;
                 if unique {
-                    let mut items = Vec::with_capacity(count);
                     let mut seen = HashSet::new();
                     let mut attempts = 0usize;
                     let max_attempts = count.saturating_mul(100).saturating_add(100);
-                    let mut unused_disc = None;
                     while items.len() < count && attempts < max_attempts {
                         let mut elem_rng = rng.substream(&format!("item:{attempts}"));
-                        let val = generate_for_type(
-                            inner,
-                            &elem_target,
-                            ctx,
-                            &mut elem_rng,
-                            &mut unused_disc,
-                        )?;
+                        let val = generate_element(&element, target, ctx, &mut elem_rng)?;
                         if seen.insert(val.clone()) {
                             items.push(val);
                         }
                         attempts += 1;
+                        ctx.work.spend(usize::from(attempts > count))?;
                     }
-                    Ok(Value::List(items))
+                    if items.len() < min_items {
+                        return Err(field_error(
+                            &target.field.name,
+                            format!("@unique_items found only {} distinct values", items.len()),
+                        ));
+                    }
                 } else {
-                    let mut items = Vec::with_capacity(count);
-                    let mut unused_disc = None;
                     for i in 0..count {
                         let mut elem_rng = rng.substream(&format!("item:{i}"));
-                        items.push(generate_for_type(
-                            inner,
-                            &elem_target,
-                            ctx,
-                            &mut elem_rng,
-                            &mut unused_disc,
-                        )?);
+                        items.push(generate_element(&element, target, ctx, &mut elem_rng)?);
                     }
-                    Ok(Value::List(items))
                 }
+                Ok(Value::List(items))
             }
             CompoundType::Union(variants) => generate_union(variants, target, ctx, rng, disc_out),
             CompoundType::Tuple(types) => {
-                let elem_target = target.without_decorators();
                 let mut items = Vec::with_capacity(types.len());
-                let mut unused_disc = None;
                 for (i, t) in types.iter().enumerate() {
+                    let element = ctx.tables.element(target.field, t, Vec::new);
                     let mut elem_rng = rng.substream(&format!("item:{i}"));
-                    items.push(generate_for_type(
-                        t,
-                        &elem_target,
-                        ctx,
-                        &mut elem_rng,
-                        &mut unused_disc,
-                    )?);
+                    items.push(generate_element(&element, target, ctx, &mut elem_rng)?);
                 }
                 Ok(Value::Tuple(items))
             }
             CompoundType::Map(key_type, val_type) => {
-                let elem_target = target.without_decorators();
-                let count = rng.gen_range(1..=4);
-                let mut pairs = Vec::with_capacity(count);
-                let mut unused_disc = None;
+                let key = ctx.tables.element(target.field, key_type, Vec::new);
+                let val = ctx.tables.element(target.field, val_type, Vec::new);
+                let count = rng.gen_range(1..=4).min(key_count(key_type, ctx.doc));
+                let mut pairs: Vec<(String, Value)> = Vec::with_capacity(count);
                 for i in 0..count {
-                    let mut key_rng = rng.substream(&format!("key:{i}"));
+                    let mut name = None;
+                    for attempt in 0..MAX_KEY_ATTEMPTS {
+                        let mut key_rng = rng.substream(&match attempt {
+                            0 => format!("key:{i}"),
+                            _ => format!("key:{i}:{attempt}"),
+                        });
+                        let drawn = generate_element(&key, target, ctx, &mut key_rng)?;
+                        let drawn = drawn.to_output_string();
+                        if pairs.iter().all(|(taken, _)| *taken != drawn) {
+                            name = Some(drawn);
+                            break;
+                        }
+                    }
+                    let Some(name) = name else { break };
                     let mut val_rng = rng.substream(&format!("val:{i}"));
-                    let k = generate_for_type(
-                        key_type,
-                        &elem_target,
-                        ctx,
-                        &mut key_rng,
-                        &mut unused_disc,
-                    )?;
-                    let v = generate_for_type(
-                        val_type,
-                        &elem_target,
-                        ctx,
-                        &mut val_rng,
-                        &mut unused_disc,
-                    )?;
-                    pairs.push((k.to_output_string(), v));
+                    pairs.push((name, generate_element(&val, target, ctx, &mut val_rng)?));
                 }
                 Ok(Value::Map(pairs))
             }
         },
+    }
+}
+
+/// Keys drawn to find one that a map does not have yet.
+const MAX_KEY_ATTEMPTS: usize = 100;
+
+/// Number of different values of a map's key type, as far as it is known to be small.
+fn key_count(ty: &TypeExpr, doc: &DdlDocument) -> usize {
+    match ty {
+        TypeExpr::Primitive(PrimitiveType::Bool) => 2,
+        TypeExpr::Enum(EnumRef::Inline(values)) => values.len(),
+        TypeExpr::Enum(EnumRef::Named(name)) | TypeExpr::Named(name) => {
+            let def = doc.enums.get(name);
+            def.map_or(usize::MAX, |def| def.variants.len())
+        }
+        _ => usize::MAX,
     }
 }
 
@@ -436,31 +756,41 @@ fn generate_typedef(
         )));
     }
 
-    // Build a temporary Entity shell so inner field generation (including `@pattern`
-    // counters and polymorphic `self`) has consistent context without mutating `doc`.
-    let synthetic_entity = Entity {
-        name: typedef.name.clone(),
-        meta: Vec::new(),
-        fields: typedef.fields.clone(),
-        coherence_groups: IndexMap::new(),
-        triggers: Vec::new(),
-        indexes: Vec::new(),
-    };
+    // Inner field generation (including `@pattern` counters and polymorphic `self`) needs an
+    // entity as its context.
+    let shell = ctx.tables.shell(typedef)?;
+    let entity = &shell.entity;
 
     let mut obj: IndexMap<String, Value> = IndexMap::with_capacity(typedef.fields.len());
 
-    for (fname, f) in &typedef.fields {
+    for (fname, f) in &entity.fields {
         if f.discriminator_for.is_some() {
             obj.entry(fname.clone()).or_insert(Value::Null);
             continue;
         }
+        if f.decorators
+            .iter()
+            .any(|d| matches!(d, Decorator::Correlated(..)))
+        {
+            return Err(DatjitError::validation_field(
+                &typedef.name,
+                fname,
+                "@correlated is not supported on fields of reusable types",
+            ));
+        }
         let mut field_rng = rng.substream(&format!("type:{}.{fname}", typedef.name));
-        let outcome = generate_field_inner(f, &synthetic_entity, ctx, &mut field_rng, depth + 1)?;
+        if f.is_auto() {
+            let (value, _) = generate_single_row_field(f, entity, ctx, &mut field_rng)?;
+            obj.insert(fname.clone(), value);
+            continue;
+        }
+        let outcome = generate_field_inner(f, entity, ctx, &mut field_rng, depth + 1)?;
         obj.insert(fname.clone(), outcome.value);
         if let Some((disc_name, disc_val)) = outcome.discriminator {
             obj.insert(disc_name, disc_val);
         }
     }
+    resolve_typedef(&shell, &mut obj, ctx, rng)?;
 
     Ok(Value::Map(obj.into_iter().collect()))
 }
@@ -479,6 +809,7 @@ fn generate_union(
         return Ok(Value::Null);
     }
 
+    ctx.work.glance(variants.len());
     let has_ref = variants.iter().any(|v| matches!(v, TypeExpr::Reference(_)));
     if has_ref {
         // Filter to variants with available target rows (non-reference variants are always available).
@@ -559,296 +890,368 @@ fn single_ref_target_name(ref_ty: &ReferenceType, entity_name: &str) -> Option<S
     }
 }
 
-fn generate_primitive_field(
-    prim: &PrimitiveType,
-    decorators: &[Decorator],
-    now: chrono::DateTime<Utc>,
+/// Sample a semantic type from the corpus.
+pub(crate) fn sample_semantic(
+    st: &SemanticType,
+    ctx: &GenerationContext<'_>,
     rng: &mut SeededRng,
-) -> Value {
-    // 1. @dist decorator for numeric and boolean primitives
-    for dec in decorators {
-        if let Decorator::Dist(dist) = dec {
-            match prim {
-                PrimitiveType::Int(_) | PrimitiveType::Float(_) | PrimitiveType::Decimal(_, _) => {
-                    let range = extract_range_f64(decorators);
-                    let sampled = sample_distribution(dist, range, rng);
-                    return match prim {
-                        PrimitiveType::Int(_) => Value::Int(sampled.round() as i64),
-                        PrimitiveType::Float(_) => {
-                            let should_round = range.is_none_or(|(lo, hi)| (hi - lo).abs() >= 1.0);
-                            if should_round {
-                                Value::Float((sampled * 100.0).round() / 100.0)
-                            } else {
-                                Value::Float(sampled)
-                            }
-                        }
-                        PrimitiveType::Decimal(_, scale) => {
-                            let d = Decimal::from_f64_retain(sampled).unwrap_or(Decimal::ZERO);
-                            Value::Decimal(to_exact_scale(d, u32::from(*scale)))
-                        }
-                        _ => unreachable!(),
-                    };
-                }
-                PrimitiveType::Bool => {
-                    if let Distribution::Categorical(probs) = dist {
-                        if probs.len() >= 2 {
-                            return Value::Bool(sample_weighted_index(&probs[..2], rng) == 0);
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    // 2. Uniform sampling inside @range when no @dist is set
-    if let Some(val) = sample_primitive_in_range(prim, decorators, now, rng) {
-        return val;
-    }
-
-    generate_primitive_at(prim, now, rng)
-}
-
-/// Sample uniformly within an explicit `@range` for numeric and temporal primitives
-/// so values spread naturally across `[lo, hi]` rather than piling up at clamp endpoints.
-fn sample_primitive_in_range(
-    prim: &PrimitiveType,
-    decorators: &[Decorator],
-    now: chrono::DateTime<Utc>,
-    rng: &mut impl Rng,
-) -> Option<Value> {
-    let (lo, hi, lo_excl, hi_excl) = decorators.iter().find_map(|d| match d {
-        Decorator::Range {
-            lo,
-            hi,
-            lo_exclusive,
-            hi_exclusive,
-        } => Some((lo, hi, *lo_exclusive, *hi_exclusive)),
-        _ => None,
+) -> Result<Value, DatjitError> {
+    let corpus = ctx.corpus.as_ref().ok_or_else(|| {
+        DatjitError::Corpus(format!(
+            "semantic type '{}' needs a corpus, but the engine has none",
+            st.full_name()
+        ))
     })?;
+    corpus.sample_for_locale(st, &ctx.locale, rng)
+}
 
-    match prim {
-        PrimitiveType::Int(_) => {
-            if let (RangeValue::Int(lo_i), RangeValue::Int(hi_i)) = (lo, hi) {
-                let eff_lo = if lo_excl {
-                    lo_i.saturating_add(1)
-                } else {
-                    *lo_i
-                };
-                let eff_hi = if hi_excl {
-                    hi_i.saturating_sub(1)
-                } else {
-                    *hi_i
-                };
-                if eff_lo <= eff_hi {
-                    return Some(Value::Int(rng.gen_range(eff_lo..=eff_hi)));
-                }
-            }
-            None
-        }
-        PrimitiveType::Float(_) => {
-            let lo_f = match lo {
-                RangeValue::Int(n) => *n as f64,
-                RangeValue::Float(f) if f.is_finite() => *f,
-                _ => return None,
-            };
-            let hi_f = match hi {
-                RangeValue::Int(n) => *n as f64,
-                RangeValue::Float(f) if f.is_finite() => *f,
-                _ => return None,
-            };
-            let span = hi_f - lo_f;
-            if !span.is_finite() {
-                return None;
-            }
-            let eps = (span.abs() * 1e-9).max(1e-10);
-            let eff_lo = if lo_excl { lo_f + eps } else { lo_f };
-            let eff_hi = if hi_excl { hi_f - eps } else { hi_f };
-            if eff_lo < eff_hi && (eff_hi - eff_lo).is_finite() {
-                let raw = rng.gen_range(eff_lo..=eff_hi);
-                if (eff_hi - eff_lo).abs() >= 1.0 {
-                    Some(Value::Float((raw * 100.0).round() / 100.0))
-                } else {
-                    Some(Value::Float(raw))
-                }
-            } else if eff_lo == eff_hi {
-                Some(Value::Float(eff_lo))
-            } else {
-                None
-            }
-        }
-        PrimitiveType::Decimal(_, scale) => {
-            let sc = u32::from(*scale).min(28);
-            let lo_d = match lo {
-                RangeValue::Int(n) => Decimal::from(*n),
-                RangeValue::Float(f) if f.is_finite() => Decimal::from_str(&format!("{f}")).ok()?,
-                _ => return None,
-            };
-            let hi_d = match hi {
-                RangeValue::Int(n) => Decimal::from(*n),
-                RangeValue::Float(f) if f.is_finite() => Decimal::from_str(&format!("{f}")).ok()?,
-                _ => return None,
-            };
-            let step = Decimal::new(1, sc);
-            let eff_lo = scale_decimal_bound(
-                if lo_excl {
-                    lo_d.checked_add(step)?
-                } else {
-                    lo_d
-                },
-                sc,
-                true,
-            );
-            let eff_hi = scale_decimal_bound(
-                if hi_excl {
-                    hi_d.checked_sub(step)?
-                } else {
-                    hi_d
-                },
-                sc,
-                false,
-            );
-            if eff_lo <= eff_hi && eff_lo.scale() == sc && eff_hi.scale() == sc {
-                let lo_m = eff_lo.mantissa();
-                let hi_m = eff_hi.mantissa();
-                let picked = if lo_m < hi_m {
-                    rng.gen_range(lo_m..=hi_m)
-                } else {
-                    lo_m
-                };
-                if let Ok(d) = Decimal::try_from_i128_with_scale(picked, sc) {
-                    return Some(Value::Decimal(d));
-                }
-            }
-            None
-        }
-        PrimitiveType::Date => {
-            let (lo_dt, _) = parse_time_bound(lo, now, None)?;
-            let (hi_dt, _) = parse_time_bound(hi, now, None)?;
-            let one_day = Duration::try_days(1)?;
-            let eff_lo = if lo_excl {
-                lo_dt.date_naive().checked_add_signed(one_day)?
-            } else {
-                lo_dt.date_naive()
-            };
-            let eff_hi = if hi_excl {
-                hi_dt.date_naive().checked_sub_signed(one_day)?
-            } else {
-                hi_dt.date_naive()
-            };
-            let span = (eff_hi - eff_lo).num_days();
-            if span >= 0 {
-                let offset = if span > 0 { rng.gen_range(0..=span) } else { 0 };
-                let d = eff_lo.checked_add_signed(Duration::try_days(offset)?)?;
-                return Some(Value::Date(d.format("%Y-%m-%d").to_string()));
-            }
-            None
-        }
-        PrimitiveType::DateTime => {
-            let (lo_dt, _) = parse_time_bound(lo, now, None)?;
-            let (mut hi_dt, hi_date_only) = parse_time_bound(hi, now, None)?;
-            if hi_date_only {
-                hi_dt = hi_dt.checked_add_signed(Duration::try_seconds(86_399)?)?;
-            }
-            let one_sec = Duration::try_seconds(1)?;
-            let eff_lo = if lo_excl {
-                lo_dt.checked_add_signed(one_sec)?
-            } else {
-                lo_dt
-            };
-            let eff_hi = if hi_excl {
-                hi_dt.checked_sub_signed(one_sec)?
-            } else {
-                hi_dt
-            };
-            let span = (eff_hi - eff_lo).num_seconds();
-            if span >= 0 {
-                let offset = if span > 0 { rng.gen_range(0..=span) } else { 0 };
-                let dt = eff_lo.checked_add_signed(Duration::try_seconds(offset)?)?;
-                return Some(Value::DateTime(dt.format("%Y-%m-%dT%H:%M:%S").to_string()));
-            }
-            None
-        }
-        PrimitiveType::Time => {
-            let (lo_sec, hi_sec) = resolve_time_of_day_bounds(lo, hi, lo_excl, hi_excl, now)?;
-            let picked = if hi_sec > lo_sec {
-                rng.gen_range(lo_sec..=hi_sec)
-            } else {
-                lo_sec
-            };
-            let t = NaiveTime::from_num_seconds_from_midnight_opt(picked, 0)?;
-            Some(Value::Time(t.format("%H:%M:%S").to_string()))
-        }
+/// Sample by `@dist(weighted, {value: weight})`, or within bounds and by numeric `@dist`.
+/// Returns `None`, without drawing, when the field asks for neither.
+fn generate_weighted_or_bounded(
+    type_expr: &TypeExpr,
+    target: &FieldGenTarget<'_>,
+    ctx: &GenerationContext<'_>,
+    rng: &mut SeededRng,
+) -> Result<Option<Value>, DatjitError> {
+    let weighted = target.decorators.iter().find_map(|d| match d {
+        Decorator::Dist(Distribution::Weighted(entries)) if !entries.is_empty() => Some(entries),
         _ => None,
+    });
+    if let Some(entries) = weighted {
+        let tables = ctx.tables.of(target.field);
+        let weights = tables.weights.get_or_init(|| {
+            ctx.work.glance(entries.len());
+            let weights = entries.iter().map(|(_, w)| *w).enumerate();
+            WeightedIndex::new(weights, entries.len())
+        });
+        let idx = weights.sample(rng);
+        return Ok(Some(parse_typed_literal(&entries[idx].0, type_expr)));
+    }
+    sample_bounded(
+        &target.field.name,
+        type_expr,
+        target.decorators,
+        ctx.clock.now(),
+        rng,
+    )
+}
+
+/// Fail when a `@dist` is left over for a type that cannot follow it.
+fn reject_dist(field: &str, decorators: &[Decorator]) -> Result<(), DatjitError> {
+    match decorators.iter().find_map(|d| match d {
+        Decorator::Dist(dist) => Some(dist),
+        _ => None,
+    }) {
+        None | Some(Distribution::Uniform) => Ok(()),
+        Some(Distribution::Categorical(_) | Distribution::Weighted(_)) => {
+            Err(discrete_error(field))
+        }
+        Some(_) => Err(field_error(
+            field,
+            "a numeric @dist needs a numeric or date type",
+        )),
     }
 }
 
-fn generate_enum_def(
-    def: &EnumDef,
-    decorators: &[Decorator],
+fn generate_primitive_field(
+    type_expr: &TypeExpr,
+    prim: &PrimitiveType,
+    target: &FieldGenTarget<'_>,
+    ctx: &GenerationContext<'_>,
+    rng: &mut SeededRng,
+) -> Result<Value, DatjitError> {
+    if matches!(prim, PrimitiveType::Bool) {
+        for dec in target.decorators {
+            if let Decorator::Dist(Distribution::Categorical(probs)) = dec {
+                if probs.len() != 2 {
+                    return Err(discrete_error(&target.field.name));
+                }
+                return Ok(Value::Bool(sample_weighted_index(probs, rng) == 0));
+            }
+        }
+    }
+    if let Some(value) = generate_weighted_or_bounded(type_expr, target, ctx, rng)? {
+        return Ok(value);
+    }
+    reject_dist(&target.field.name, target.decorators)?;
+
+    match (prim, len_bounds(target.decorators)) {
+        (PrimitiveType::String(max), Some((lo, hi))) => {
+            let hi = hi.min(max.unwrap_or(usize::MAX));
+            if lo > hi {
+                return Err(field_error(
+                    &target.field.name,
+                    "@len asks for more characters than the type allows",
+                ));
+            }
+            let hi = hi.min(lo.max(MAX_DEFAULT_TEXT_LEN));
+            let len = if lo < hi { rng.gen_range(lo..=hi) } else { lo };
+            Ok(Value::String(generate_text(len, rng)))
+        }
+        _ => Ok(generate_primitive_at(prim, ctx.clock.now(), rng)),
+    }
+}
+
+fn generate_enum(
+    values: &EnumValues<'_>,
+    target: &FieldGenTarget<'_>,
+    ctx: &GenerationContext<'_>,
     rng: &mut impl Rng,
 ) -> Result<Value, DatjitError> {
-    let values: Vec<String> = def.variants.iter().map(|v| v.value.clone()).collect();
-    let any_weighted = def.variants.iter().any(|v| v.weight.is_some());
-    let variant_weights = if any_weighted {
-        Some(
-            def.variants
-                .iter()
-                .map(|v| v.weight.unwrap_or(1.0))
-                .collect::<Vec<f64>>(),
-        )
-    } else {
-        None
+    let choice = ctx.tables.of(target.field).choice(values.address(), || {
+        let (field, decorators) = (target.field.name.as_str(), target.decorators);
+        if let Some(labels) = ctx.tables.labels(values) {
+            let own = || labels.choice.clone();
+            return choice_of(
+                field,
+                |label| labels.position(label),
+                values.len(),
+                decorators,
+                own,
+            );
+        }
+        ctx.work.glance(values.len());
+        let positions = first_positions(values.iter());
+        let find = |label: &str| positions.get(label).copied();
+        choice_of(field, find, values.len(), decorators, || {
+            Rc::new(values.choice())
+        })
+    })?;
+    let label = values.get(choice.draw(rng)).unwrap_or_default();
+    Ok(Value::String(label.to_string()))
+}
+
+fn first_positions<'l>(labels: impl Iterator<Item = &'l str>) -> HashMap<&'l str, usize> {
+    let mut positions = HashMap::new();
+    for (idx, label) in labels.enumerate() {
+        positions.entry(label).or_insert(idx);
+    }
+    positions
+}
+
+/// The choice among `len` labels, whose positions `find` returns, by the field's `@dist`, else
+/// by their `own` weights.
+fn choice_of(
+    field: &str,
+    find: impl Fn(&str) -> Option<usize>,
+    len: usize,
+    decorators: &[Decorator],
+    own: impl FnOnce() -> Rc<Choice>,
+) -> Result<Rc<Choice>, DatjitError> {
+    if len == 0 {
+        return Err(DatjitError::Generation(format!(
+            "field '{field}': there are no values to choose from"
+        )));
+    }
+    let dist = decorators.iter().find_map(|d| match d {
+        Decorator::Dist(dist) => Some(dist),
+        _ => None,
+    });
+    let choice = match dist {
+        None => return Ok(own()),
+        Some(Distribution::Uniform) => Choice::Uniform(len),
+        Some(Distribution::Categorical(probs)) if probs.len() == len => {
+            Choice::Weighted(WeightedIndex::new(probs.iter().copied().enumerate(), len))
+        }
+        Some(Distribution::Weighted(entries)) if !entries.is_empty() => {
+            let mut weights = BTreeMap::new();
+            for (key, weight) in entries {
+                let idx = find(strip_quotes(key.trim())).ok_or_else(|| {
+                    field_error(field, format!("@dist weight for unknown value '{key}'"))
+                })?;
+                weights.insert(idx, *weight);
+            }
+            Choice::Weighted(WeightedIndex::new(weights, len))
+        }
+        Some(Distribution::Categorical(_) | Distribution::Weighted(_)) => {
+            return Err(discrete_error(field));
+        }
+        Some(_) => {
+            return Err(field_error(
+                field,
+                "a numeric @dist cannot choose among fixed values",
+            ));
+        }
     };
-    generate_enum_values(&values, variant_weights.as_deref(), decorators, rng)
+    Ok(Rc::new(choice))
 }
 
-fn generate_enum_values(
-    values: &[String],
-    enum_weights: Option<&[f64]>,
-    decorators: &[Decorator],
-    rng: &mut impl Rng,
+/// Replace a null reference by the row that its `@default` names.
+fn or_default_row(
+    value: Value,
+    field: &Field,
+    entity: &Entity,
+    ctx: &mut GenerationContext<'_>,
 ) -> Result<Value, DatjitError> {
-    if values.is_empty() {
-        return Err(DatjitError::Generation("empty enum".into()));
+    let default = field.decorators.iter().find_map(|d| match d {
+        Decorator::Default(literal) => Some(literal),
+        _ => None,
+    });
+    match default {
+        Some(literal) if value.is_null() => {
+            refer_to(default_value(literal, &field.type_expr), field, entity, ctx)
+        }
+        _ => Ok(value),
     }
+}
 
-    // 1. Field-level @dist overrides enum-level weights
-    for dec in decorators {
-        match dec {
-            Decorator::Dist(Distribution::Categorical(probs)) if probs.len() == values.len() => {
-                let idx = sample_weighted_index(probs, rng);
-                return Ok(Value::String(values[idx].clone()));
-            }
-            Decorator::Dist(Distribution::Weighted(entries)) if !entries.is_empty() => {
-                let weights: Vec<f64> = values
-                    .iter()
-                    .map(|val| {
-                        entries
-                            .iter()
-                            .find(|(k, _)| k == val)
-                            .map(|(_, w)| *w)
-                            .unwrap_or(0.0)
-                    })
-                    .collect();
-                let idx = sample_weighted_index(&weights, rng);
-                return Ok(Value::String(values[idx].clone()));
-            }
-            _ => {}
+/// Turn the bare key `value`, which a literal or an expression gave, into a reference to the
+/// row it names, if `field` is a reference to a single entity. Other values are returned as
+/// they are.
+///
+/// A key that no row has is an error. In a self-reference it may belong to a later row, so
+/// there it gives null and a notice.
+pub(crate) fn refer_to(
+    value: Value,
+    field: &Field,
+    entity: &Entity,
+    ctx: &mut GenerationContext<'_>,
+) -> Result<Value, DatjitError> {
+    if field.discriminator.is_some() {
+        let targets = polymorphic_targets(field.type_expr.unwrap_nullable(), &entity.name);
+        return refer_to_one_of(&targets, value, field, ctx);
+    }
+    refer_as(value, &field.type_expr, field, entity, ctx)
+}
+
+/// [`refer_to`] for the part of the field's type that is `ty`.
+fn refer_as(
+    value: Value,
+    ty: &TypeExpr,
+    field: &Field,
+    entity: &Entity,
+    ctx: &mut GenerationContext<'_>,
+) -> Result<Value, DatjitError> {
+    let (target, column) = match ty.unwrap_nullable() {
+        TypeExpr::Compound(CompoundType::List(inner)) if type_has_reference(inner) => {
+            let items = match value {
+                Value::Null => return Ok(Value::Null),
+                Value::List(items) => items,
+                single => vec![single],
+            };
+            return items
+                .into_iter()
+                .map(|item| refer_as(item, inner, field, entity, ctx))
+                .collect::<Result<_, _>>()
+                .map(Value::List);
+        }
+        TypeExpr::Reference(ReferenceType::BelongsTo {
+            target,
+            target_field,
+            ..
+        }) if target != "self" => (target.as_str(), target_field.as_deref()),
+        TypeExpr::Reference(
+            ReferenceType::BelongsTo { target_field, .. }
+            | ReferenceType::SelfRef { target_field, .. },
+        ) => (entity.name.as_str(), target_field.as_deref()),
+        _ => return Ok(value),
+    };
+    if matches!(value, Value::Null | Value::Ref(..)) {
+        return Ok(value);
+    }
+    let shown = value.to_output_string();
+    let key_field = ctx.doc.entities.get(target).and_then(|e| match column {
+        Some(name) => e.fields.get(name),
+        None => e.key_field(),
+    });
+    let key = match key_field {
+        Some(key_field) => coerce(value, &key_field.type_expr, ctx.doc, Some(&ctx.tables))
+            .map_err(|_| field_error(&field.name, format!("{shown} is no key of {target}")))?,
+        None => value,
+    };
+    if let Some(idx) = row_index_by_key(ctx, target, column, &key) {
+        let cell = ctx.resolve_ref_cell(target, &ctx.entity_rows(target)[idx], column);
+        return Ok(Value::Ref(target.to_string(), Box::new(cell)));
+    }
+    if ctx.completed.contains(target) {
+        return Err(field_error(
+            &field.name,
+            format!("{shown} names no row of {target}"),
+        ));
+    }
+    ctx.note(format!(
+        "{}.{}: {shown} names no earlier row of {target}, using null",
+        entity.name, field.name
+    ));
+    Ok(Value::Null)
+}
+
+/// The entities and columns that the polymorphic reference `ty` can point at.
+fn polymorphic_targets<'t>(ty: &'t TypeExpr, owner: &'t str) -> Vec<(&'t str, Option<&'t str>)> {
+    let named = |target: &'t str| if target == "self" { owner } else { target };
+    match ty {
+        TypeExpr::Compound(CompoundType::Nullable(inner)) => polymorphic_targets(inner, owner),
+        TypeExpr::Compound(CompoundType::Union(parts)) => parts
+            .iter()
+            .flat_map(|part| polymorphic_targets(part, owner))
+            .collect(),
+        TypeExpr::Reference(ReferenceType::BelongsTo {
+            target,
+            target_field,
+            ..
+        }) => vec![(named(target), target_field.as_deref())],
+        TypeExpr::Reference(ReferenceType::SelfRef { target_field, .. }) => {
+            vec![(owner, target_field.as_deref())]
+        }
+        TypeExpr::Reference(ReferenceType::Polymorphic { targets }) => {
+            targets.iter().map(|target| (named(target), None)).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Turn the bare key `value` into a reference to the row of one of `targets` that has it. It is
+/// an error if there is none, or if more than one of them has such a row.
+fn refer_to_one_of(
+    targets: &[(&str, Option<&str>)],
+    value: Value,
+    field: &Field,
+    ctx: &mut GenerationContext<'_>,
+) -> Result<Value, DatjitError> {
+    let is_target = |name: &str| targets.iter().any(|(target, _)| *target == name);
+    let key = match value {
+        Value::Null => return Ok(Value::Null),
+        Value::Ref(ref target, _) if is_target(target) => return Ok(value),
+        value => value.unwrap_ref().clone(),
+    };
+    let mut found: Vec<Value> = Vec::new();
+    for &(target, column) in targets {
+        let key_field = ctx.doc.entities.get(target).and_then(|e| match column {
+            Some(name) => e.fields.get(name),
+            None => e.key_field(),
+        });
+        let Some(key_field) = key_field else {
+            continue;
+        };
+        let Ok(key) = coerce(
+            key.clone(),
+            &key_field.type_expr,
+            ctx.doc,
+            Some(&ctx.tables),
+        ) else {
+            continue;
+        };
+        if let Some(idx) = row_index_by_key(ctx, target, column, &key) {
+            let cell = ctx.resolve_ref_cell(target, &ctx.entity_rows(target)[idx], column);
+            found.push(Value::Ref(target.to_string(), Box::new(cell)));
         }
     }
-
-    // 2. Named enum variant weights (EnumVariant.weight)
-    if let Some(weights) = enum_weights {
-        if weights.len() == values.len() {
-            let idx = sample_weighted_index(weights, rng);
-            return Ok(Value::String(values[idx].clone()));
-        }
+    let shown = key.to_output_string();
+    let names = |separator: &str| {
+        let names: Vec<&str> = targets.iter().map(|(target, _)| *target).collect();
+        names.join(separator)
+    };
+    match found.len() {
+        1 => Ok(found.remove(0)),
+        0 => Err(field_error(
+            &field.name,
+            format!("{shown} names no row of {}", names(" or ")),
+        )),
+        _ => Err(field_error(
+            &field.name,
+            format!("{shown} names rows of more than one of {}", names(", ")),
+        )),
     }
-
-    // 3. Uniform selection
-    let idx = rng.gen_range(0..values.len());
-    Ok(Value::String(values[idx].clone()))
 }
 
 fn generate_reference(
@@ -866,7 +1269,7 @@ fn generate_reference(
             target_field,
             optional,
         } => {
-            if *optional && rng.gen_bool(0.15) {
+            if *optional && implicit_null(decorators, 0.15, ctx, rng) {
                 return Ok(Value::Null);
             }
             let resolved_target = if target == "self" {
@@ -893,7 +1296,7 @@ fn generate_reference(
             optional,
         } => {
             let rows = ctx.entity_rows(&entity.name);
-            if rows.is_empty() || (*optional && rng.gen_bool(0.7)) {
+            if rows.is_empty() || (*optional && implicit_null(decorators, 0.7, ctx, rng)) {
                 return Ok(Value::Null);
             }
             let idx = rng.gen_range(0..rows.len());
@@ -915,7 +1318,11 @@ fn generate_reference(
                 target.as_str()
             };
             let rows = ctx.entity_rows(resolved_target);
-            let (raw_lo, raw_hi) = count_range(decorators, 0, 4);
+            let (mut raw_lo, mut raw_hi) = count_range(decorators, 0, 4);
+            if decorators.contains(&Decorator::NotEmpty) {
+                raw_lo = raw_lo.max(1);
+                raw_hi = raw_hi.max(1);
+            }
             let hi = raw_hi.min(rows.len());
             let lo = raw_lo.min(hi);
             let n = if hi > lo { rng.gen_range(lo..=hi) } else { lo };
@@ -984,459 +1391,73 @@ fn count_range(decorators: &[Decorator], def_lo: usize, def_hi: usize) -> (usize
     (def_lo, def_hi)
 }
 
-/// Extract list length bounds from `@count` (preferred) or `@len`, defaulting to `(0, 4)`.
-fn list_count_range(decorators: &[Decorator]) -> (usize, usize) {
-    for dec in decorators {
-        if let Decorator::Count(spec) = dec {
-            return match spec {
-                CountSpec::Exact(n) => (*n, *n),
-                CountSpec::Range(lo, hi) => (*lo, (*hi).max(*lo)),
-            };
-        }
+/// An upper limit on the number of different values that `field` can be drawn with, if there is
+/// a simple one. Null does not count.
+pub(crate) fn distinct_values(field: &Field, ctx: &GenerationContext<'_>) -> Option<u128> {
+    let decorators = &field.decorators;
+    let is_open = |d: &Decorator| {
+        matches!(
+            d,
+            Decorator::Pattern(_) | Decorator::Llm { .. } | Decorator::LlmValues { .. }
+        )
+    };
+    if decorators.iter().any(is_open) {
+        return None;
     }
-    for dec in decorators {
-        if let Decorator::Len(lo, hi) = dec {
-            return (*lo, (*hi).max(*lo));
+    let ty = field.type_expr.unwrap_nullable();
+    if let TypeExpr::Compound(CompoundType::List(inner)) = ty {
+        let element = Field::new(&field.name, (**inner).clone())
+            .with_decorators(element_decorators(decorators));
+        let choices = distinct_values(&element, ctx)?;
+        let (lo, hi) = list_len(decorators);
+        if choices <= 1 {
+            return Some((hi - lo) as u128 + 1);
         }
+        let mut total = 0u128;
+        for length in lo..=hi {
+            let lists = choices.checked_pow(u32::try_from(length).ok()?)?;
+            total = total.checked_add(lists)?;
+        }
+        return Some(total);
     }
-    (0, 4)
-}
-
-/// Extract a numeric range from decorators as `(f64, f64)`, if present.
-fn extract_range_f64(decorators: &[Decorator]) -> Option<(f64, f64)> {
-    for dec in decorators {
-        if let Decorator::Range {
-            lo,
-            hi,
-            lo_exclusive,
-            hi_exclusive,
-        } = dec
-        {
-            let lo_f = match lo {
-                RangeValue::Int(n) => *n as f64,
-                RangeValue::Float(n) if n.is_finite() => *n,
-                _ => continue,
-            };
-            let hi_f = match hi {
-                RangeValue::Int(n) => *n as f64,
-                RangeValue::Float(n) if n.is_finite() => *n,
-                _ => continue,
-            };
-            let range_span = (hi_f - lo_f).abs();
-            let epsilon = if range_span > 0.0 {
-                (range_span * 1e-9).max(1e-10)
-            } else {
-                1e-10
-            };
-            let lo_f = if *lo_exclusive { lo_f + epsilon } else { lo_f };
-            let hi_f = if *hi_exclusive { hi_f - epsilon } else { hi_f };
-            return Some((lo_f, hi_f));
-        }
+    let values = decorators.iter().find_map(|d| match d {
+        Decorator::Values(values) => Some(values.len()),
+        _ => None,
+    });
+    if let Some(values) = values {
+        return Some(values as u128);
     }
-    None
-}
-
-fn generate_semantic_fallback(st: &SemanticType, rng: &mut impl Rng) -> Value {
-    let full = st.full_name();
-    match full.as_str() {
-        "person.full" => {
-            let firsts = [
-                "James", "Maria", "Chen", "Fatima", "Liam", "Sofia", "Alex", "Priya",
-            ];
-            let lasts = [
-                "Smith", "Garcia", "Wang", "Patel", "Johnson", "Kim", "Santos", "Mueller",
-            ];
-            let f = firsts[rng.gen_range(0..firsts.len())];
-            let l = lasts[rng.gen_range(0..lasts.len())];
-            Value::String(format!("{f} {l}"))
+    match ty {
+        TypeExpr::Primitive(PrimitiveType::Bool) => Some(2),
+        TypeExpr::Primitive(PrimitiveType::Int(_)) => {
+            let bounds = decorators.as_slice();
+            let interval =
+                declared_interval(&field.name, bounds, Unit::Scaled(0), ctx.clock.now()).ok()?;
+            u128::try_from(interval.hi?.checked_sub(interval.lo?)? + 1).ok()
         }
-        "person.first" => {
-            let names = [
-                "James", "Maria", "Chen", "Fatima", "Liam", "Sofia", "Alex", "Priya", "Omar",
-                "Yuki",
-            ];
-            Value::String(names[rng.gen_range(0..names.len())].into())
+        TypeExpr::Enum(EnumRef::Inline(values)) => Some(values.len() as u128),
+        TypeExpr::Enum(EnumRef::Named(name)) | TypeExpr::Named(name) => {
+            Some(ctx.doc.enums.get(name)?.variants.len() as u128)
         }
-        "person.last" => {
-            let names = [
-                "Smith", "Garcia", "Wang", "Patel", "Johnson", "Kim", "Santos", "Mueller",
-                "Nakamura", "Ali",
-            ];
-            Value::String(names[rng.gen_range(0..names.len())].into())
-        }
-        "person.username" => Value::String(format!("user{}", rng.gen_range(100..9999))),
-        "person.gender" => {
-            let genders = ["female", "male", "nonbinary"];
-            Value::String(genders[rng.gen_range(0..genders.len())].into())
-        }
-        "person.prefix" => {
-            let prefixes = ["Mr.", "Ms.", "Dr.", "Prof."];
-            Value::String(prefixes[rng.gen_range(0..prefixes.len())].into())
-        }
-        "person.dob" => {
-            let year = rng.gen_range(1950..2005);
-            let month = rng.gen_range(1..=12);
-            let day = rng.gen_range(1..=28);
-            Value::Date(format!("{year:04}-{month:02}-{day:02}"))
-        }
-        "person.age" => Value::Int(rng.gen_range(18..85)),
-        "person.bio" => Value::String(format!(
-            "Experienced professional with {}+ years in the industry.",
-            rng.gen_range(1..30)
-        )),
-        "person.avatar" | "url.avatar" => {
-            Value::String(format!("https://i.pravatar.cc/150?u={}", rng.gen_range(1..10000)))
-        }
-        "email" => {
-            let domains = ["example.com", "test.org", "mail.net", "demo.io"];
-            let user = format!("user{}", rng.gen_range(100..9999));
-            Value::String(format!("{user}@{}", domains[rng.gen_range(0..domains.len())]))
-        }
-        "phone" | "phone.mobile" | "phone.landline" => Value::String(format!(
-            "+1-555-{:03}-{:04}",
-            rng.gen_range(100..999),
-            rng.gen_range(1000..9999)
-        )),
-        "url" => Value::String(format!(
-            "https://example.com/page/{}",
-            rng.gen_range(1..10000)
-        )),
-        "url.image" => Value::String(format!(
-            "https://picsum.photos/400/300?id={}",
-            rng.gen_range(1..1000)
-        )),
-        "ipv4" => Value::String(format!(
-            "{}.{}.{}.{}",
-            rng.gen_range(1..255),
-            rng.gen_range(0..255),
-            rng.gen_range(0..255),
-            rng.gen_range(1..255)
-        )),
-        "ipv6" => {
-            let parts: Vec<String> = (0..8)
-                .map(|_| format!("{:04x}", rng.gen_range(0u16..0xFFFF)))
-                .collect();
-            Value::String(parts.join(":"))
-        }
-        "mac" => {
-            let parts: Vec<String> = (0..6)
-                .map(|_| format!("{:02X}", rng.gen_range(0u8..255)))
-                .collect();
-            Value::String(parts.join(":"))
-        }
-        "address.full" => {
-            let street_num = rng.gen_range(100..9999);
-            let streets = ["Main St", "Oak Ave", "Park Blvd", "Elm Dr", "Cedar Ln"];
-            let cities = ["Springfield", "Portland", "Austin", "Denver", "Seattle"];
-            let states = ["IL", "OR", "TX", "CO", "WA"];
-            let idx = rng.gen_range(0..cities.len());
-            Value::String(format!(
-                "{street_num} {}, {}, {} {}",
-                streets[rng.gen_range(0..streets.len())],
-                cities[idx],
-                states[idx],
-                rng.gen_range(10000..99999)
-            ))
-        }
-        "address.street" => {
-            let streets = [
-                "Main St",
-                "Oak Ave",
-                "Park Blvd",
-                "Elm Dr",
-                "Cedar Ln",
-                "Maple Way",
-            ];
-            Value::String(format!(
-                "{} {}",
-                rng.gen_range(100..9999),
-                streets[rng.gen_range(0..streets.len())]
-            ))
-        }
-        "address.city" => {
-            let cities = [
-                "Springfield",
-                "Portland",
-                "Austin",
-                "Denver",
-                "Seattle",
-                "Chicago",
-                "Miami",
-            ];
-            Value::String(cities[rng.gen_range(0..cities.len())].into())
-        }
-        "address.state" => {
-            let states = ["IL", "OR", "TX", "CO", "WA", "CA", "NY", "FL"];
-            Value::String(states[rng.gen_range(0..states.len())].into())
-        }
-        "address.zip" => Value::String(format!("{:05}", rng.gen_range(10000..99999))),
-        "address.country" => {
-            let countries = ["US", "CA", "GB", "DE", "FR", "JP", "AU"];
-            Value::String(countries[rng.gen_range(0..countries.len())].into())
-        }
-        "geo.lat" => Value::Float((rng.gen_range(-90.0f64..90.0) * 10000.0).round() / 10000.0),
-        "geo.lng" => Value::Float((rng.gen_range(-180.0f64..180.0) * 10000.0).round() / 10000.0),
-        "timezone" => {
-            let tzs = [
-                "America/New_York",
-                "America/Chicago",
-                "America/Denver",
-                "America/Los_Angeles",
-                "Europe/London",
-                "Asia/Tokyo",
-            ];
-            Value::String(tzs[rng.gen_range(0..tzs.len())].into())
-        }
-        "currency.usd" | "currency.eur" => {
-            Value::Float((rng.gen_range(1.0f64..1000.0) * 100.0).round() / 100.0)
-        }
-        "credit_card" => Value::String(format!(
-            "4111-{:04}-{:04}-{:04}",
-            rng.gen_range(1000..9999),
-            rng.gen_range(1000..9999),
-            rng.gen_range(1000..9999)
-        )),
-        "credit_card.type" => {
-            let types = ["visa", "mastercard", "amex", "discover"];
-            Value::String(types[rng.gen_range(0..types.len())].into())
-        }
-        "text.word" => {
-            let words = [
-                "ephemeral",
-                "quantum",
-                "nexus",
-                "cipher",
-                "vertex",
-                "axiom",
-                "prism",
-            ];
-            Value::String(words[rng.gen_range(0..words.len())].into())
-        }
-        "text.sentence" => Value::String("The quick brown fox jumps over the lazy dog.".into()),
-        "text.paragraph" => Value::String(
-            "Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do eiusmod tempor incididunt ut labore et dolore magna aliqua."
-                .into(),
-        ),
-        "text.slug" => {
-            let words = ["great", "new", "fast", "smart", "cool", "best"];
-            let nouns = ["post", "item", "page", "article", "product"];
-            Value::String(format!(
-                "{}-{}-{}",
-                words[rng.gen_range(0..words.len())],
-                nouns[rng.gen_range(0..nouns.len())],
-                rng.gen_range(1..999)
-            ))
-        }
-        "product.title" => {
-            let adjs = ["Wireless", "Smart", "Pro", "Ultra", "Mini", "Eco"];
-            let nouns = [
-                "Speaker",
-                "Headphones",
-                "Charger",
-                "Display",
-                "Keyboard",
-                "Camera",
-            ];
-            Value::String(format!(
-                "{} {}",
-                adjs[rng.gen_range(0..adjs.len())],
-                nouns[rng.gen_range(0..nouns.len())]
-            ))
-        }
-        "product.description" => {
-            Value::String("High-quality product designed for everyday use with premium features.".into())
-        }
-        "product.sku" | "sku" => Value::String(format!(
-            "SKU-{}{}-{:04}",
-            (b'A' + rng.gen_range(0..26)) as char,
-            (b'A' + rng.gen_range(0..26)) as char,
-            rng.gen_range(1..9999)
-        )),
-        "company.name" => {
-            let prefixes = ["Apex", "Meridian", "Nova", "Atlas", "Zenith", "Vertex"];
-            let cores = ["Tech", "Systems", "Solutions", "Digital", "Labs"];
-            Value::String(format!(
-                "{} {} Inc.",
-                prefixes[rng.gen_range(0..prefixes.len())],
-                cores[rng.gen_range(0..cores.len())]
-            ))
-        }
-        "company.industry" => {
-            let industries = [
-                "Technology",
-                "Healthcare",
-                "Finance",
-                "Manufacturing",
-                "Retail",
-            ];
-            Value::String(industries[rng.gen_range(0..industries.len())].into())
-        }
-        "company.catch_phrase" => Value::String("Innovate. Integrate. Excel.".into()),
-        "job.title" => {
-            let levels = ["Junior", "Senior", "Lead", "Staff", "Principal"];
-            let roles = [
-                "Software Engineer",
-                "Product Manager",
-                "Data Scientist",
-                "Designer",
-                "Analyst",
-            ];
-            Value::String(format!(
-                "{} {}",
-                levels[rng.gen_range(0..levels.len())],
-                roles[rng.gen_range(0..roles.len())]
-            ))
-        }
-        "job.department" => {
-            let depts = [
-                "Engineering",
-                "Product",
-                "Design",
-                "Marketing",
-                "Sales",
-                "Operations",
-            ];
-            Value::String(depts[rng.gen_range(0..depts.len())].into())
-        }
-        "color.hex" => Value::String(format!("#{:06X}", rng.gen_range(0u32..0xFFFFFF))),
-        "color.rgb" => Value::String(format!(
-            "rgb({}, {}, {})",
-            rng.gen_range(0..256),
-            rng.gen_range(0..256),
-            rng.gen_range(0..256)
-        )),
-        "color.name" => {
-            let colors = [
-                "cerulean", "crimson", "emerald", "amber", "violet", "teal", "coral",
-            ];
-            Value::String(colors[rng.gen_range(0..colors.len())].into())
-        }
-        "file.name" => {
-            let names = ["report", "document", "image", "data", "backup"];
-            let exts = ["pdf", "docx", "png", "csv", "zip"];
-            Value::String(format!(
-                "{}_{}.{}",
-                names[rng.gen_range(0..names.len())],
-                rng.gen_range(1..999),
-                exts[rng.gen_range(0..exts.len())]
-            ))
-        }
-        "file.extension" => {
-            let exts = [".pdf", ".docx", ".png", ".csv", ".zip", ".json"];
-            Value::String(exts[rng.gen_range(0..exts.len())].into())
-        }
-        "file.mime" => {
-            let mimes = [
-                "application/pdf",
-                "image/png",
-                "text/csv",
-                "application/json",
-            ];
-            Value::String(mimes[rng.gen_range(0..mimes.len())].into())
-        }
-        "slug" => Value::String(format!("item-{}", rng.gen_range(1000..9999))),
-        "code" => Value::String(format!(
-            "{}{}{}{:03}",
-            (b'A' + rng.gen_range(0..26)) as char,
-            (b'A' + rng.gen_range(0..26)) as char,
-            (b'A' + rng.gen_range(0..26)) as char,
-            rng.gen_range(1..999)
-        )),
-        "hash.md5" => {
-            let hex: String = (0..32)
-                .map(|_| format!("{:x}", rng.gen_range(0u8..16)))
-                .collect();
-            Value::String(hex)
-        }
-        "hash.sha256" => {
-            let hex: String = (0..64)
-                .map(|_| format!("{:x}", rng.gen_range(0u8..16)))
-                .collect();
-            Value::String(hex)
-        }
-        "iban" => Value::String(format!(
-            "DE{:02}{:04}{:04}{:04}{:04}{:02}",
-            rng.gen_range(10..99),
-            rng.gen_range(1000..9999),
-            rng.gen_range(1000..9999),
-            rng.gen_range(1000..9999),
-            rng.gen_range(1000..9999),
-            rng.gen_range(10..99)
-        )),
-        "swift" => Value::String("COBADEFFXXX".into()),
-        "ecommerce.order_status" => {
-            let statuses = ["pending", "processing", "shipped", "delivered", "cancelled"];
-            Value::String(statuses[rng.gen_range(0..statuses.len())].into())
-        }
-        "ecommerce.payment_method" => {
-            let methods = ["credit_card", "debit_card", "paypal", "bank_transfer"];
-            Value::String(methods[rng.gen_range(0..methods.len())].into())
-        }
-        "ecommerce.shipping_carrier" => {
-            let carriers = ["FedEx", "UPS", "USPS", "DHL"];
-            Value::String(carriers[rng.gen_range(0..carriers.len())].into())
-        }
-        "ecommerce.tracking_number" => Value::String(format!(
-            "TRK{:012}",
-            rng.gen_range(100_000_000_000u64..999_999_999_999u64)
-        )),
-        "ecommerce.return_reason" => {
-            let reasons = [
-                "defective",
-                "wrong_item",
-                "changed_mind",
-                "damaged_in_shipping",
-            ];
-            Value::String(reasons[rng.gen_range(0..reasons.len())].into())
-        }
-        "ecommerce.discount_type" => {
-            let types = [
-                "percentage",
-                "fixed_amount",
-                "free_shipping",
-                "buy_one_get_one",
-            ];
-            Value::String(types[rng.gen_range(0..types.len())].into())
-        }
-        "ecommerce.fulfillment_status" => {
-            let statuses = ["unfulfilled", "fulfilled", "partially_fulfilled", "cancelled"];
-            Value::String(statuses[rng.gen_range(0..statuses.len())].into())
-        }
-        "ecommerce.department" => {
-            let depts = ["produce", "dairy eggs", "beverages", "frozen", "snacks"];
-            Value::String(depts[rng.gen_range(0..depts.len())].into())
-        }
-        "ecommerce.aisle" => {
-            let aisles = [
-                "fresh fruits",
-                "fresh vegetables",
-                "yogurt",
-                "bread",
-                "cereal",
-            ];
-            Value::String(aisles[rng.gen_range(0..aisles.len())].into())
-        }
-        "ecommerce.product_category" => {
-            let cats = ["Electronics", "Clothing", "Home & Garden", "Sports", "Toys"];
-            Value::String(cats[rng.gen_range(0..cats.len())].into())
-        }
-        _ => Value::String(format!("{full}_{}", rng.gen_range(1..10000))),
+        _ => None,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use datjit_core::model::enum_def::EnumDef;
     use std::sync::Arc;
 
     use datjit_core::model::DdlDocument;
     use datjit_core::ports::{FixedClock, NoopWarningSink};
+    use datjit_corpus::CorpusRegistry;
 
     fn make_ctx(doc: &DdlDocument) -> GenerationContext<'_> {
         GenerationContext::new(
             doc,
             "en-US".into(),
-            None,
+            Some(Arc::new(CorpusRegistry::new("en-US"))),
             None,
             Arc::new(FixedClock::default()),
             Arc::new(NoopWarningSink),

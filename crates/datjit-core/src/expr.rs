@@ -2,31 +2,65 @@
 //! `default_chain:`, and `rules:` expressions.
 
 use crate::error::DatjitError;
-use crate::model::decorator::{BinaryOp, Expression, FieldPath, LiteralValue, UnaryOp};
+use crate::model::decorator::{BinaryOp, Decorator, Expression, FieldPath, LiteralValue, UnaryOp};
+use crate::util::MAX_NESTING_DEPTH;
+
+/// Tallest accepted AST. Left-associative chains (`1 + 1 + ...`) grow the tree without
+/// nesting in the source, so evaluation, rendering and drop need this bound as well.
+pub const MAX_EXPR_HEIGHT: usize = 256;
+
+/// Largest accepted AST, in nodes.
+pub const MAX_EXPR_NODES: usize = 20_000;
 
 /// Operator precedences (higher binds tighter).
 const PREC_NONE: u8 = 0;
 const PREC_OR: u8 = 1;
 const PREC_AND: u8 = 2;
-const PREC_EQ: u8 = 3;
-const PREC_ORD: u8 = 4;
-const PREC_IN: u8 = 5;
-const PREC_ADD: u8 = 6;
-const PREC_MUL: u8 = 7;
-const PREC_UNARY: u8 = 8;
+/// `not x`: looser than comparisons and `in`, tighter than `and`. (`!x` binds as unary.)
+const PREC_NOT: u8 = 3;
+const PREC_EQ: u8 = 4;
+const PREC_ORD: u8 = 5;
+const PREC_IN: u8 = 6;
+const PREC_ADD: u8 = 7;
+const PREC_MUL: u8 = 8;
+const PREC_UNARY: u8 = 9;
 
 /// Rewrite DSL `if X then Y` shorthand into `not (X) or (Y)`.
 /// Returns `None` if `src` is not an `if ... then ...` expression.
 pub fn normalize_if_then(src: &str) -> Option<String> {
+    let (cond, then) = split_if_then(src)?;
+    Some(format!("not ({cond}) or ({then})"))
+}
+
+/// Split `if X then Y` into `X` and `Y`.
+pub(crate) fn split_if_then(src: &str) -> Option<(&str, &str)> {
     let trimmed = src.trim();
     let rest = trimmed.strip_prefix("if ")?;
-    let idx = rest.find(" then ")?;
+    let idx = find_unquoted(rest, " then ")?;
     let cond = rest[..idx].trim();
     let then = rest[idx + " then ".len()..].trim();
     if cond.is_empty() || then.is_empty() {
         return None;
     }
-    Some(format!("not ({cond}) or ({then})"))
+    Some((cond, then))
+}
+
+/// Byte index of the first `needle` outside string literals.
+fn find_unquoted(src: &str, needle: &str) -> Option<usize> {
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (idx, ch) in src.char_indices() {
+        match quote {
+            Some(_) if escaped => escaped = false,
+            Some(_) if ch == '\\' => escaped = true,
+            Some(q) if ch == q => quote = None,
+            Some(_) => {}
+            None if ch == '"' || ch == '\'' => quote = Some(ch),
+            None if src[idx..].starts_with(needle) => return Some(idx),
+            None => {}
+        }
+    }
+    None
 }
 
 /// Normalize a rule expression string, rewriting `if X then Y` to `not (X) or (Y)`
@@ -84,6 +118,130 @@ fn collect_paths_into(expr: &Expression, out: &mut Vec<FieldPath>) {
     }
 }
 
+/// The expressions evaluated by `@derived`, `compute:` or `default_chain:`.
+pub(crate) fn decorator_expressions(decorator: &Decorator) -> Vec<&Expression> {
+    match decorator {
+        Decorator::Derived(expr) => vec![expr],
+        Decorator::Compute(branches) => branches
+            .iter()
+            .flat_map(|branch| branch.when.iter().chain([&branch.value]))
+            .collect(),
+        Decorator::DefaultChain { when, fallback, .. } => when.iter().chain(fallback).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Mutable counterpart of [`decorator_expressions`].
+pub(crate) fn decorator_expressions_mut(decorator: &mut Decorator) -> Vec<&mut Expression> {
+    match decorator {
+        Decorator::Derived(expr) => vec![expr],
+        Decorator::Compute(branches) => branches
+            .iter_mut()
+            .flat_map(|branch| branch.when.iter_mut().chain([&mut branch.value]))
+            .collect(),
+        Decorator::DefaultChain { when, fallback, .. } => when.iter_mut().chain(fallback).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Call `visit` for `expr` and every expression within it.
+pub(crate) fn visit_expressions<'e>(expr: &'e Expression, visit: &mut dyn FnMut(&'e Expression)) {
+    let mut pending = vec![expr];
+    while let Some(expr) = pending.pop() {
+        visit(expr);
+        match expr {
+            Expression::Literal(_) | Expression::FieldRef(_) => {}
+            Expression::List(items) | Expression::FunctionCall { args: items, .. } => {
+                pending.extend(items);
+            }
+            Expression::BinaryOp { left, right, .. } => pending.extend([&**left, &**right]),
+            Expression::UnaryOp { operand, .. } => pending.push(operand),
+            Expression::InList { value, list } => {
+                pending.push(value);
+                pending.extend(list);
+            }
+        }
+    }
+}
+
+/// A date written without quotes: `2024-01-31` parses as `2024 - 1 - 31`.
+pub(crate) fn find_bare_date(expr: &Expression) -> Option<String> {
+    fn difference(expr: &Expression) -> Option<(&Expression, i64)> {
+        match expr {
+            Expression::BinaryOp {
+                left,
+                op: BinaryOp::Sub,
+                right,
+            } => match **right {
+                Expression::Literal(LiteralValue::Int(n)) => Some((left, n)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+    let mut found = None;
+    visit_expressions(expr, &mut |expr| {
+        if let Some((Expression::Literal(LiteralValue::Int(year)), month, day)) = difference(expr)
+            .and_then(|(rest, day)| difference(rest).map(|(year, month)| (year, month, day)))
+        {
+            if (1000..=9999).contains(year) && (1..=12).contains(&month) && (1..=31).contains(&day)
+            {
+                found = Some(format!("{year}-{month:02}-{day:02}"));
+            }
+        }
+    });
+    found
+}
+
+/// Collect the name and argument count of every function call in `expr`.
+pub(crate) fn collect_calls(expr: &Expression) -> Vec<(&str, usize)> {
+    let mut calls = Vec::new();
+    visit_expressions(expr, &mut |expr| {
+        if let Expression::FunctionCall { name, args } = expr {
+            calls.push((name.as_str(), args.len()));
+        }
+    });
+    calls
+}
+
+/// Turn each bare word in an `in [...]` list into a string literal unless `is_field` knows
+/// it. Reports whether anything changed.
+pub(crate) fn resolve_bare_words(expr: &mut Expression, is_field: &dyn Fn(&str) -> bool) -> bool {
+    let mut changed = false;
+    match expr {
+        Expression::Literal(_) | Expression::FieldRef(_) => {}
+        Expression::List(items) | Expression::FunctionCall { args: items, .. } => {
+            for item in items {
+                changed |= resolve_bare_words(item, is_field);
+            }
+        }
+        Expression::BinaryOp { left, right, .. } => {
+            changed |= resolve_bare_words(left, is_field);
+            changed |= resolve_bare_words(right, is_field);
+        }
+        Expression::UnaryOp { operand, .. } => changed |= resolve_bare_words(operand, is_field),
+        Expression::InList { value, list } => {
+            changed |= resolve_bare_words(value, is_field);
+            for item in list {
+                let word = match &*item {
+                    Expression::FieldRef(path) => match path.segments.as_slice() {
+                        [word] if !is_field(word) => Some(word.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some(word) = word {
+                    *item = Expression::Literal(LiteralValue::String(word));
+                    changed = true;
+                } else {
+                    changed |= resolve_bare_words(item, is_field);
+                }
+            }
+        }
+    }
+    changed
+}
+
 /// Render an `Expression` AST back into a canonical, precedence-preserving string
 /// that round-trips losslessly through [`parse_expr`].
 pub fn render_expr(expr: &Expression) -> String {
@@ -91,7 +249,7 @@ pub fn render_expr(expr: &Expression) -> String {
         Expression::Literal(lit) => match lit {
             LiteralValue::String(s) => format!("\"{}\"", escape_quoted_string(s)),
             LiteralValue::Int(n) => n.to_string(),
-            LiteralValue::Float(f) => f.to_string(),
+            LiteralValue::Float(f) => render_float(*f),
             LiteralValue::Bool(b) => b.to_string(),
             LiteralValue::Null => "null".into(),
         },
@@ -128,7 +286,7 @@ pub fn render_expr(expr: &Expression) -> String {
             format!("{left_str} {op_str} {right_str}")
         }
         Expression::UnaryOp { op, operand } => {
-            let needs_parens = expr_precedence(operand) < PREC_UNARY
+            let needs_parens = expr_precedence(operand) < expr_precedence(expr)
                 || (matches!(op, UnaryOp::Neg)
                     && matches!(
                         operand.as_ref(),
@@ -151,6 +309,16 @@ pub fn render_expr(expr: &Expression) -> String {
     }
 }
 
+/// Render a float so that it parses back as a float (`2.0`, not `2`).
+pub(crate) fn render_float(f: f64) -> String {
+    let rendered = f.to_string();
+    if f.is_finite() && !rendered.contains('.') {
+        format!("{rendered}.0")
+    } else {
+        rendered
+    }
+}
+
 fn render_with_parens(expr: &Expression, parenthesize: bool) -> String {
     let rendered = render_expr(expr);
     if parenthesize {
@@ -166,7 +334,12 @@ fn expr_precedence(expr: &Expression) -> u8 {
         | Expression::FieldRef(_)
         | Expression::List(_)
         | Expression::FunctionCall { .. } => 10,
-        Expression::UnaryOp { .. } => PREC_UNARY,
+        Expression::UnaryOp {
+            op: UnaryOp::Not, ..
+        } => PREC_NOT,
+        Expression::UnaryOp {
+            op: UnaryOp::Neg, ..
+        } => PREC_UNARY,
         Expression::BinaryOp { op, .. } => binary_op_precedence(*op),
         Expression::InList { .. } => PREC_IN,
     }
@@ -208,6 +381,11 @@ struct ExprParser<'a> {
     src: &'a str,
     bytes: &'a [u8],
     pos: usize,
+    depth: usize,
+    /// Nodes built so far.
+    nodes: usize,
+    /// Height of the most recently returned node.
+    height: usize,
 }
 
 impl<'a> ExprParser<'a> {
@@ -216,10 +394,46 @@ impl<'a> ExprParser<'a> {
             src,
             bytes: src.as_bytes(),
             pos: 0,
+            depth: 0,
+            nodes: 0,
+            height: 0,
         }
     }
 
+    /// Account for a new parent node whose tallest child has height `child_height`.
+    fn grow(&mut self, child_height: usize, added_nodes: usize) -> Result<(), DatjitError> {
+        self.height = child_height + 1;
+        self.nodes += added_nodes;
+        if self.height > MAX_EXPR_HEIGHT {
+            return Err(DatjitError::parse(
+                "expr",
+                format!("expression has more than {MAX_EXPR_HEIGHT} chained or nested operations"),
+            ));
+        }
+        if self.nodes > MAX_EXPR_NODES {
+            return Err(DatjitError::parse(
+                "expr",
+                format!("expression has more than {MAX_EXPR_NODES} terms"),
+            ));
+        }
+        Ok(())
+    }
+
     fn parse_expression(&mut self, min_prec: u8) -> Result<Expression, DatjitError> {
+        self.depth += 1;
+        if self.depth > MAX_NESTING_DEPTH {
+            return Err(DatjitError::parse(
+                "expr",
+                format!("expression nested deeper than {MAX_NESTING_DEPTH} levels"),
+            ));
+        }
+        let parsed = self.parse_operators(min_prec);
+        self.depth -= 1;
+        parsed
+    }
+
+    fn parse_operators(&mut self, min_prec: u8) -> Result<Expression, DatjitError> {
+        let nodes_before = self.nodes;
         let mut left = self.parse_prefix()?;
 
         loop {
@@ -231,10 +445,18 @@ impl<'a> ExprParser<'a> {
                 break;
             }
             self.pos += width;
+            let left_height = self.height;
 
             match op {
+                InfixOp::In if !self.at_list() => {
+                    let (lo, hi) = self.parse_in_range()?;
+                    let copied = self.nodes - nodes_before;
+                    self.grow(left_height + 1, copied + 4)?;
+                    left = in_range(left, lo, hi);
+                }
                 InfixOp::In => {
                     let list = self.parse_in_list()?;
+                    self.grow(left_height.max(self.height), 1)?;
                     left = Expression::InList {
                         value: Box::new(left),
                         list,
@@ -242,6 +464,7 @@ impl<'a> ExprParser<'a> {
                 }
                 InfixOp::Binary(bin_op) => {
                     let right = self.parse_expression(prec + 1)?;
+                    self.grow(left_height.max(self.height), 1)?;
                     left = Expression::BinaryOp {
                         left: Box::new(left),
                         op: bin_op,
@@ -260,6 +483,7 @@ impl<'a> ExprParser<'a> {
             return Err(DatjitError::parse("expr", "unexpected end of input"));
         }
 
+        self.height = 0;
         let b = self.bytes[self.pos];
         match b {
             b'(' => {
@@ -275,11 +499,13 @@ impl<'a> ExprParser<'a> {
             b'[' => {
                 self.pos += 1;
                 let items = self.parse_delimited(b']')?;
+                self.grow(self.height, 1)?;
                 Ok(Expression::List(items))
             }
             b'-' => {
                 self.pos += 1;
                 let operand = self.parse_expression(PREC_UNARY)?;
+                self.grow(self.height, 1)?;
                 Ok(Expression::UnaryOp {
                     op: UnaryOp::Neg,
                     operand: Box::new(operand),
@@ -288,6 +514,7 @@ impl<'a> ExprParser<'a> {
             b'!' if self.pos + 1 >= self.bytes.len() || self.bytes[self.pos + 1] != b'=' => {
                 self.pos += 1;
                 let operand = self.parse_expression(PREC_UNARY)?;
+                self.grow(self.height, 1)?;
                 Ok(Expression::UnaryOp {
                     op: UnaryOp::Not,
                     operand: Box::new(operand),
@@ -313,13 +540,15 @@ impl<'a> ExprParser<'a> {
             self.pos += 1;
         }
         let word = &self.src[start..self.pos];
+        self.grow(0, 1)?;
 
         match word {
             "null" => return Ok(Expression::Literal(LiteralValue::Null)),
             "true" => return Ok(Expression::Literal(LiteralValue::Bool(true))),
             "false" => return Ok(Expression::Literal(LiteralValue::Bool(false))),
             "not" => {
-                let operand = self.parse_expression(PREC_UNARY)?;
+                let operand = self.parse_expression(PREC_NOT)?;
+                self.grow(self.height, 1)?;
                 return Ok(Expression::UnaryOp {
                     op: UnaryOp::Not,
                     operand: Box::new(operand),
@@ -334,6 +563,7 @@ impl<'a> ExprParser<'a> {
         if self.pos < self.bytes.len() && self.bytes[self.pos] == b'(' {
             self.pos += 1;
             let args = self.parse_delimited(b')')?;
+            self.grow(self.height, 0)?;
             return Ok(Expression::FunctionCall {
                 name: word.to_string(),
                 args,
@@ -358,7 +588,9 @@ impl<'a> ExprParser<'a> {
         Ok(Expression::FieldRef(FieldPath::new(segments)))
     }
 
+    /// Parse comma-separated expressions up to `closer`, leaving `height` at the tallest.
     fn parse_delimited(&mut self, closer: u8) -> Result<Vec<Expression>, DatjitError> {
+        self.height = 0;
         self.skip_space();
         if self.pos < self.bytes.len() && self.bytes[self.pos] == closer {
             self.pos += 1;
@@ -366,9 +598,12 @@ impl<'a> ExprParser<'a> {
         }
 
         let mut items = Vec::new();
+        let mut tallest = 0;
         loop {
             let expr = self.parse_expression(PREC_NONE)?;
             items.push(expr);
+            tallest = tallest.max(self.height);
+            self.height = tallest;
             self.skip_space();
             if self.pos >= self.bytes.len() {
                 return Err(DatjitError::parse(
@@ -396,16 +631,55 @@ impl<'a> ExprParser<'a> {
         }
     }
 
-    fn parse_in_list(&mut self) -> Result<Vec<Expression>, DatjitError> {
+    fn at_list(&mut self) -> bool {
         self.skip_space();
-        if self.pos >= self.bytes.len() || self.bytes[self.pos] != b'[' {
-            return Err(DatjitError::parse("expr", "'in' requires '[list]'"));
-        }
+        self.bytes.get(self.pos) == Some(&b'[')
+    }
+
+    fn parse_in_list(&mut self) -> Result<Vec<Expression>, DatjitError> {
         self.pos += 1;
         self.parse_delimited(b']')
     }
 
+    /// Parse the inclusive numeric range of `x in lo..hi`.
+    fn parse_in_range(&mut self) -> Result<(Expression, Expression), DatjitError> {
+        let usage = || DatjitError::parse("expr", "'in' requires '[list]' or a 'lo..hi' range");
+        let lo = self.parse_bound()?.ok_or_else(usage)?;
+        self.skip_space();
+        if !self.src[self.pos..].starts_with("..") {
+            return Err(usage());
+        }
+        self.pos += 2;
+        let hi = self.parse_bound()?.ok_or_else(usage)?;
+        if bound_value(&lo) > bound_value(&hi) {
+            return Err(DatjitError::parse(
+                "expr",
+                "'in' range lower bound exceeds upper bound",
+            ));
+        }
+        Ok((lo, hi))
+    }
+
+    fn parse_bound(&mut self) -> Result<Option<Expression>, DatjitError> {
+        self.skip_space();
+        let negative = self.bytes.get(self.pos) == Some(&b'-');
+        self.pos += usize::from(negative);
+        if !self.bytes.get(self.pos).is_some_and(u8::is_ascii_digit) {
+            return Ok(None);
+        }
+        Ok(Some(match self.parse_number()? {
+            Expression::Literal(LiteralValue::Int(n)) if negative => {
+                Expression::Literal(LiteralValue::Int(-n))
+            }
+            Expression::Literal(LiteralValue::Float(f)) if negative => {
+                Expression::Literal(LiteralValue::Float(-f))
+            }
+            other => other,
+        }))
+    }
+
     fn parse_string(&mut self, quote: u8) -> Result<Expression, DatjitError> {
+        self.grow(0, 1)?;
         self.pos += 1; // opening quote
         let start = self.pos;
         while self.pos < self.bytes.len() && self.bytes[self.pos] != quote {
@@ -424,6 +698,7 @@ impl<'a> ExprParser<'a> {
     }
 
     fn parse_number(&mut self) -> Result<Expression, DatjitError> {
+        self.grow(0, 1)?;
         let start = self.pos;
         let mut is_float = false;
         while self.pos < self.bytes.len() {
@@ -445,7 +720,11 @@ impl<'a> ExprParser<'a> {
         if is_float {
             let f: f64 = raw
                 .parse()
-                .map_err(|_| DatjitError::parse("expr", format!("invalid float literal: {raw}")))?;
+                .ok()
+                .filter(|f: &f64| f.is_finite())
+                .ok_or_else(|| {
+                    DatjitError::parse("expr", format!("invalid float literal: {raw}"))
+                })?;
             Ok(Expression::Literal(LiteralValue::Float(f)))
         } else {
             let n: i64 = raw.parse().map_err(|_| {
@@ -507,6 +786,28 @@ impl<'a> ExprParser<'a> {
     }
 }
 
+/// Desugar `value in lo..hi` to `value >= lo and value <= hi`.
+fn in_range(value: Expression, lo: Expression, hi: Expression) -> Expression {
+    let compare = |left, op, right| Expression::BinaryOp {
+        left: Box::new(left),
+        op,
+        right: Box::new(right),
+    };
+    compare(
+        compare(value.clone(), BinaryOp::Gte, lo),
+        BinaryOp::And,
+        compare(value, BinaryOp::Lte, hi),
+    )
+}
+
+fn bound_value(bound: &Expression) -> f64 {
+    match bound {
+        Expression::Literal(LiteralValue::Int(n)) => *n as f64,
+        Expression::Literal(LiteralValue::Float(f)) => *f,
+        _ => f64::NAN,
+    }
+}
+
 fn has_ident_after(s: &str, offset: usize) -> bool {
     s.as_bytes().get(offset).copied().is_some_and(is_ident_part)
 }
@@ -547,6 +848,77 @@ fn unescape(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_hostile_nesting_and_length_are_rejected() {
+        for src in [
+            "(".repeat(100_000),
+            "-".repeat(100_000),
+            "not ".repeat(100_000),
+            "[".repeat(100_000),
+            "f(".repeat(100_000),
+            format!("1{}", " + 1".repeat(100_000)),
+            format!("a{}", " in 1..2".repeat(100)),
+            format!("[{}1]", "1, ".repeat(100_000)),
+        ] {
+            assert!(parse_expr(&src).is_err());
+        }
+        assert!(parse_expr(&format!("1{}", " + 1".repeat(200))).is_ok());
+        assert!(parse_expr(&format!("x in [{}1]", "1, ".repeat(5_000))).is_ok());
+    }
+
+    #[test]
+    fn test_not_binds_looser_than_comparison() {
+        for (src, canonical) in [
+            ("not a == b", "not a == b"),
+            ("not (a == b)", "not a == b"),
+            ("not x in [1, 2]", "not x in [1, 2]"),
+            ("not a and b", "not a and b"),
+            ("not (a and b)", "not (a and b)"),
+            ("!a == b", "(not a) == b"),
+            ("-(not a)", "-(not a)"),
+        ] {
+            let ast = parse_expr(src).unwrap();
+            assert_eq!(render_expr(&ast), canonical, "{src}");
+            assert_eq!(parse_expr(canonical).unwrap(), ast, "{src}");
+        }
+        assert_eq!(
+            parse_expr("not a == b").unwrap(),
+            parse_expr("!(a == b)").unwrap()
+        );
+    }
+
+    #[test]
+    fn test_in_range_desugars_to_bounds() {
+        assert_eq!(
+            parse_expr("count(Team.leads) in 1..3").unwrap(),
+            parse_expr("count(Team.leads) >= 1 and count(Team.leads) <= 3").unwrap()
+        );
+        let mixed = parse_expr("a in -2..1.5 or b").unwrap();
+        assert_eq!(render_expr(&mixed), "a >= -2 and a <= 1.5 or b");
+        for bad in ["a in 3..1", "a in 1", "a in b..3", "a in 1.."] {
+            assert!(parse_expr(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn test_float_literals_render_as_floats() {
+        let ast = parse_expr("a / 2.0").unwrap();
+        assert_eq!(render_expr(&ast), "a / 2.0");
+        assert_ne!(
+            render_expr(&ast),
+            render_expr(&parse_expr("a / 2").unwrap())
+        );
+        assert!(parse_expr(&format!("{}.0", "9".repeat(400))).is_err());
+    }
+
+    #[test]
+    fn test_if_then_ignores_quoted_then() {
+        assert_eq!(
+            normalize_expr(r#"if a == "x then y" then b"#),
+            r#"not (a == "x then y") or (b)"#
+        );
+    }
 
     #[test]
     fn test_parse_arithmetic_precedence() {

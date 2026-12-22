@@ -18,6 +18,25 @@ use crate::state::SessionState;
 pub struct Session {
     svc: DatjitService,
     state: Arc<RwLock<SessionState>>,
+    had_errors: bool,
+}
+
+/// Writer that remembers whether a command reported a failure: anything but a warning, which
+/// commands write in one call starting with `warning: `.
+struct ErrorStream<'a> {
+    inner: &'a mut dyn Write,
+    used: bool,
+}
+
+impl Write for ErrorStream<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.used |= !buf.is_empty() && !buf.starts_with(b"warning: ");
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
 }
 
 impl Session {
@@ -26,7 +45,13 @@ impl Session {
         Self {
             svc,
             state: Arc::new(RwLock::new(SessionState::new())),
+            had_errors: false,
         }
+    }
+
+    /// Whether any scripted command, or the schema preload, has failed so far.
+    pub fn had_errors(&self) -> bool {
+        self.had_errors
     }
 
     /// Snapshot the current [`SessionState`] (useful for tests and inspection).
@@ -49,13 +74,19 @@ impl Session {
     pub fn preload_schema(&mut self, path: &Path, out: &mut dyn Write, err: &mut dyn Write) {
         let path_str = path.to_string_lossy().into_owned();
         if let Ok(mut guard) = self.state.write() {
-            load_path(&mut guard, &self.svc, &path_str, out, err);
+            let mut err = ErrorStream {
+                inner: err,
+                used: false,
+            };
+            load_path(&mut guard, &self.svc, &path_str, out, &mut err);
+            self.had_errors |= err.used;
         }
     }
 
     /// Run the REPL in non-interactive scripted mode reading lines from `reader`.
     ///
     /// Skips blank lines and `#` comments. Stops cleanly on `exit`/`quit` or EOF.
+    /// A failing command does not stop the script; see [`Self::had_errors`].
     pub fn run_scripted<R: BufRead, W: Write, E: Write>(
         &mut self,
         mut reader: R,
@@ -69,11 +100,16 @@ impl Session {
             if read == 0 {
                 return Ok(());
             }
+            let mut tracked = ErrorStream {
+                inner: err,
+                used: false,
+            };
             let outcome = if let Ok(mut guard) = self.state.write() {
-                dispatch_line(&line, &mut guard, &self.svc, out, err)
+                dispatch_line(&line, &mut guard, &self.svc, out, &mut tracked)
             } else {
                 DispatchOutcome::Exit
             };
+            self.had_errors |= tracked.used;
             out.flush()?;
             err.flush()?;
             if outcome == DispatchOutcome::Exit {
@@ -399,5 +435,106 @@ formats
             s1, s2,
             "locale override must affect corpus info entry count"
         );
+    }
+
+    fn run(sess: &mut Session, script: &str) -> (String, String) {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        sess.run_scripted(Cursor::new(script.as_bytes()), &mut out, &mut err)
+            .expect("run_scripted");
+        (
+            String::from_utf8(out).expect("utf8 stdout"),
+            String::from_utf8(err).expect("utf8 stderr"),
+        )
+    }
+
+    #[test]
+    fn had_errors_reports_failed_commands_and_preloads() {
+        let mut sess = Session::new(DatjitService::new_default());
+        run(&mut sess, "formats\n");
+        assert!(!sess.had_errors());
+        run(&mut sess, "bogus\nformats\n");
+        assert!(sess.had_errors());
+
+        let mut sess = Session::new(DatjitService::new_default());
+        sess.preload_schema(Path::new("missing.yaml"), &mut io::sink(), &mut io::sink());
+        assert!(sess.had_errors());
+    }
+
+    #[test]
+    fn quoted_paths_and_output_dash() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let schema = dir.path().join("my schema.yaml");
+        fs::write(&schema, SCHEMA_V1).expect("write schema");
+        let mut sess = Session::new(DatjitService::new_default());
+        let (out, err) = run(
+            &mut sess,
+            &format!("load \"{}\"\nset output -\ngenerate\n", schema.display()),
+        );
+        assert_eq!(err, "");
+        assert!(out.contains("output=stdout"), "{out}");
+        assert!(out.contains("{\"User\":["), "{out}");
+        assert!(!Path::new("-").exists());
+    }
+
+    #[test]
+    fn none_clears_seed_locale_and_volume() {
+        let mut sess = Session::new(DatjitService::new_default());
+        run(
+            &mut sess,
+            "set seed 1\nset locale es-ES\nset volume User=3\n",
+        );
+        let (_, err) = run(
+            &mut sess,
+            "set seed none\nset locale none\nset volume none\n",
+        );
+        assert_eq!(err, "");
+        let state = sess.state_snapshot();
+        assert!(state.seed.is_none() && state.locale.is_none() && state.volumes.is_empty());
+    }
+
+    #[test]
+    fn leftover_arguments_are_rejected() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let schema = dir.path().join("s.yaml");
+        fs::write(&schema, SCHEMA_V1).expect("write schema");
+        for command in [
+            "set seed 1 2",
+            "generate now",
+            "validate x",
+            "inspect --infer-tool",
+            "schema export json extra",
+            "schema deps dot extra",
+            "schema diff a.yaml --fromat json",
+            "help set load",
+            "quit later",
+        ] {
+            let mut sess = Session::new(DatjitService::new_default());
+            let (out, err) = run(
+                &mut sess,
+                &format!("load '{}'\n{command}\n", schema.display()),
+            );
+            assert!(!err.is_empty(), "{command} was accepted");
+            assert_eq!(out.lines().count(), 1, "{command} ran: {out}");
+        }
+    }
+
+    #[test]
+    fn unknown_volume_names_are_rejected() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let schema = dir.path().join("s.yaml");
+        fs::write(&schema, SCHEMA_V1).expect("write schema");
+        let load = format!("load '{}'\n", schema.display());
+
+        let mut sess = Session::new(DatjitService::new_default());
+        let (_, err) = run(&mut sess, &format!("{load}set volume Usr=1\n"));
+        assert!(
+            err.contains("\"Usr\"") && err.contains("available: User"),
+            "{err}"
+        );
+        assert!(sess.state_snapshot().volumes.is_empty());
+
+        let mut sess = Session::new(DatjitService::new_default());
+        let (_, err) = run(&mut sess, &format!("set volume Usr=1\n{load}generate\n"));
+        assert!(err.contains("\"Usr\""), "{err}");
     }
 }

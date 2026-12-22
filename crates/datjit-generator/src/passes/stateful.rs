@@ -1,56 +1,58 @@
-//! Entity post-pass for stateful time-series sequences (`@series`, `@walk`, `@chain`).
+//! Stateful time-series sequences (`@series`, `@walk`, `@chain`).
 //!
-//! Populates stateful fields across rows in index order from per-field substreams off
-//! `ent_rng` (`"series:{f}"`, `"walk:{f}"`, `"chain:{f}"`).
+//! Computes each stateful column for all rows of an entity, in index order, from per-field
+//! substreams off `ent_rng` (`"series:{f}"`, `"walk:{f}"`, `"chain:{f}"`). Columns are computed
+//! before the row loop, so siblings and rules read the emitted value.
 //!
 //! Determinism guarantees:
-//! - Entities without non-`@internal` stateful fields derive **zero** substreams and make
-//!   **zero** RNG draws.
+//! - Entities without stateful fields derive **zero** substreams and make **zero** RNG draws.
 //! - `@series` with `jitter == 0` makes **zero** draws.
 //! - `@walk` row 0 is `start` with **zero** draws; each subsequent row consumes exactly
 //!   1 standard normal draw.
 //! - `@chain` row 0 is `start` with **zero** draws; each subsequent row ALWAYS consumes
 //!   exactly 1 uniform `f64` draw, even when the current state is absorbing.
 
-use chrono::Duration;
+use std::collections::HashMap;
+
+use chrono::{DateTime, Duration};
 use indexmap::IndexMap;
 use rand::Rng;
 use rand_distr::StandardNormal;
 use rust_decimal::{Decimal, RoundingStrategy};
 
 use datjit_core::error::DatjitError;
-use datjit_core::model::decorator::{Decorator, RangeValue};
+use datjit_core::model::decorator::{BoundTarget, Decorator, RangeValue};
 use datjit_core::model::entity::{Entity, Field};
 use datjit_core::model::enum_def::EnumDef;
 use datjit_core::stateful::{
     chain_enum_values, is_stateful, parse_chain_config, parse_series_config, parse_walk_config,
+    ChainEdge,
 };
 use datjit_core::types::{PrimitiveType, TypeExpr};
-use datjit_core::value::Value;
+use datjit_core::value::{decimal_to_f64, Value};
 
 use crate::context::GenerationContext;
-use crate::passes::render::{apply_render_text_value, is_render_text};
-use crate::passes::{float_to_i64_saturating, format_datetime_rfc3339_utc};
+use crate::decorator_apply::apply_bounds;
+use crate::field_gen::room_for;
+use crate::interval::{declared_interval, Unit};
+use crate::passes::{float_to_i64_saturating, format_datetime_rfc3339_utc, parse_temporal_utc};
 use crate::primitive_gen::to_exact_scale;
 use crate::rng::SeededRng;
 
-/// Populate all non-`@internal` `@series`, `@walk`, and `@chain` fields on `entity`.
-///
-/// Returns `Ok(true)` if at least one stateful field was populated, `Ok(false)` otherwise
-/// (consuming zero substreams and zero RNG draws).
-pub fn apply_stateful_sequences(
+/// Compute the `count` values of every `@series`, `@walk`, and `@chain` field on `entity`,
+/// keyed by field name. Empty (with zero substreams and draws) when there are none.
+pub fn stateful_columns(
     entity: &Entity,
-    rows: &mut [IndexMap<String, Value>],
+    count: usize,
     ent_rng: &SeededRng,
-    ctx: &GenerationContext<'_>,
-) -> Result<bool, DatjitError> {
-    let mut touched = false;
+    enums: &IndexMap<String, EnumDef>,
+) -> Result<IndexMap<String, Vec<Value>>, DatjitError> {
+    let mut columns = IndexMap::new();
 
     for (fname, field) in &entity.fields {
-        if !is_stateful(field) || field.is_internal() {
+        if !is_stateful(field) {
             continue;
         }
-        touched = true;
 
         let target = StatefulFieldTarget {
             entity_name: &entity.name,
@@ -58,7 +60,7 @@ pub fn apply_stateful_sequences(
             field,
         };
         for dec in &field.decorators {
-            match dec {
+            let column = match dec {
                 Decorator::Series {
                     start,
                     interval,
@@ -70,8 +72,7 @@ pub fn apply_stateful_sequences(
                         interval,
                         jitter: jitter.as_deref(),
                     };
-                    apply_series(&target, &spec, rows, &mut sub)?;
-                    break;
+                    series_column(&target, &spec, count, &mut sub)?
                 }
                 Decorator::Walk {
                     start,
@@ -88,33 +89,70 @@ pub fn apply_stateful_sequences(
                         min: *min,
                         max: *max,
                     };
-                    apply_walk(&target, &spec, rows, &mut sub)?;
-                    break;
+                    walk_column(&target, &spec, count, &mut sub)?
                 }
                 Decorator::Chain { transitions, start } => {
                     let mut sub = ent_rng.substream(&format!("chain:{fname}"));
                     let spec = ChainSpec {
                         transitions,
                         start: start.as_deref(),
-                        enums: &ctx.doc.enums,
+                        enums,
                     };
-                    apply_chain(&target, &spec, rows, &mut sub)?;
-                    break;
+                    chain_column(&target, &spec, count, &mut sub)?
                 }
-                _ => {}
-            }
-        }
-
-        if is_render_text(field) {
-            for row in rows.iter_mut() {
-                if let Some(val) = row.get(fname).cloned() {
-                    row.insert(fname.clone(), apply_render_text_value(val, field));
-                }
-            }
+                _ => continue,
+            };
+            columns.insert(fname.clone(), column);
+            break;
         }
     }
 
-    Ok(touched)
+    Ok(columns)
+}
+
+/// Warn about the rows in which a `@series` has left the `@range` of its field.
+pub fn warn_series_range(
+    entity: &Entity,
+    columns: &IndexMap<String, Vec<Value>>,
+    ctx: &GenerationContext<'_>,
+) -> Result<(), DatjitError> {
+    for (name, column) in columns {
+        let Some(field) = entity.fields.get(name) else {
+            continue;
+        };
+        let is_series = |d: &Decorator| matches!(d, Decorator::Series { .. });
+        let range = field
+            .decorators
+            .iter()
+            .find(|d| matches!(d, Decorator::Range { .. }));
+        let Some(range) = range.filter(|_| field.decorators.iter().any(is_series)) else {
+            continue;
+        };
+        let range = declared_interval(
+            name,
+            std::slice::from_ref(range),
+            Unit::Second,
+            ctx.clock.now(),
+        )?;
+        let is_outside = |value: &&Value| {
+            let (Value::Date(text) | Value::DateTime(text)) = value else {
+                return false;
+            };
+            parse_temporal_utc(text).is_some_and(|(at, _)| {
+                let second = i128::from(at.timestamp());
+                range.clamp(second) != second
+            })
+        };
+        let outside = column.iter().filter(is_outside).count();
+        if outside > 0 {
+            ctx.warnings.warn(&format!(
+                "@series on {}.{name} leaves the @range in {outside} of {} rows",
+                entity.name,
+                column.len()
+            ));
+        }
+    }
+    Ok(())
 }
 
 struct StatefulFieldTarget<'a> {
@@ -143,12 +181,12 @@ struct ChainSpec<'a> {
     enums: &'a IndexMap<String, EnumDef>,
 }
 
-fn apply_series(
+fn series_column(
     target: &StatefulFieldTarget<'_>,
     spec: &SeriesSpec<'_>,
-    rows: &mut [IndexMap<String, Value>],
+    count: usize,
     sub: &mut impl Rng,
-) -> Result<(), DatjitError> {
+) -> Result<Vec<Value>, DatjitError> {
     let cfg = parse_series_config(spec.start, spec.interval, spec.jitter)
         .map_err(|msg| DatjitError::validation_field(target.entity_name, target.fname, msg))?;
     let date_only = matches!(
@@ -156,7 +194,8 @@ fn apply_series(
         TypeExpr::Primitive(PrimitiveType::Date)
     );
 
-    for (i, row) in rows.iter_mut().enumerate() {
+    let mut column = room_for_column(target, count)?;
+    for i in 0..count {
         let step_offset = checked_scale_duration(cfg.interval, i).ok_or_else(|| {
             DatjitError::validation_field(
                 target.entity_name,
@@ -192,32 +231,28 @@ fn apply_series(
         } else {
             Value::DateTime(format_datetime_rfc3339_utc(t))
         };
-        row.insert(target.fname.to_string(), val);
+        column.push(val);
     }
 
-    Ok(())
+    Ok(column)
 }
 
-fn apply_walk(
+fn walk_column(
     target: &StatefulFieldTarget<'_>,
     spec: &WalkSpec,
-    rows: &mut [IndexMap<String, Value>],
+    count: usize,
     sub: &mut impl Rng,
-) -> Result<(), DatjitError> {
+) -> Result<Vec<Value>, DatjitError> {
     let cfg = parse_walk_config(spec.start, spec.drift, spec.volatility, spec.min, spec.max)
         .map_err(|msg| DatjitError::validation_field(target.entity_name, target.fname, msg))?;
+    let (lo, hi) = cfg
+        .limits(&target.field.decorators)
+        .map_err(|msg| DatjitError::validation_field(target.entity_name, target.fname, msg))?;
 
-    let (lo, hi) = if cfg.min.is_none() && cfg.max.is_none() {
-        match extract_numeric_range(&target.field.decorators) {
-            Some((rlo, rhi)) => (Some(rlo), Some(rhi)),
-            None => (None, None),
-        }
-    } else {
-        (cfg.min, cfg.max)
-    };
-
+    let steps = walk_steps(target.field, lo, hi);
     let mut x = cfg.start;
-    for (i, row) in rows.iter_mut().enumerate() {
+    let mut column = room_for_column(target, count)?;
+    for i in 0..count {
         if i > 0 {
             let n: f64 = sub.sample(StandardNormal);
             let next = x + cfg.drift + cfg.volatility * n;
@@ -235,20 +270,46 @@ fn apply_walk(
                 }
             }
         }
-        row.insert(
-            target.fname.to_string(),
-            format_walk_value(&target.field.type_expr, x),
-        );
+        let value = format_walk_value(&target.field.type_expr, x, lo, hi);
+        column.push(match &steps {
+            // The bounds are numbers, so the time does not matter.
+            Some(steps) => apply_bounds(value, steps, None, DateTime::UNIX_EPOCH)?,
+            None => value,
+        });
     }
 
-    Ok(())
+    Ok(column)
 }
 
-fn format_walk_value(ty: &TypeExpr, x: f64) -> Value {
+/// A field with the limits of the walk and the `@multiple_of` of `field`, if it has one.
+fn walk_steps(field: &Field, lo: Option<f64>, hi: Option<f64>) -> Option<Field> {
+    let is_step = |d: &&Decorator| matches!(d, Decorator::MultipleOf(_));
+    let step = field.decorators.iter().find(is_step)?.clone();
+    let limit = |limit: f64| BoundTarget::Literal(RangeValue::Float(limit));
+    let min = lo.map(|lo| Decorator::Min {
+        value: limit(lo),
+        exclusive: false,
+    });
+    let max = hi.map(|hi| Decorator::Max {
+        value: limit(hi),
+        exclusive: false,
+    });
+    let decorators = min.into_iter().chain(max).chain([step]).collect();
+    Some(Field::new(&field.name, field.type_expr.clone()).with_decorators(decorators))
+}
+
+/// Round `x` to the declared type, inwards where rounding to nearest would leave `[lo, hi]`.
+fn format_walk_value(ty: &TypeExpr, x: f64, lo: Option<f64>, hi: Option<f64>) -> Value {
+    let above = |rounded: f64| hi.is_some_and(|hi| x <= hi && rounded > hi);
+    let below = |rounded: f64| lo.is_some_and(|lo| x >= lo && rounded < lo);
     match ty {
         TypeExpr::Primitive(PrimitiveType::Int(_)) => {
             // Rust f64::round is half-away-from-zero
-            Value::Int(float_to_i64_saturating(x.round()))
+            Value::Int(float_to_i64_saturating(match x.round() {
+                r if above(r) => x.floor(),
+                r if below(r) => x.ceil(),
+                r => r,
+            }))
         }
         TypeExpr::Primitive(PrimitiveType::Decimal(_, scale)) => {
             let dp = u32::from(*scale).min(28);
@@ -264,26 +325,56 @@ fn format_walk_value(ty: &TypeExpr, x: f64) -> Value {
             } else {
                 Decimal::from_f64_retain(x).unwrap_or_else(saturate)
             };
-            let rounded = d.round_dp_with_strategy(dp, RoundingStrategy::MidpointAwayFromZero);
+            let nearest = d.round_dp_with_strategy(dp, RoundingStrategy::MidpointAwayFromZero);
+            let rounded = match decimal_to_f64(nearest) {
+                r if above(r) => d.round_dp_with_strategy(dp, RoundingStrategy::ToNegativeInfinity),
+                r if below(r) => d.round_dp_with_strategy(dp, RoundingStrategy::ToPositiveInfinity),
+                _ => nearest,
+            };
             Value::Decimal(to_exact_scale(rounded, dp))
         }
         _ => {
-            let rounded = (x * 100.0).round() / 100.0;
+            let rounded = match (x * 100.0).round() / 100.0 {
+                r if above(r) => (x * 100.0).floor() / 100.0,
+                r if below(r) => (x * 100.0).ceil() / 100.0,
+                r => r,
+            };
             Value::Float(if rounded == 0.0 { 0.0 } else { rounded })
         }
     }
 }
 
-fn apply_chain(
+fn room_for_column(
+    target: &StatefulFieldTarget<'_>,
+    count: usize,
+) -> Result<Vec<Value>, DatjitError> {
+    room_for(count).map_err(|e| DatjitError::validation_field(target.entity_name, target.fname, e))
+}
+
+fn chain_column(
     target: &StatefulFieldTarget<'_>,
     spec: &ChainSpec<'_>,
-    rows: &mut [IndexMap<String, Value>],
+    count: usize,
     sub: &mut impl Rng,
-) -> Result<(), DatjitError> {
+) -> Result<Vec<Value>, DatjitError> {
     let cfg = parse_chain_config(spec.transitions, spec.start)
         .map_err(|msg| DatjitError::validation_field(target.entity_name, target.fname, msg))?;
 
-    let mut state = match cfg.start {
+    // Per state, its edges with the sums of their probabilities up to and including each.
+    let edges: HashMap<&str, (&[ChainEdge], Vec<f64>)> = cfg
+        .transitions
+        .iter()
+        .map(|(state, edges)| {
+            let mut sum = 0.0;
+            let sums = edges.iter().map(|edge| {
+                sum += edge.prob;
+                sum
+            });
+            (state.as_str(), (edges.as_slice(), sums.collect()))
+        })
+        .collect();
+
+    let mut state = match cfg.start.clone() {
         Some(s) => s,
         None => {
             let variants = chain_enum_values(target.field, spec.enums).ok_or_else(|| {
@@ -303,50 +394,22 @@ fn apply_chain(
         }
     };
 
-    for (i, row) in rows.iter_mut().enumerate() {
+    let mut column = room_for_column(target, count)?;
+    for i in 0..count {
         if i > 0 {
             // ALWAYS draw 1 uniform f64 even when the current state is absorbing.
             let u: f64 = sub.gen::<f64>();
-            if let Some(edges) = cfg.transitions.get(&state) {
-                if !edges.is_empty() {
-                    let mut acc = 0.0;
-                    let mut next = edges[edges.len() - 1].to.as_str();
-                    for edge in edges {
-                        acc += edge.prob;
-                        if u < acc {
-                            next = edge.to.as_str();
-                            break;
-                        }
-                    }
-                    state = next.to_string();
+            if let Some((edges, sums)) = edges.get(state.as_str()) {
+                let taken = sums.partition_point(|&sum| sum <= u);
+                if let Some(edge) = edges.get(taken).or(edges.last()) {
+                    state = edge.to.clone();
                 }
             }
         }
-        row.insert(target.fname.to_string(), Value::String(state.clone()));
+        column.push(Value::String(state.clone()));
     }
 
-    Ok(())
-}
-
-fn extract_numeric_range(decorators: &[Decorator]) -> Option<(f64, f64)> {
-    for dec in decorators {
-        if let Decorator::Range { lo, hi, .. } = dec {
-            let lo_f = range_val_f64(lo)?;
-            let hi_f = range_val_f64(hi)?;
-            if lo_f.is_finite() && hi_f.is_finite() && lo_f <= hi_f {
-                return Some((lo_f, hi_f));
-            }
-        }
-    }
-    None
-}
-
-fn range_val_f64(rv: &RangeValue) -> Option<f64> {
-    match rv {
-        RangeValue::Int(n) => Some(*n as f64),
-        RangeValue::Float(f) => Some(*f),
-        _ => None,
-    }
+    Ok(column)
 }
 
 /// Checked `dur * factor` avoiding signed nanosecond overflow.
@@ -389,7 +452,29 @@ mod tests {
     use datjit_core::ports::{FixedClock, NoopWarningSink};
     use datjit_core::types::{EnumRef, PrimitiveType, TypeExpr};
 
+    use crate::context::GenerationContext;
+    use crate::passes::render::apply_render_text_value;
+
     use super::*;
+
+    fn apply_stateful_sequences(
+        entity: &Entity,
+        rows: &mut [IndexMap<String, Value>],
+        ent_rng: &SeededRng,
+        ctx: &GenerationContext<'_>,
+    ) -> Result<bool, DatjitError> {
+        let columns = stateful_columns(entity, rows.len(), ent_rng, &ctx.doc.enums)?;
+        let touched = !columns.is_empty();
+        for (fname, column) in columns {
+            for (row, val) in rows.iter_mut().zip(column) {
+                row.insert(
+                    fname.clone(),
+                    apply_render_text_value(val, &entity.fields[&fname]),
+                );
+            }
+        }
+        Ok(touched)
+    }
 
     fn make_ctx(doc: &DdlDocument) -> GenerationContext<'_> {
         GenerationContext::new(
@@ -560,7 +645,6 @@ mod tests {
             }
         }
         let mut crng = CountingRng(SeededRng::new(1), 0);
-        let mut rows2: Vec<IndexMap<String, Value>> = (0..5).map(|_| IndexMap::new()).collect();
         let chain_target = StatefulFieldTarget {
             entity_name: "Ticket",
             fname: "status",
@@ -571,7 +655,7 @@ mod tests {
             start: Some("done"), // immediately absorbing
             enums: &doc.enums,
         };
-        apply_chain(&chain_target, &chain_spec, &mut rows2, &mut crng).unwrap();
+        chain_column(&chain_target, &chain_spec, 5, &mut crng).unwrap();
         assert_eq!(
             crng.1, 4,
             "must consume 1 draw for each row i > 0 even when absorbing"
@@ -602,7 +686,6 @@ mod tests {
 
         // @series with jitter=0 consumes 0 draws across all rows
         let series_field = Field::new("day", TypeExpr::Primitive(PrimitiveType::Date));
-        let mut s_rows: Vec<IndexMap<String, Value>> = (0..5).map(|_| IndexMap::new()).collect();
         let mut s_rng = CountingRng(SeededRng::new(1), 0);
         let series_target = StatefulFieldTarget {
             entity_name: "M",
@@ -614,12 +697,11 @@ mod tests {
             interval: "1d",
             jitter: None,
         };
-        apply_series(&series_target, &series_spec, &mut s_rows, &mut s_rng).unwrap();
+        series_column(&series_target, &series_spec, 5, &mut s_rng).unwrap();
         assert_eq!(s_rng.1, 0, "@series with jitter=0 must consume 0 draws");
 
         // @walk single row (row 0 only) consumes 0 draws
         let walk_field = Field::new("px", TypeExpr::Primitive(PrimitiveType::Decimal(38, 30)));
-        let mut w_rows: Vec<IndexMap<String, Value>> = vec![IndexMap::new()];
         let mut w_rng = CountingRng(SeededRng::new(1), 0);
         let walk_target = StatefulFieldTarget {
             entity_name: "M",
@@ -633,25 +715,25 @@ mod tests {
             min: None,
             max: None,
         };
-        apply_walk(&walk_target, &walk_spec, &mut w_rows, &mut w_rng).unwrap();
+        walk_column(&walk_target, &walk_spec, 1, &mut w_rng).unwrap();
         assert_eq!(w_rng.1, 0, "@walk row 0 must consume 0 draws");
 
         // Decimal overflow saturates by sign (Decimal::MAX / Decimal::MIN) and scale > 28 never panics
         let dec30 = TypeExpr::Primitive(PrimitiveType::Decimal(38, 30));
         assert_eq!(
-            format_walk_value(&dec30, 1e35),
+            format_walk_value(&dec30, 1e35, None, None),
             Value::Decimal(Decimal::MAX)
         );
         assert_eq!(
-            format_walk_value(&dec30, -1e35),
+            format_walk_value(&dec30, -1e35, None, None),
             Value::Decimal(Decimal::MIN)
         );
         assert_eq!(
-            format_walk_value(&dec30, f64::INFINITY),
+            format_walk_value(&dec30, f64::INFINITY, None, None),
             Value::Decimal(Decimal::MAX)
         );
         assert_eq!(
-            format_walk_value(&dec30, f64::NEG_INFINITY),
+            format_walk_value(&dec30, f64::NEG_INFINITY, None, None),
             Value::Decimal(Decimal::MIN)
         );
 
@@ -696,5 +778,29 @@ mod tests {
         assert_eq!(rows[1]["ts"], Value::String("2026-01-01T01:00:00Z".into()));
         assert_eq!(rows[0]["val"], Value::String("10".into()));
         assert_eq!(rows[1]["val"], Value::String("15".into()));
+    }
+
+    #[test]
+    fn test_walk_rounds_inwards_at_its_bounds() {
+        let int = TypeExpr::Primitive(PrimitiveType::Int(None));
+        let float = TypeExpr::Primitive(PrimitiveType::Float(None));
+        let dec = TypeExpr::Primitive(PrimitiveType::Decimal(10, 1));
+        let (lo, hi) = (Some(-10.55), Some(10.55));
+
+        assert_eq!(format_walk_value(&int, 10.55, lo, hi), Value::Int(10));
+        assert_eq!(format_walk_value(&int, -10.55, lo, hi), Value::Int(-10));
+        assert_eq!(format_walk_value(&int, 9.5, lo, hi), Value::Int(10));
+        assert_eq!(
+            format_walk_value(&dec, 10.55, lo, hi),
+            Value::Decimal(Decimal::new(105, 1))
+        );
+        assert_eq!(
+            format_walk_value(&dec, -10.55, lo, hi),
+            Value::Decimal(Decimal::new(-105, 1))
+        );
+        assert_eq!(
+            format_walk_value(&float, 0.999, None, Some(0.999)),
+            Value::Float(0.99)
+        );
     }
 }

@@ -7,11 +7,11 @@ use serde_json::value::RawValue;
 
 /// JSON-RPC 2.0 Parse error (malformed JSON or oversized line).
 pub const CODE_PARSE: i32 = -32700;
-/// JSON-RPC 2.0 Invalid Request (batch arrays, wrong `jsonrpc` version, non-object envelope).
+/// JSON-RPC 2.0 Invalid Request (unsupported batch, wrong `jsonrpc` version, bad envelope).
 pub const CODE_INVALID_REQUEST: i32 = -32600;
-/// JSON-RPC 2.0 Method not found (unknown RPC method or unknown MCP tool).
+/// JSON-RPC 2.0 Method not found (unknown RPC method).
 pub const CODE_METHOD_NOT_FOUND: i32 = -32601;
-/// JSON-RPC 2.0 Invalid params (malformed method params or non-object tool arguments).
+/// JSON-RPC 2.0 Invalid params (malformed params, non-object tool arguments, or unknown tool).
 pub const CODE_INVALID_PARAMS: i32 = -32602;
 /// JSON-RPC 2.0 Internal error.
 pub const CODE_INTERNAL: i32 = -32603;

@@ -1,21 +1,22 @@
 //! Formal verification of transactional snapshot/restore rollback, bounded `@unique`
 //! retries, and `@strict` row-retry transactions across multi-row generation.
 //!
-//! Models `crates/datjit-generator/src/context.rs` (`snapshot_entity_unique`,
-//! `restore_entity_unique`, `snapshot_entity_counters`, `restore_entity_counters`,
-//! `check_and_insert_unique`, `next_counter`) and `crates/datjit-generator/src/engine.rs`
-//! (`MAX_UNIQUE_ATTEMPTS = 100`, `MAX_RULE_RETRIES = 10`, row commit loop).
+//! Models `crates/datjit-generator/src/context.rs` (`begin_attempt`, `rollback_attempt`,
+//! `snapshot_entity_counters`, `restore_entity_counters`, `check_and_insert_unique`,
+//! `next_counter`) and `crates/datjit-generator/src/engine.rs`
+//! (`MAX_UNIQUE_ATTEMPTS = 20_000`, `MAX_ROW_RETRIES = 1000`, row commit loop).
 //!
 //! Proven properties:
-//! 1. **Snapshot/restore round-trip & frame isolation**: snapshotting entity `e`'s unique
-//!    sets and counters, mutating `e`, and restoring recovers `e`'s exact pre-snapshot state
-//!    while leaving every other entity `e' != e` bit-for-bit untouched.
-//! 2. **Bounded `@unique` retry loop (`MAX_UNIQUE_ATTEMPTS = 100`)**:
+//! 1. **Undo-log rollback & frame isolation**: replaying an undo log of any length backwards
+//!    recovers entity `e`'s exact unique sets from before the attempt (`rollback_attempt`), and
+//!    restoring the counter snapshot recovers its counters, while every other entity
+//!    `e' != e` is bit-for-bit untouched.
+//! 2. **Bounded `@unique` retry loop (`MAX_UNIQUE_ATTEMPTS = 20_000`)**:
 //!    - `None` (SQL `NULL`) is exempt from uniqueness collisions with **0 state mutations**.
 //!    - Non-null success inserts a value strictly absent before the call, preserving
 //!      duplicate-free unique sets.
 //!    - Exhaustion after `MAX_UNIQUE_ATTEMPTS + 1` collisions returns `Err` with **0 mutations**.
-//! 3. **Bounded `@strict` row retry transaction (`MAX_RULE_RETRIES = 10`)**:
+//! 3. **Bounded `@strict` row retry transaction (`MAX_ROW_RETRIES = 1000`)**:
 //!    - Failed attempts roll back BOTH `unique_sets` and `counters` for entity `e` with
 //!      **zero ghost unique leakage** and **zero counter drift**.
 //!    - Committed rows advance `seq` by exact `+1` (regardless of how many attempts rolled back)
@@ -23,13 +24,22 @@
 //! 4. **Multi-row entity theorem (`generate_entity_rows`)**:
 //!    - Across `N` committed rows, ALL non-null `@unique` values are **pairwise distinct**,
 //!      AND `seq` counters have **zero gaps** (`rows[i].seq_val == i + 1` for all `0 <= i < N`).
+//!
+//! Scope: `rule_ok` stands for the whole verdict on an attempt (rules, `unique(...)` keys and
+//! `@unique` on final values); its own insertions go through the same undo log. An attempt may
+//! draw the whole row or, after `MAX_WHOLE_ROWS` attempts, only the fields that the violated rule
+//! reads (`repair.rs`), and may be preceded by a check of those fields alone; each of them is
+//! rolled back like any other attempt, but which fields are drawn is not modelled. The counters
+//! include those of `{seq}` patterns inside types. The smaller budgets used with a live LLM
+//! follow the same loops. The work limit (`work.rs`), which can end any loop earlier with an
+//! error, is not modelled.
 
 use vstd::prelude::*;
 
 verus! {
 
-pub const MAX_RULE_RETRIES: usize = 10;
-pub const MAX_UNIQUE_ATTEMPTS: usize = 100;
+pub const MAX_ROW_RETRIES: usize = 1000;
+pub const MAX_UNIQUE_ATTEMPTS: usize = 20_000;
 
 /// Executable per-run generation state indexed by `[entity][field]`.
 pub struct EngineState {
@@ -37,9 +47,11 @@ pub struct EngineState {
     pub counters: Vec<Vec<u64>>,
 }
 
-/// Snapshot of a single entity's per-field unique sets.
-pub struct UniqueSnapshot {
-    pub fields: Vec<Vec<u64>>,
+/// One value the current attempt added to unique set `f` (`context.rs::UniqueInsertion`;
+/// the entity is fixed within an attempt).
+pub struct UniqueInsertion {
+    pub f: usize,
+    pub v: u64,
 }
 
 /// Snapshot of a single entity's per-field counters.
@@ -153,64 +165,176 @@ fn contains_u64(s: &Vec<u64>, v: u64) -> (found: bool)
     false
 }
 
-/// Capture a snapshot of entity `e`'s unique sets (`context.rs::snapshot_entity_unique`).
-pub fn snapshot_entity_unique(
-    st: &EngineState,
-    e: usize,
-    Ghost(num_entities): Ghost<nat>,
-    Ghost(num_fields): Ghost<nat>,
-) -> (snap: UniqueSnapshot)
-    requires
-        state_wf(st, num_entities, num_fields),
-        e < num_entities,
-    ensures
-        snap.fields@.len() == num_fields,
-        forall|f: int| 0 <= f < num_fields ==> snap.fields@[f]@ == u_view(st, e as int, f),
-{
-    let ent = &st.unique_sets[e];
-    let mut fields: Vec<Vec<u64>> = Vec::new();
-    let mut f: usize = 0;
-    while f < ent.len()
-        invariant
-            0 <= f <= ent@.len(),
-            ent == &st.unique_sets@[e as int],
-            ent@.len() == num_fields,
-            fields@.len() == f,
-            forall|k: int| 0 <= k < f ==> fields@[k]@ == u_view(st, e as int, k),
-        decreases ent@.len() - f,
-    {
-        let cloned = clone_vec_u64(&ent[f]);
-        fields.push(cloned);
-        proof {
-            assert(fields@[f as int]@ == ent@[f as int]@);
-            assert(ent@[f as int]@ == u_view(st, e as int, f as int));
-        }
-        f = f + 1;
-    }
-    UniqueSnapshot { fields }
+/// Entity `e`'s unique sets as one sequence per field.
+pub open spec fn ent_view(st: &EngineState, e: int, num_fields: nat) -> Seq<Seq<u64>> {
+    Seq::new(num_fields, |f: int| u_view(st, e, f))
 }
 
-/// Restore entity `e`'s unique sets from `snap` (`context.rs::restore_entity_unique`).
-///
-/// Proves exact restoration of `e` AND frame isolation (all `e' != e` and all counters untouched).
-pub fn restore_entity_unique(
+/// The unique sets obtained by performing the insertions in `log`, in order, on `base`.
+pub open spec fn replay(base: Seq<Seq<u64>>, log: Seq<UniqueInsertion>) -> Seq<Seq<u64>>
+    decreases log.len(),
+{
+    if log.len() == 0 {
+        base
+    } else {
+        let prev = replay(base, log.drop_last());
+        let last = log.last();
+        prev.update(last.f as int, prev[last.f as int].push(last.v))
+    }
+}
+
+/// Every logged insertion targets an existing field.
+pub open spec fn log_wf(log: Seq<UniqueInsertion>, num_fields: nat) -> bool {
+    forall|i: int| 0 <= i < log.len() ==> (#[trigger] log[i]).f < num_fields
+}
+
+/// Logging nothing, or one more insertion, extends `replay` by exactly that insertion.
+proof fn lemma_replay_step(base: Seq<Seq<u64>>, before: Seq<UniqueInsertion>, after: Seq<UniqueInsertion>)
+    ensures
+        before.len() == 0 ==> replay(base, before) == base,
+        after.len() == before.len() + 1 && after.drop_last() =~= before ==>
+            replay(base, after) == replay(base, before).update(
+                after.last().f as int,
+                replay(base, before)[after.last().f as int].push(after.last().v),
+            ),
+{
+    if after.len() == before.len() + 1 && after.drop_last() =~= before {
+        assert(after.drop_last() == before);
+    }
+}
+
+proof fn lemma_replay_len(base: Seq<Seq<u64>>, log: Seq<UniqueInsertion>)
+    ensures
+        replay(base, log).len() == base.len(),
+    decreases log.len(),
+{
+    if log.len() > 0 {
+        lemma_replay_len(base, log.drop_last());
+    }
+}
+
+/// Modelling device: replace one nested set of the executable state.
+fn set_unique_field(
     st: &mut EngineState,
     e: usize,
-    snap: UniqueSnapshot,
+    f: usize,
+    set_f: Vec<u64>,
     Ghost(num_entities): Ghost<nat>,
     Ghost(num_fields): Ghost<nat>,
 )
     requires
         state_wf(old(st), num_entities, num_fields),
         e < num_entities,
-        snap.fields@.len() == num_fields,
+        f < num_fields,
     ensures
         state_wf(final(st), num_entities, num_fields),
-        forall|f: int| 0 <= f < num_fields ==> u_view(final(st), e as int, f) == snap.fields@[f]@,
+        u_view(final(st), e as int, f as int) == set_f@,
+        forall|f2: int| 0 <= f2 < num_fields && f2 != f as int ==>
+            u_view(final(st), e as int, f2) == u_view(old(st), e as int, f2),
         entity_counters_eq(old(st), final(st), e as int, num_fields),
         other_entities_unchanged(old(st), final(st), e as int, num_entities, num_fields),
 {
-    st.unique_sets.set(e, snap.fields);
+    let ent = &st.unique_sets[e];
+    let mut fields: Vec<Vec<u64>> = Vec::new();
+    let mut k: usize = 0;
+    while k < ent.len()
+        invariant
+            0 <= k <= ent@.len(),
+            ent == &st.unique_sets@[e as int],
+            ent@.len() == num_fields,
+            fields@.len() == k,
+            forall|j: int| 0 <= j < k ==> fields@[j]@ == u_view(st, e as int, j),
+        decreases ent@.len() - k,
+    {
+        let cloned = clone_vec_u64(&ent[k]);
+        fields.push(cloned);
+        proof {
+            assert(fields@[k as int]@ == ent@[k as int]@);
+            assert(ent@[k as int]@ == u_view(st, e as int, k as int));
+        }
+        k = k + 1;
+    }
+    fields.set(f, set_f);
+    st.unique_sets.set(e, fields);
+}
+
+/// Undo every insertion of the current attempt, newest first (`context.rs::rollback_attempt`).
+///
+/// The code removes each logged value from a `HashSet`. In this ordered model the value logged
+/// last is the last element of its set, so removing it is a pop.
+///
+/// Proves that the sets return to `base` for a log of ANY length, and frame isolation (all
+/// `e' != e` and all counters untouched).
+pub fn rollback_attempt(
+    st: &mut EngineState,
+    e: usize,
+    log: Vec<UniqueInsertion>,
+    Ghost(base): Ghost<Seq<Seq<u64>>>,
+    Ghost(num_entities): Ghost<nat>,
+    Ghost(num_fields): Ghost<nat>,
+)
+    requires
+        state_wf(old(st), num_entities, num_fields),
+        e < num_entities,
+        base.len() == num_fields,
+        log_wf(log@, num_fields),
+        ent_view(old(st), e as int, num_fields) =~= replay(base, log@),
+    ensures
+        state_wf(final(st), num_entities, num_fields),
+        ent_view(final(st), e as int, num_fields) =~= base,
+        forall|f: int| 0 <= f < num_fields ==> u_view(final(st), e as int, f) == base[f],
+        entity_counters_eq(old(st), final(st), e as int, num_fields),
+        other_entities_unchanged(old(st), final(st), e as int, num_entities, num_fields),
+{
+    let mut log = log;
+    while log.len() > 0
+        invariant
+            state_wf(st, num_entities, num_fields),
+            e < num_entities,
+            base.len() == num_fields,
+            log_wf(log@, num_fields),
+            ent_view(st, e as int, num_fields) =~= replay(base, log@),
+            entity_counters_eq(old(st), st, e as int, num_fields),
+            other_entities_unchanged(old(st), st, e as int, num_entities, num_fields),
+        decreases log@.len(),
+    {
+        let ghost before = log@;
+        let ghost view_before = ent_view(st, e as int, num_fields);
+        let ghost prev = replay(base, before.drop_last());
+        proof {
+            lemma_replay_len(base, before.drop_last());
+            assert(before[before.len() - 1].f < num_fields);
+        }
+        let Some(last) = log.pop() else {
+            return;
+        };
+        let f = last.f;
+        proof {
+            assert(log@ =~= before.drop_last());
+            assert(view_before[f as int] == prev[f as int].push(last.v));
+            assert(view_before[f as int] == u_view(st, e as int, f as int));
+        }
+        let mut set_f = clone_vec_u64(&st.unique_sets[e][f]);
+        let _ = set_f.pop();
+        proof {
+            assert(set_f@ =~= prev[f as int]);
+        }
+        set_unique_field(st, e, f, set_f, Ghost(num_entities), Ghost(num_fields));
+        proof {
+            assert forall|k: int| 0 <= k < num_fields implies
+                ent_view(st, e as int, num_fields)[k] == prev[k]
+            by {
+                if k != f as int {
+                    assert(view_before[k] == prev[k]);
+                }
+            };
+        }
+    }
+    proof {
+        assert forall|f: int| 0 <= f < num_fields implies u_view(st, e as int, f) == base[f] by {
+            assert(ent_view(st, e as int, num_fields)[f] == u_view(st, e as int, f));
+        };
+    }
 }
 
 /// Capture a snapshot of entity `e`'s counters (`context.rs::snapshot_entity_counters`).
@@ -254,10 +378,10 @@ pub fn restore_entity_counters(
     st.counters.set(e, snap.fields);
 }
 
-/// Snapshot/restore round-trip executable check: snapshotting entity `e`, incrementing a counter
-/// and inserting a unique value on `e`, and restoring recovers `e`'s exact original state while
-/// keeping every other entity `e' != e` completely untouched.
-pub fn verify_snapshot_restore_roundtrip(
+/// Rollback round-trip executable check: incrementing a counter and inserting a unique value on
+/// `e`, then rolling both back, recovers `e`'s exact original state while keeping every other
+/// entity `e' != e` completely untouched.
+pub fn verify_rollback_roundtrip(
     st: &mut EngineState,
     e: usize,
     f: usize,
@@ -276,11 +400,23 @@ pub fn verify_snapshot_restore_roundtrip(
         entity_counters_eq(old(st), final(st), e as int, num_fields),
         other_entities_unchanged(old(st), final(st), e as int, num_entities, num_fields),
 {
-    let u_snap = snapshot_entity_unique(st, e, Ghost(num_entities), Ghost(num_fields));
+    let mut log: Vec<UniqueInsertion> = Vec::new();
+    let ghost base = ent_view(st, e as int, num_fields);
     let c_snap = snapshot_entity_counters(st, e, Ghost(num_entities), Ghost(num_fields));
     let _ = next_counter(st, e, f, Ghost(num_entities), Ghost(num_fields));
-    let _ = check_and_insert_unique(st, e, f, Some(probe), Ghost(num_entities), Ghost(num_fields));
-    restore_entity_unique(st, e, u_snap, Ghost(num_entities), Ghost(num_fields));
+    let _ = check_and_insert_unique(st, e, f, Some(probe), &mut log, Ghost(num_entities), Ghost(num_fields));
+    proof {
+        lemma_replay_step(base, Seq::<UniqueInsertion>::empty(), log@);
+        assert(ent_view(st, e as int, num_fields) =~= replay(base, log@));
+    }
+    rollback_attempt(st, e, log, Ghost(base), Ghost(num_entities), Ghost(num_fields));
+    proof {
+        assert forall|k: int| 0 <= k < num_fields implies
+            u_view(st, e as int, k) == u_view(old(st), e as int, k)
+        by {
+            assert(ent_view(st, e as int, num_fields)[k] == base[k]);
+        };
+    }
     restore_entity_counters(st, e, c_snap, Ghost(num_entities), Ghost(num_fields));
 }
 
@@ -324,6 +460,7 @@ pub fn check_and_insert_unique(
     e: usize,
     f: usize,
     value: Option<u64>,
+    log: &mut Vec<UniqueInsertion>,
     Ghost(num_entities): Ghost<nat>,
     Ghost(num_fields): Ghost<nat>,
 ) -> (inserted: bool)
@@ -333,6 +470,11 @@ pub fn check_and_insert_unique(
         f < num_fields,
     ensures
         state_wf(final(st), num_entities, num_fields),
+        final(log)@ == (if inserted && value.is_some() {
+            old(log)@.push(UniqueInsertion { f, v: value.unwrap() })
+        } else {
+            old(log)@
+        }),
         entity_counters_eq(old(st), final(st), e as int, num_fields),
         other_entities_unchanged(old(st), final(st), e as int, num_entities, num_fields),
         forall|f2: int| 0 <= f2 < num_fields && f2 != f as int ==>
@@ -360,12 +502,11 @@ pub fn check_and_insert_unique(
         return false;
     }
 
-    let mut snap = snapshot_entity_unique(st, e, Ghost(num_entities), Ghost(num_fields));
-    let mut set_f = clone_vec_u64(&snap.fields[f]);
+    let mut set_f = clone_vec_u64(&st.unique_sets[e][f]);
     let ghost old_set = set_f@;
     set_f.push(v);
-    snap.fields.set(f, set_f);
-    restore_entity_unique(st, e, snap, Ghost(num_entities), Ghost(num_fields));
+    set_unique_field(st, e, f, set_f, Ghost(num_entities), Ghost(num_fields));
+    log.push(UniqueInsertion { f, v });
 
     proof {
         assert(u_view(st, e as int, f as int) =~= old_set.push(v));
@@ -376,7 +517,7 @@ pub fn check_and_insert_unique(
     true
 }
 
-/// Bounded `@unique` retry loop mirroring `engine.rs:391-408` (`MAX_UNIQUE_ATTEMPTS = 100`).
+/// Bounded `@unique` retry loop mirroring `engine.rs::generate_row` (`MAX_UNIQUE_ATTEMPTS = 20_000`).
 ///
 /// Proves:
 /// 1. Terminates in at most `MAX_UNIQUE_ATTEMPTS + 1` attempts.
@@ -390,6 +531,7 @@ pub fn generate_unique_field_bounded(
     e: usize,
     f: usize,
     candidates: &Vec<Option<u64>>,
+    log: &mut Vec<UniqueInsertion>,
     Ghost(num_entities): Ghost<nat>,
     Ghost(num_fields): Ghost<nat>,
 ) -> (res: Result<Option<u64>, usize>)
@@ -411,9 +553,11 @@ pub fn generate_unique_field_bounded(
         match res {
             Ok(None) => {
                 u_view(final(st), e as int, f as int) == u_view(old(st), e as int, f as int)
+                && final(log)@ == old(log)@
             },
             Ok(Some(v)) => {
                 !seq_has(u_view(old(st), e as int, f as int), v)
+                && final(log)@ == old(log)@.push(UniqueInsertion { f, v })
                 && u_view(final(st), e as int, f as int) == u_view(old(st), e as int, f as int).push(v)
                 && seq_has(u_view(final(st), e as int, f as int), v)
                 && (seq_no_dups(u_view(old(st), e as int, f as int))
@@ -421,6 +565,7 @@ pub fn generate_unique_field_bounded(
             },
             Err(attempts) => {
                 attempts == MAX_UNIQUE_ATTEMPTS + 1
+                && final(log)@ == old(log)@
                 && u_view(final(st), e as int, f as int) == u_view(old(st), e as int, f as int)
                 && (forall|k: int| 0 <= k <= MAX_UNIQUE_ATTEMPTS ==>
                     candidates@[k].is_some()
@@ -437,6 +582,7 @@ pub fn generate_unique_field_bounded(
             e < num_entities,
             f < num_fields,
             candidates@.len() == MAX_UNIQUE_ATTEMPTS + 1,
+            log@ == old(log)@,
             entity_unique_eq(old(st), st, e as int, num_fields),
             entity_counters_eq(old(st), st, e as int, num_fields),
             other_entities_unchanged(old(st), st, e as int, num_entities, num_fields),
@@ -446,7 +592,7 @@ pub fn generate_unique_field_bounded(
         decreases (MAX_UNIQUE_ATTEMPTS + 1) - attempt,
     {
         let cand = candidates[attempt];
-        if check_and_insert_unique(st, e, f, cand, Ghost(num_entities), Ghost(num_fields)) {
+        if check_and_insert_unique(st, e, f, cand, log, Ghost(num_entities), Ghost(num_fields)) {
             return Ok(cand);
         }
         attempt = attempt + 1;
@@ -465,12 +611,12 @@ pub open spec fn attempt_unique_exhausted(att: &RowAttempt, used: Seq<u64>) -> b
 /// Predicate stating a row's attempt schedule legitimately failed against unique set `used`:
 /// either every attempt's `@strict` rule failed or some attempt exhausted all unique retries.
 pub open spec fn row_schedule_failed(attempts: Seq<RowAttempt>, used: Seq<u64>) -> bool {
-    (forall|a: int| 0 <= a <= MAX_RULE_RETRIES ==> !(#[trigger] attempts[a]).rule_ok)
-    || (exists|a: int| 0 <= a <= MAX_RULE_RETRIES
+    (forall|a: int| 0 <= a <= MAX_ROW_RETRIES ==> !(#[trigger] attempts[a]).rule_ok)
+    || (exists|a: int| 0 <= a <= MAX_ROW_RETRIES
         && attempt_unique_exhausted(#[trigger] &attempts[a], used))
 }
 
-/// Bounded `@strict` row-retry transaction mirroring `engine.rs:213-236` (`MAX_RULE_RETRIES = 10`).
+/// Bounded `@strict` row-retry transaction mirroring the row loop in `engine.rs` (`MAX_ROW_RETRIES = 1000`).
 ///
 /// Each attempt snapshots entity `e`'s unique sets and counters, increments `seq_f`, runs
 /// `generate_unique_field_bounded` on `unique_f`, and evaluates `rule_ok`:
@@ -500,15 +646,15 @@ pub fn try_commit_row(
         unique_f < num_fields,
         seq_f < num_fields,
         c_view(old(st), e as int, seq_f as int) < u64::MAX,
-        attempts@.len() == MAX_RULE_RETRIES + 1,
-        forall|a: int| 0 <= a <= MAX_RULE_RETRIES ==>
+        attempts@.len() == MAX_ROW_RETRIES + 1,
+        forall|a: int| 0 <= a <= MAX_ROW_RETRIES ==>
             (#[trigger] attempts@[a]).unique_cands@.len() == MAX_UNIQUE_ATTEMPTS + 1,
     ensures
         state_wf(final(st), num_entities, num_fields),
         other_entities_unchanged(old(st), final(st), e as int, num_entities, num_fields),
         match res {
             Ok(row) => {
-                (exists|a: int| 0 <= a <= MAX_RULE_RETRIES && (#[trigger] attempts@[a]).rule_ok)
+                (exists|a: int| 0 <= a <= MAX_ROW_RETRIES && (#[trigger] attempts@[a]).rule_ok)
                 && row.seq_val == c_view(old(st), e as int, seq_f as int) + 1
                 && c_view(final(st), e as int, seq_f as int) == row.seq_val
                 && (forall|f2: int| 0 <= f2 < num_fields && f2 != seq_f as int ==>
@@ -531,8 +677,8 @@ pub fn try_commit_row(
                 entity_unique_eq(old(st), final(st), e as int, num_fields)
                 && entity_counters_eq(old(st), final(st), e as int, num_fields)
                 && (
-                    (forall|a: int| 0 <= a <= MAX_RULE_RETRIES ==> !(#[trigger] attempts@[a]).rule_ok)
-                    || (exists|a: int| 0 <= a <= MAX_RULE_RETRIES
+                    (forall|a: int| 0 <= a <= MAX_ROW_RETRIES ==> !(#[trigger] attempts@[a]).rule_ok)
+                    || (exists|a: int| 0 <= a <= MAX_ROW_RETRIES
                         && attempt_unique_exhausted(
                             #[trigger] &attempts@[a],
                             u_view(old(st), e as int, unique_f as int),
@@ -543,24 +689,32 @@ pub fn try_commit_row(
 {
     let mut attempt: usize = 0;
 
-    while attempt <= MAX_RULE_RETRIES
+    while attempt <= MAX_ROW_RETRIES
         invariant
-            0 <= attempt <= MAX_RULE_RETRIES + 1,
+            0 <= attempt <= MAX_ROW_RETRIES + 1,
             state_wf(st, num_entities, num_fields),
             e < num_entities,
             unique_f < num_fields,
             seq_f < num_fields,
             c_view(old(st), e as int, seq_f as int) < u64::MAX,
-            attempts@.len() == MAX_RULE_RETRIES + 1,
-            forall|a: int| 0 <= a <= MAX_RULE_RETRIES ==>
+            attempts@.len() == MAX_ROW_RETRIES + 1,
+            forall|a: int| 0 <= a <= MAX_ROW_RETRIES ==>
                 (#[trigger] attempts@[a]).unique_cands@.len() == MAX_UNIQUE_ATTEMPTS + 1,
             forall|a: int| 0 <= a < attempt ==> !(#[trigger] attempts@[a]).rule_ok,
             entity_unique_eq(old(st), st, e as int, num_fields),
             entity_counters_eq(old(st), st, e as int, num_fields),
             other_entities_unchanged(old(st), st, e as int, num_entities, num_fields),
-        decreases (MAX_RULE_RETRIES + 1) - attempt,
+        decreases (MAX_ROW_RETRIES + 1) - attempt,
     {
-        let u_snap = snapshot_entity_unique(st, e, Ghost(num_entities), Ghost(num_fields));
+        let mut log: Vec<UniqueInsertion> = Vec::new();
+        let ghost base = ent_view(st, e as int, num_fields);
+        proof {
+            assert forall|f: int| 0 <= f < num_fields implies
+                #[trigger] base[f] == u_view(old(st), e as int, f)
+            by {
+                assert(u_view(old(st), e as int, f) == u_view(st, e as int, f));
+            };
+        }
         let c_snap = snapshot_entity_counters(st, e, Ghost(num_entities), Ghost(num_fields));
 
         let seq_val = next_counter(st, e, seq_f, Ghost(num_entities), Ghost(num_fields));
@@ -569,9 +723,15 @@ pub fn try_commit_row(
             e,
             unique_f,
             &attempts[attempt].unique_cands,
+            &mut log,
             Ghost(num_entities),
             Ghost(num_fields),
         );
+
+        proof {
+            lemma_replay_step(base, Seq::<UniqueInsertion>::empty(), log@);
+            assert(ent_view(st, e as int, num_fields) =~= replay(base, log@));
+        }
 
         match u_res {
             Err(_) => {
@@ -581,7 +741,14 @@ pub fn try_commit_row(
                         u_view(old(st), e as int, unique_f as int),
                     ));
                 }
-                restore_entity_unique(st, e, u_snap, Ghost(num_entities), Ghost(num_fields));
+                rollback_attempt(st, e, log, Ghost(base), Ghost(num_entities), Ghost(num_fields));
+                proof {
+                    assert forall|f: int| 0 <= f < num_fields implies
+                        u_view(old(st), e as int, f) == u_view(st, e as int, f)
+                    by {
+                        assert(base[f] == u_view(old(st), e as int, f));
+                    };
+                }
                 restore_entity_counters(st, e, c_snap, Ghost(num_entities), Ghost(num_fields));
                 return Err(());
             },
@@ -592,7 +759,14 @@ pub fn try_commit_row(
                     }
                     return Ok(CommittedRow { seq_val, unique_val });
                 } else {
-                    restore_entity_unique(st, e, u_snap, Ghost(num_entities), Ghost(num_fields));
+                    rollback_attempt(st, e, log, Ghost(base), Ghost(num_entities), Ghost(num_fields));
+                    proof {
+                        assert forall|f: int| 0 <= f < num_fields implies
+                            u_view(old(st), e as int, f) == u_view(st, e as int, f)
+                        by {
+                            assert(base[f] == u_view(old(st), e as int, f));
+                        };
+                    }
                     restore_entity_counters(st, e, c_snap, Ghost(num_entities), Ghost(num_fields));
                 }
             },
@@ -612,8 +786,8 @@ pub open spec fn committed_rows_unique(rows: Seq<CommittedRow>) -> bool {
             ==> rows[i].unique_val != rows[j].unique_val
 }
 
-/// Multi-row entity generation theorem (`engine.rs:209-243`):
-/// across `N = schedules.len()` committed rows (each allowing up to `MAX_RULE_RETRIES`
+/// Multi-row entity generation theorem (row loop in `engine.rs`):
+/// across `N = schedules.len()` committed rows (each allowing up to `MAX_ROW_RETRIES`
 /// `@strict` rollbacks and `MAX_UNIQUE_ATTEMPTS` `@unique` retries):
 /// 1. **Pairwise distinct non-null `@unique` values**: `committed_rows_unique(rows@)`.
 /// 2. **Zero counter gaps**: `rows@[i].seq_val == i + 1` for every `0 <= i < N`, and
@@ -637,8 +811,8 @@ pub fn generate_entity_rows(
         u_view(old(st), e as int, unique_f as int).len() == 0,
         schedules@.len() < u64::MAX as nat,
         forall|r: int| 0 <= r < schedules@.len() ==>
-            (#[trigger] schedules@[r])@.len() == MAX_RULE_RETRIES + 1
-            && (forall|a: int| 0 <= a <= MAX_RULE_RETRIES ==>
+            (#[trigger] schedules@[r])@.len() == MAX_ROW_RETRIES + 1
+            && (forall|a: int| 0 <= a <= MAX_ROW_RETRIES ==>
                 (#[trigger] schedules@[r]@[a]).unique_cands@.len() == MAX_UNIQUE_ATTEMPTS + 1),
     ensures
         state_wf(final(st), num_entities, num_fields),
@@ -673,8 +847,8 @@ pub fn generate_entity_rows(
             seq_f < num_fields,
             schedules@.len() < u64::MAX as nat,
             forall|idx: int| 0 <= idx < schedules@.len() ==>
-                (#[trigger] schedules@[idx])@.len() == MAX_RULE_RETRIES + 1
-                && (forall|a: int| 0 <= a <= MAX_RULE_RETRIES ==>
+                (#[trigger] schedules@[idx])@.len() == MAX_ROW_RETRIES + 1
+                && (forall|a: int| 0 <= a <= MAX_ROW_RETRIES ==>
                     (#[trigger] schedules@[idx]@[a]).unique_cands@.len() == MAX_UNIQUE_ATTEMPTS + 1),
             other_entities_unchanged(old(st), st, e as int, num_entities, num_fields),
             rows@.len() == r,

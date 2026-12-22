@@ -3,11 +3,13 @@
 
 use std::collections::HashSet;
 
-use chrono::{DateTime, Duration, NaiveDate, Utc};
+use chrono::{DateTime, Duration, Utc};
 use indexmap::{IndexMap, IndexSet};
 
 use crate::error::DatjitError;
-use crate::model::{DdlDocument, Decorator, EnumDef, Field};
+use crate::literals::{check_literal_bounds, outside};
+use crate::model::{DdlDocument, Decorator, EnumDef, Field, RangeValue};
+use crate::temporal::{parse_temporal_utc, Limits};
 use crate::types::{EnumRef, PrimitiveType, TypeExpr};
 
 /// Parsed configuration for `@series(start=..., interval=..., jitter=...)`.
@@ -56,20 +58,37 @@ pub fn is_stateful(field: &Field) -> bool {
     })
 }
 
-/// Parse a `@series` start timestamp: `YYYY-MM-DD` (midnight UTC) or RFC3339.
+/// Parse a `@series` start timestamp: see [`parse_temporal_utc`].
 pub fn parse_stateful_time(raw: &str) -> Result<DateTime<Utc>, String> {
     let s = strip_quotes(raw.trim());
     if s.is_empty() {
         return Err("missing timestamp".to_string());
     }
-    if let Ok(date) = NaiveDate::parse_from_str(s, "%Y-%m-%d") {
-        if let Some(naive_dt) = date.and_hms_opt(0, 0, 0) {
-            return Ok(naive_dt.and_utc());
-        }
+    parse_temporal_utc(s)
+        .map(|(at, _)| at)
+        .ok_or_else(|| format!("not a date or ISO 8601 date-time: {s}"))
+}
+
+/// Parse the span of `@within`: a duration that is not negative, as accepted by
+/// [`parse_stateful_duration`], or whole weeks or 365-day years (`2w`, `1y`).
+pub fn parse_within_duration(raw: &str) -> Result<Duration, String> {
+    let s = strip_quotes(raw.trim());
+    let whole_days = [('w', 7i64), ('y', 365)]
+        .into_iter()
+        .find_map(|(unit, days)| Some((s.strip_suffix(unit)?, days)));
+    let span = match whole_days {
+        Some((count, days)) => count
+            .trim()
+            .parse::<i64>()
+            .ok()
+            .and_then(|count| Duration::try_days(count.checked_mul(days)?))
+            .ok_or_else(|| format!("not a duration: {s}"))?,
+        None => parse_stateful_duration(s)?,
+    };
+    if span < Duration::zero() {
+        return Err(format!("duration must not be negative: {s}"));
     }
-    DateTime::parse_from_rfc3339(s)
-        .map(|dt| dt.with_timezone(&Utc))
-        .map_err(|_| format!("not an RFC3339 or YYYY-MM-DD timestamp: {s}"))
+    Ok(span)
 }
 
 /// Parse a Go-style duration (`"90s"`, `"1h30m"`, `"500ms"`, `"-5s"`) or an
@@ -247,6 +266,39 @@ pub fn parse_walk_config(
         min,
         max,
     })
+}
+
+impl WalkConfig {
+    /// The limits of the walk: its own `min` and `max`, within the `@range` of the field. Fails
+    /// if `start` is outside.
+    pub fn limits(&self, decorators: &[Decorator]) -> Result<(Option<f64>, Option<f64>), String> {
+        let number = |value: &RangeValue| match value {
+            RangeValue::Int(n) => Some(*n as f64),
+            RangeValue::Float(f) => Some(*f),
+            _ => None,
+        };
+        let (mut lo, mut hi) = (self.min, self.max);
+        for decorator in decorators {
+            if let Decorator::Range {
+                lo: from, hi: to, ..
+            } = decorator
+            {
+                let (from, to) = (number(from), number(to));
+                lo = lo.map_or(from, |lo| Some(from.map_or(lo, |from| from.max(lo))));
+                hi = hi.map_or(to, |hi| Some(to.map_or(hi, |to| to.min(hi))));
+            }
+        }
+        let start = self.start;
+        if lo.is_some_and(|lo| start < lo) || hi.is_some_and(|hi| start > hi) {
+            let limit = |limit: Option<f64>| limit.map_or(String::new(), |limit| limit.to_string());
+            return Err(format!(
+                "@walk: start {start} is outside {}..{}",
+                limit(lo),
+                limit(hi)
+            ));
+        }
+        Ok((lo, hi))
+    }
 }
 
 /// Parse and normalize a `@chain` transition table (`"from>to:prob, ..."`).
@@ -449,6 +501,16 @@ fn check_stateful_field(
             ));
         }
         parse_series_config(start, interval, jitter)
+            .and_then(|_| {
+                let limits = Limits::of(field);
+                match limits.as_ref().and_then(|limits| limits.excluding(start)) {
+                    Some(limit) => Err(format!(
+                        "@series: start {start} {}",
+                        outside(limit.name, limit.bound)
+                    )),
+                    None => Ok(()),
+                }
+            })
             .map_err(|msg| DatjitError::validation_field(ename, fname, msg))?;
     } else if let Some((start, drift, volatility, min, max)) = walk_dec {
         if !matches!(
@@ -464,6 +526,11 @@ fn check_stateful_field(
             ));
         }
         parse_walk_config(start, drift, volatility, min, max)
+            .and_then(|cfg| {
+                cfg.limits(&field.decorators)?;
+                check_literal_bounds(field, &RangeValue::Float(cfg.start))
+                    .map_err(|e| format!("@walk: start {} {e}", cfg.start))
+            })
             .map_err(|msg| DatjitError::validation_field(ename, fname, msg))?;
     } else if let Some((transitions, start)) = chain_dec {
         let variants = chain_enum_values(field, enums).ok_or_else(|| {

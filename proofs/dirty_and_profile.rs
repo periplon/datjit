@@ -11,8 +11,8 @@
 //!    and monotonicity in `numer`.
 //! 2. **Dirty safety exemption soundness**: under entity/global dirty configuration
 //!    (`!field_override`), every exempt field (`@primary`, `@auto`, `@internal`,
-//!    reference, or synthetic discriminator) is guaranteed non-corruptible (`rate == 0`).
-//!    Moreover, `@internal` is ALWAYS exempt even with a field-level override,
+//!    reference, synthetic discriminator, or column that references hold values of) is guaranteed non-corruptible (`rate == 0`).
+//!    Moreover, `@internal` and referenced columns are ALWAYS exempt even with a field-level override,
 //!    `dirty_duplicate_exempt` excludes both `dirty_exempt` and `@unique` fields, and
 //!    `filter_dirty_kinds` drops `Duplicate` always and `Null` whenever `drop_unique_unsafe`
 //!    holds (`@unique` under entity/global config).
@@ -21,10 +21,10 @@
 //!      `res.rows[k] == if roll_bps[k] < rate_bps { corrupted[k] } else { rows[k] }`,
 //!      with zero draws and byte-for-byte identity at `rate_bps == 0`.
 //!    - `apply_dirty_unique_rollback` proves pairwise uniqueness of all non-null values is
-//!      preserved across corruption + collision rollback (`dirty.rs:302-311`).
+//!      preserved across corruption + collision rollback (`dirty.rs::apply_dirty`).
 //! 4. **Profile eligibility & fixed-draw substitution** (`passes/profile.rs`):
 //!    - `profile_eligible` rejects fields carrying any exclusion flag (`primary`, `auto`,
-//!      `unique`, `pattern`, `derived`, `compute`, `default_chain`, `profile_realistic`,
+//!      `unique`, `pattern`, `values`, `derived`, `compute`, `default_chain`, `profile_realistic`,
 //!      `has_reference`, `stateful`, `in_coherence`, or `is_discriminator`).
 //!    - `apply_profile_substitution` consumes **0 RNG draws** and returns `original`
 //!      unchanged when `profile == ProfileKind::Realistic`, `!profile_eligible(flags)`,
@@ -111,6 +111,8 @@ pub struct FieldDirtyMeta {
     pub is_internal: bool,
     pub is_reference: bool,
     pub is_discriminator: bool,
+    /// References hold values of it (`keys.rs::referenced_columns`).
+    pub is_referenced: bool,
     pub is_unique: bool,
     pub has_field_override: bool,
     /// Rate in basis points `0..=10_000` (0 = disabled, 10_000 = 100%).
@@ -118,12 +120,14 @@ pub struct FieldDirtyMeta {
     pub entity_rate_bps: u32,
 }
 
-/// Static safety exemption predicate mirroring `dirty.rs::dirty_exempt`.
+/// Static safety exemption predicate mirroring `dirty.rs::dirty_exempt` and the referenced
+/// columns that `build_dirty_plan` leaves alone.
 pub open spec fn is_exempt(f: FieldDirtyMeta) -> bool {
-    f.is_primary || f.is_auto || f.is_internal || f.is_reference || f.is_discriminator
+    f.is_primary || f.is_auto || f.is_internal || f.is_reference || f.is_discriminator || f.is_referenced
 }
 
-/// Duplicate-row copy exemption predicate mirroring `dirty.rs:189` (`dirty_exempt(field) || field.is_unique()`).
+/// Duplicate-row copy exemption predicate mirroring `dirty.rs::build_dirty_plan`
+/// (exempt fields and `@unique` fields).
 pub open spec fn is_duplicate_exempt(f: FieldDirtyMeta) -> bool {
     is_exempt(f) || f.is_unique
 }
@@ -135,7 +139,7 @@ pub fn dirty_duplicate_exempt(f: FieldDirtyMeta) -> (exempt: bool)
         is_exempt(f) ==> exempt,
         f.is_unique ==> exempt,
 {
-    f.is_primary || f.is_auto || f.is_internal || f.is_reference || f.is_discriminator || f.is_unique
+    f.is_primary || f.is_auto || f.is_internal || f.is_reference || f.is_discriminator || f.is_referenced || f.is_unique
 }
 
 /// Dirty corruption operators mirroring `dirty.rs::DirtyKind`.
@@ -152,11 +156,11 @@ pub enum DirtyKind {
 /// Type classes relevant to `dirty.rs::dirty_type_allows`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum DirtyTypeClass {
-    /// String, Semantic, or Enum types.
+    /// Enums and primitive or semantic types that hold text.
     StringLike,
-    /// Date, DateTime, or Time types.
+    /// Primitive or semantic types that hold a date, a date-time or a time.
     Temporal,
-    /// Primitive numeric/bool/bytes/uuid or Reference types.
+    /// Other primitive and semantic types, and references.
     NumericOrRef,
     /// Compound / named types (unknown statically).
     Other,
@@ -315,7 +319,7 @@ pub fn filter_dirty_kinds(
 
 /// Specification of resolved dirty rate in basis points (`0..=10_000`).
 pub open spec fn resolved_rate_spec(f: FieldDirtyMeta) -> u32 {
-    if f.is_internal {
+    if f.is_internal || f.is_referenced {
         0u32
     } else if f.has_field_override {
         if f.field_rate_bps > 10_000u32 { 10_000u32 } else { f.field_rate_bps }
@@ -336,12 +340,13 @@ pub fn resolve_dirty_rate_bps(f: FieldDirtyMeta) -> (rate: u32)
     ensures
         rate == resolved_rate_spec(f),
         rate <= 10_000u32,
-        // `@internal` is ALWAYS non-corruptible, even with an explicit field override:
-        f.is_internal ==> (rate == 0 && !corruptible(f)),
+        // `@internal` and referenced columns are ALWAYS non-corruptible, even with an explicit
+        // field override:
+        (f.is_internal || f.is_referenced) ==> (rate == 0 && !corruptible(f)),
         // Safety exemption theorem: without a field override, exempt fields are NEVER corruptible:
         (!f.has_field_override && is_exempt(f)) ==> (rate == 0 && !corruptible(f)),
 {
-    if f.is_internal {
+    if f.is_internal || f.is_referenced {
         0
     } else if f.has_field_override {
         if f.field_rate_bps > 10_000 { 10_000 } else { f.field_rate_bps }
@@ -478,7 +483,7 @@ fn contains_u64(s: &Vec<u64>, v: u64) -> (found: bool)
     false
 }
 
-/// Verified `@unique` collision-rollback dirty pass mirroring `dirty.rs:295-312`.
+/// Verified `@unique` collision-rollback dirty pass mirroring `dirty.rs::apply_dirty`.
 ///
 /// Given a column `rows` whose non-null values are pairwise distinct and all tracked in
 /// `used` (`ctx.unique_sets[(entity, field)]`), attempts to apply `corrupted[i]` whenever
@@ -650,6 +655,7 @@ pub struct ProfileFieldFlags {
     pub auto: bool,
     pub unique: bool,
     pub pattern: bool,
+    pub values: bool,
     pub derived: bool,
     pub compute: bool,
     pub default_chain: bool,
@@ -666,6 +672,7 @@ pub open spec fn profile_eligible_spec(f: ProfileFieldFlags) -> bool {
     && !f.auto
     && !f.unique
     && !f.pattern
+    && !f.values
     && !f.derived
     && !f.compute
     && !f.default_chain
@@ -680,7 +687,7 @@ pub open spec fn profile_eligible_spec(f: ProfileFieldFlags) -> bool {
 pub fn profile_eligible(f: ProfileFieldFlags) -> (ok: bool)
     ensures
         ok == profile_eligible_spec(f),
-        (f.primary || f.auto || f.unique || f.pattern || f.derived || f.compute
+        (f.primary || f.auto || f.unique || f.pattern || f.values || f.derived || f.compute
             || f.default_chain || f.profile_realistic || f.has_reference
             || f.stateful || f.in_coherence || f.is_discriminator) ==> !ok,
 {
@@ -693,7 +700,7 @@ pub fn profile_eligible(f: ProfileFieldFlags) -> (ok: bool)
     if f.primary || f.auto || f.unique {
         return false;
     }
-    if f.pattern || f.profile_realistic || f.stateful || f.has_reference || f.in_coherence {
+    if f.pattern || f.values || f.profile_realistic || f.stateful || f.has_reference || f.in_coherence {
         return false;
     }
     true

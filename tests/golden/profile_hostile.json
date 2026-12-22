@@ -2,7 +2,7 @@
   "Account": [
     {
       "id": "cfae1465-2361-4d55-934f-554243da2e8e",
-      "owner": "Jack Rodriguez",
+      "owner": "Jack",
       "contact_email": "jack.rodriguez@demo.co",
       "display_name": "Heather Baker",
       "note": "Robert'); DROP TABLE x;--",
@@ -24,7 +24,7 @@
     },
     {
       "id": "918fe9fb-b28e-4c2b-ae8d-d590fa4ee9f6",
-      "owner": "Sandra Hill",
+      "owner": "Sandra",
       "contact_email": "sandra.hill@acme.io",
       "display_name": "Laura Yang",
       "note": "Widget log policy widget log",
@@ -47,7 +47,7 @@
     },
     {
       "id": "db1b92c0-5b50-4502-ac70-c9180c2f9cba",
-      "owner": "Jack Thomas",
+      "owner": "Jack",
       "contact_email": "jack.thomas@demo.co",
       "display_name": "line\nbreak",
       "note": "embedded \"double\" quotes",
@@ -69,7 +69,7 @@
     },
     {
       "id": "de772cfe-9407-4b86-90fa-af513c4d7618",
-      "owner": "Samantha Harris",
+      "owner": "Samantha",
       "contact_email": "samantha.harris@mail.example.org",
       "display_name": "x",
       "note": "tab\tseparated",
@@ -91,7 +91,7 @@
     },
     {
       "id": "8bd70080-fbae-47d0-9843-dfc4c3af3fd9",
-      "owner": "Matthew Davis",
+      "owner": "Matthew",
       "contact_email": "matthew.davis@workmail.net",
       "display_name": "Kevin Allen",
       "note": "comma,separated,value",
@@ -114,7 +114,7 @@
     },
     {
       "id": "d601273a-569d-4ae9-8350-93d67df3de85",
-      "owner": "Christine Garcia",
+      "owner": "Christine",
       "contact_email": "christine.garcia@acme.io",
       "display_name": "Steven White",
       "note": "semi;colons; everywhere",
@@ -134,7 +134,7 @@
     },
     {
       "id": "e1ebb0e0-0b37-42f7-8771-bf43e0f0c064",
-      "owner": "Frank Nelson",
+      "owner": "Frank",
       "contact_email": "frank.nelson@mail.example.org",
       "display_name": "line\nbreak",
       "note": "Display asset public value",
@@ -156,7 +156,7 @@
     },
     {
       "id": "84c47379-2ac4-4a2d-bce7-7b8f824114df",
-      "owner": "Ryan Smith",
+      "owner": "Ryan",
       "contact_email": "ryan.smith@demo.co",
       "display_name": "Gary Perez",
       "note": "héllo wörld",

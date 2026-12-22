@@ -6,7 +6,8 @@ use datjit_core::ports::generator::GeneratedDataSet;
 use datjit_core::ports::{OutputWriter, WriteOptions};
 
 use crate::encode::{
-    resolve_entity_order, resolve_field_order, OrderedJsonDataset, OrderedJsonRows,
+    option_or_builder, resolve_entity_order, resolve_field_order, OrderedJsonDataset,
+    OrderedJsonRows,
 };
 
 pub struct JsonWriter {
@@ -45,6 +46,7 @@ impl OutputWriter for JsonWriter {
         opts: &WriteOptions,
     ) -> Result<(), DatjitError> {
         let order = resolve_entity_order(data, doc, opts.entity_filter.as_deref())?;
+        let pretty = option_or_builder(opts.pretty, WriteOptions::default().pretty, self.pretty);
 
         let output =
             if opts.standalone_entity {
@@ -59,7 +61,7 @@ impl OutputWriter for JsonWriter {
                     columns,
                     rows: &entity_data.rows,
                 };
-                serialize_json(&payload, opts.pretty)?
+                serialize_json(&payload, pretty)?
             } else {
                 let mut entities = Vec::with_capacity(order.len());
                 for entity_name in order {
@@ -75,7 +77,7 @@ impl OutputWriter for JsonWriter {
                     }
                 }
                 let payload = OrderedJsonDataset { entities };
-                serialize_json(&payload, opts.pretty)?
+                serialize_json(&payload, pretty)?
             };
 
         dest.write_all(output.as_bytes())
@@ -117,7 +119,7 @@ fn serialize_json<T: serde::Serialize>(value: &T, pretty: bool) -> Result<String
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::encode::value_to_json;
+    use crate::encode::render_value_json_text;
     use datjit_core::ports::generator::EntityData;
     use datjit_core::value::Value;
     use indexmap::IndexMap;
@@ -187,15 +189,30 @@ mod tests {
     }
 
     #[test]
-    fn test_value_to_json_ref() {
-        let val = Value::Ref("User".into(), Box::new(Value::Uuid("abc".into())));
-        let json = value_to_json(&val);
-        assert_eq!(json, serde_json::Value::String("abc".into()));
+    fn test_builder_pretty_applies_through_write_with_options() {
+        let dataset = sample_dataset();
+        let render = |writer: JsonWriter, opts: &WriteOptions| {
+            let mut buf = Vec::new();
+            writer
+                .write_with_options(&dataset, None, &mut buf, opts)
+                .unwrap();
+            String::from_utf8(buf).unwrap()
+        };
+        let unset = WriteOptions::default();
+        let compact = WriteOptions {
+            pretty: false,
+            ..WriteOptions::default()
+        };
+        assert_eq!(render(JsonWriter::new(false), &unset).lines().count(), 1);
+        assert!(render(JsonWriter::new(true), &unset).lines().count() > 1);
+        assert_eq!(render(JsonWriter::new(true), &compact).lines().count(), 1);
     }
 
     #[test]
-    fn test_value_to_json_null() {
-        assert_eq!(value_to_json(&Value::Null), serde_json::Value::Null);
+    fn test_json_value_unwraps_refs_and_null() {
+        let val = Value::Ref("User".into(), Box::new(Value::Uuid("abc".into())));
+        assert_eq!(render_value_json_text(&val), "\"abc\"");
+        assert_eq!(render_value_json_text(&Value::Null), "null");
     }
 
     #[test]

@@ -110,7 +110,7 @@ fn test_new_fixtures_detailed_assertions() {
     assert_eq!(user_idxs[1].method.as_deref(), Some("btree"));
     assert_eq!(
         user_idxs[1].where_clause.as_deref(),
-        Some("deleted_at IS NULL")
+        Some("created_at IS NOT NULL")
     );
     assert_eq!(user_idxs[2].name, "idx_user_org");
     assert_eq!(user_idxs[2].source, IndexSource::Inferred);

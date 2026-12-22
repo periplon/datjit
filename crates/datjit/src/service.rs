@@ -16,6 +16,7 @@ use datjit_core::introspect::{self, DependencyGraph, Inspection, SchemaDiff, Sch
 use datjit_core::model::{tool_inference, DdlDocument};
 use datjit_core::normalize::normalize_document;
 use datjit_core::plan::resolve_entity_volume;
+pub use datjit_core::plan::resolve_volumes;
 use datjit_core::ports::{
     Clock, CorpusProvider, DataGenerator, DdlParser, FixedClock, GenerateOptions, GeneratedDataSet,
     GenerationProfile, LlmProvider, NoopWarningSink, OutputWriter, WarningSink, WriteOptions,
@@ -73,6 +74,31 @@ pub struct DatjitService {
     volumes: IndexMap<String, usize>,
     dirty_rate: Option<f64>,
     profile: GenerationProfile,
+    /// Ports of the built-in engine; `None` when a custom [`DataGenerator`] was injected.
+    engine_ports: Option<EnginePorts>,
+}
+
+/// Ports needed to rebuild the built-in [`GenerationEngine`] around another [`WarningSink`].
+#[derive(Clone)]
+struct EnginePorts {
+    llm: Option<Arc<dyn LlmProvider>>,
+    clock: Arc<dyn Clock>,
+}
+
+impl EnginePorts {
+    fn engine(
+        &self,
+        corpus: &Arc<dyn CorpusProvider>,
+        warnings: Arc<dyn WarningSink>,
+    ) -> Arc<dyn DataGenerator> {
+        let mut engine = GenerationEngine::new(Arc::clone(corpus))
+            .with_clock(Arc::clone(&self.clock))
+            .with_warning_sink(warnings);
+        if let Some(llm) = &self.llm {
+            engine = engine.with_llm(Arc::clone(llm));
+        }
+        Arc::new(engine)
+    }
 }
 
 impl DatjitService {
@@ -85,8 +111,11 @@ impl DatjitService {
     /// Infallible: default wiring cannot fail.
     pub fn new_default() -> Self {
         let corpus: Arc<dyn CorpusProvider> = Arc::new(CorpusRegistry::embedded_only("en-US"));
-        let generator: Arc<dyn DataGenerator> =
-            Arc::new(GenerationEngine::new(Arc::clone(&corpus)));
+        let ports = EnginePorts {
+            llm: None,
+            clock: Arc::new(FixedClock::default()),
+        };
+        let generator = ports.engine(&corpus, Arc::new(NoopWarningSink));
         Self {
             parser: Arc::new(YamlParser),
             generator,
@@ -97,7 +126,20 @@ impl DatjitService {
             volumes: IndexMap::new(),
             dirty_rate: None,
             profile: GenerationProfile::Realistic,
+            engine_ports: Some(ports),
         }
+    }
+
+    /// Return a copy of this service whose generation warnings (e.g. `@warn` rules) go to `sink`.
+    ///
+    /// Corpus, LLM provider, clock, and defaults are shared with `self`. A custom
+    /// [`DataGenerator`] reports warnings its own way and is kept unchanged.
+    pub fn with_warning_sink(&self, sink: Arc<dyn WarningSink>) -> Self {
+        let mut out = self.clone();
+        if let Some(ports) = &self.engine_ports {
+            out.generator = ports.engine(&self.corpus, sink);
+        }
+        out
     }
 
     /// Start constructing a customized [`DatjitService`].
@@ -106,8 +148,12 @@ impl DatjitService {
     }
 
     /// Parse a YAML DDL schema string into a normalized [`DdlDocument`].
+    ///
+    /// A leading UTF-8 byte order mark is ignored.
     pub fn parse(&self, yaml: &str) -> Result<DdlDocument, DatjitError> {
-        let mut doc = self.parser.parse(yaml)?;
+        let mut doc = self
+            .parser
+            .parse(yaml.strip_prefix('\u{feff}').unwrap_or(yaml))?;
         normalize_document(&mut doc);
         Ok(doc)
     }
@@ -115,6 +161,12 @@ impl DatjitService {
     /// Run all static validation checks against `doc`, including custom corpus key lookup.
     pub fn validate(&self, doc: &DdlDocument) -> Result<(), DatjitError> {
         validate_document(doc, Some(self.corpus.as_ref()))
+    }
+
+    /// Non-fatal schema warnings. The library never prints them: the CLI, REPL, and MCP
+    /// `validate` and `generate` commands show them.
+    pub fn lint(&self, doc: &DdlDocument) -> Vec<String> {
+        datjit_core::validate::lint_document(doc)
     }
 
     /// Generate a dataset using this service's configured defaults without mutating `doc`.
@@ -125,7 +177,8 @@ impl DatjitService {
 
     /// Generate a dataset by merging per-call `opts` on top of this service's defaults.
     ///
-    /// Never mutates `doc`. Validates `opts.dirty_rate` when provided.
+    /// Never mutates `doc`. Validates `opts.dirty_rate` when provided, and rejects
+    /// `opts.volumes` entries naming entities that `doc` does not declare.
     pub fn generate_with_options(
         &self,
         doc: &DdlDocument,
@@ -134,6 +187,7 @@ impl DatjitService {
         if let Some(rate) = opts.dirty_rate {
             validate_dirty_rate(rate)?;
         }
+        check_volume_overrides(doc, &opts.volumes)?;
         let merged = self.merge_generate_options(opts);
         self.generator.generate_with_options(doc, &merged)
     }
@@ -218,10 +272,7 @@ impl DatjitService {
 
     /// Infer CRUD tool definitions and triggers for every entity in `doc` in document order.
     pub fn infer_tools(&self, doc: &DdlDocument) -> Vec<tool_inference::InferredTools> {
-        doc.entities
-            .values()
-            .map(tool_inference::infer_tools)
-            .collect()
+        tool_inference::infer_document_tools(doc)
     }
 
     fn default_generate_options(&self) -> GenerateOptions {
@@ -233,6 +284,7 @@ impl DatjitService {
             dirty_rate: self.dirty_rate,
             dirty_kinds: Vec::new(),
             entity_filter: None,
+            max_work: None,
         }
     }
 
@@ -255,6 +307,7 @@ impl DatjitService {
             dirty_rate: opts.dirty_rate.or(self.dirty_rate),
             dirty_kinds: opts.dirty_kinds.clone(),
             entity_filter: opts.entity_filter.clone(),
+            max_work: opts.max_work,
         }
     }
 }
@@ -396,6 +449,9 @@ impl ServiceBuilder {
     }
 
     /// Validate builder options and assemble a [`DatjitService`].
+    ///
+    /// Fails when [`Self::with_generator`] is combined with an LLM provider, clock, or
+    /// warning sink: those ports belong to the built-in engine and would have no effect.
     pub fn build(self) -> Result<DatjitService, DatjitError> {
         if let Some(rate) = self.dirty_rate {
             validate_dirty_rate(rate)?;
@@ -413,24 +469,35 @@ impl ServiceBuilder {
             (None, None) => Arc::new(CorpusRegistry::embedded_only(effective_locale)),
         };
 
-        let generator: Arc<dyn DataGenerator> = match self.generator {
-            Some(g) => g,
+        let (generator, engine_ports) = match self.generator {
+            Some(custom) => {
+                let ignored: Vec<&str> = [
+                    ("with_llm", self.llm.is_some()),
+                    ("with_clock", self.clock.is_some()),
+                    ("with_warning_sink", self.warning_sink.is_some()),
+                ]
+                .into_iter()
+                .filter_map(|(name, set)| set.then_some(name))
+                .collect();
+                if !ignored.is_empty() {
+                    return Err(DatjitError::validation(format!(
+                        "with_generator cannot be combined with {}: configure the custom generator directly",
+                        ignored.join(", ")
+                    )));
+                }
+                (custom, None)
+            }
             None => {
-                let mut engine = GenerationEngine::new(Arc::clone(&corpus));
-                if let Some(llm) = self.llm {
-                    engine = engine.with_llm(llm);
-                }
-                if let Some(clock) = self.clock {
-                    engine = engine.with_clock(clock);
-                } else {
-                    engine = engine.with_clock(Arc::new(FixedClock::default()));
-                }
-                if let Some(sink) = self.warning_sink {
-                    engine = engine.with_warning_sink(sink);
-                } else {
-                    engine = engine.with_warning_sink(Arc::new(NoopWarningSink));
-                }
-                Arc::new(engine)
+                let ports = EnginePorts {
+                    llm: self.llm,
+                    clock: self
+                        .clock
+                        .unwrap_or_else(|| Arc::new(FixedClock::default())),
+                };
+                let sink = self
+                    .warning_sink
+                    .unwrap_or_else(|| Arc::new(NoopWarningSink));
+                (ports.engine(&corpus, sink), Some(ports))
             }
         };
 
@@ -444,8 +511,30 @@ impl ServiceBuilder {
             volumes: self.volumes,
             dirty_rate: self.dirty_rate,
             profile: self.profile,
+            engine_ports,
         })
     }
+}
+
+/// Reject volume overrides naming entities that `doc` does not declare.
+pub fn check_volume_overrides(
+    doc: &DdlDocument,
+    overrides: &IndexMap<String, usize>,
+) -> Result<(), DatjitError> {
+    let unknown: Vec<String> = overrides
+        .keys()
+        .filter(|name| !doc.entities.contains_key(name.as_str()))
+        .map(|name| format!("{name:?}"))
+        .collect();
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    let available: Vec<&str> = doc.entities.keys().map(String::as_str).collect();
+    Err(DatjitError::validation(format!(
+        "unknown entity {} in volume overrides (available: {})",
+        unknown.join(", "),
+        available.join(", ")
+    )))
 }
 
 fn default_writers() -> BTreeMap<&'static str, Arc<dyn OutputWriter>> {
@@ -473,7 +562,7 @@ fn validate_dirty_rate(rate: f64) -> Result<(), DatjitError> {
 }
 
 /// Compute the effective planned row count for a single entity, matching
-/// [`GenerationEngine`]'s resolution order (`overrides > doc.volume > DEFAULT_ENTITY_VOLUME`).
+/// [`GenerationEngine`]'s resolution order (see [`resolve_volumes`]).
 pub fn planned_entity_rows(
     entity: &str,
     doc: &DdlDocument,
@@ -485,9 +574,9 @@ pub fn planned_entity_rows(
 /// Compute the total planned rows across all entities in `doc` using saturating
 /// addition so adversarial overrides cannot overflow.
 pub fn planned_total_rows(doc: &DdlDocument, overrides: &IndexMap<String, usize>) -> usize {
-    doc.entities.keys().fold(0usize, |acc, name| {
-        acc.saturating_add(planned_entity_rows(name, doc, overrides))
-    })
+    resolve_volumes(doc, overrides)
+        .values()
+        .fold(0usize, |acc, rows| acc.saturating_add(*rows))
 }
 
 /// Report whether `err` represents a DDL parse error.
@@ -500,7 +589,6 @@ pub fn is_validation_error(err: &DatjitError) -> bool {
     matches!(
         err,
         DatjitError::Validation { .. }
-            | DatjitError::UnknownType(_)
             | DatjitError::UnknownEntity(_)
             | DatjitError::UnknownEnum(_)
             | DatjitError::CircularDependency(_)
@@ -512,7 +600,6 @@ pub fn is_generation_error(err: &DatjitError) -> bool {
     matches!(
         err,
         DatjitError::Generation(_)
-            | DatjitError::ConstraintViolation(_)
             | DatjitError::ConstraintViolationAnnotated { .. }
             | DatjitError::UniquenessExhausted { .. }
     )
@@ -662,6 +749,77 @@ entities:
         assert_ne!(
             inherited.entities["Item"].rows,
             baseline.entities["Item"].rows
+        );
+    }
+
+    #[test]
+    fn unknown_volume_override_is_rejected() {
+        let svc = DatjitService::new_default();
+        let doc = svc.parse(MINI_SCHEMA).expect("parse");
+        let opts = GenerateOptions {
+            volumes: IndexMap::from([("Usr".to_string(), 1)]),
+            ..Default::default()
+        };
+        let err = svc
+            .generate_with_options(&doc, &opts)
+            .expect_err("unknown entity");
+        assert!(err.to_string().contains("\"Usr\""), "{err}");
+        assert!(err.to_string().contains("available: User"), "{err}");
+    }
+
+    #[test]
+    fn parse_ignores_utf8_bom() {
+        let svc = DatjitService::new_default();
+        let doc = svc
+            .parse(&format!("\u{feff}{}", MINI_SCHEMA.trim_start()))
+            .expect("BOM-prefixed schema");
+        assert_eq!(doc.domain, "service_test");
+    }
+
+    struct EmptyGenerator;
+
+    impl DataGenerator for EmptyGenerator {
+        fn generate_with_options(
+            &self,
+            _doc: &DdlDocument,
+            _opts: &GenerateOptions,
+        ) -> Result<GeneratedDataSet, DatjitError> {
+            Ok(GeneratedDataSet::new())
+        }
+    }
+
+    #[test]
+    fn builder_rejects_ports_a_custom_generator_would_ignore() {
+        let err = DatjitService::builder()
+            .with_generator(Arc::new(EmptyGenerator))
+            .with_warning_sink(Arc::new(NoopWarningSink))
+            .build()
+            .err()
+            .expect("conflicting options");
+        assert!(err.to_string().contains("with_warning_sink"), "{err}");
+        assert!(DatjitService::builder()
+            .with_generator(Arc::new(EmptyGenerator))
+            .build()
+            .is_ok());
+    }
+
+    #[test]
+    fn with_warning_sink_redirects_rule_warnings_without_changing_rows() {
+        use datjit_core::ports::CollectingWarningSink;
+
+        let svc = DatjitService::builder().with_seed(3).build().expect("svc");
+        let doc = svc
+            .parse("domain: w\nvolume: {U: 2}\nentities:\n  U:\n    id: uuid @primary\n    a: int @range(1..5)\nrules:\n  - \"U.a > 10 @warn\"\n")
+            .expect("parse");
+        let sink = Arc::new(CollectingWarningSink::new());
+        let warned = svc
+            .with_warning_sink(sink.clone())
+            .generate(&doc)
+            .expect("generate");
+        assert_eq!(sink.warnings().len(), 1, "{:?}", sink.warnings());
+        assert_eq!(
+            warned.entities["U"].rows,
+            svc.generate(&doc).expect("generate").entities["U"].rows
         );
     }
 }

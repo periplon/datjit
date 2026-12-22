@@ -3,8 +3,8 @@
 //!
 //! Models `crates/datjit-mcp/src/rpc.rs` (`CappedLineReader::read_line_capped`,
 //! `trim_newline`, `RpcRequest`, `RpcResponse`) and `crates/datjit-mcp/src/server.rs`
-//! (`dispatch`, `handle_initialize`, `handle_tools_call`, `SUPPORTED_PROTOCOL_VERSIONS`,
-//! `DEFAULT_PROTOCOL_VERSION`).
+//! (`Session::handle_batch`, `handle_message`, `dispatch`, `handle_tools_call`,
+//! `negotiate_version`, `SUPPORTED_PROTOCOL_VERSIONS`, `DEFAULT_PROTOCOL_VERSION`).
 //!
 //! Proven properties:
 //! 1. **Strict bounded memory**: during `read_line_capped`, `buf.len() <= max_bytes` holds
@@ -17,14 +17,19 @@
 //! 3. **CRLF trimming soundness**: `trim_newline` strips trailing `\r` if and only if
 //!    a trailing `\n` was present (preserving bare trailing `\r` at EOF).
 //! 4. **MCP JSON-RPC 2.0 dispatch invariants**:
-//!    - **Notification silence**: `req.id.is_none() ==> resp.is_none()` across ALL methods
-//!      (including `initialize`, `ping`, `tools/list`, `tools/call`, and unknown methods).
-//!    - **ID-echo & strict result-XOR-error**: every non-notification request with `id.is_some()`
-//!      produces `Some(resp)` with `resp.id == req.id` and
-//!      `resp.result.is_some() != resp.error.is_some()`.
+//!    - **Exact silence**: `handle_message` returns no response if and only if the message is
+//!      a well-formed notification (absent `id`, `jsonrpc` 2.0, method present). A request
+//!      naming a `notifications/*` method is answered with an error.
+//!    - **ID-echo & strict result-XOR-error**: every response carries the message's own id
+//!      (`null` when the id has an invalid type) and exactly one of `result` and `error`.
+//!    - **Batches**: accepted only under protocol version 2025-03-26, answered with exactly one
+//!      response per message that is not a well-formed notification, in message order.
 //!    - **Protocol version negotiation**: `negotiate_protocol_version` ALWAYS returns a version
 //!      in `SUPPORTED_PROTOCOL_VERSIONS`, echoing the client's version iff supported and falling
 //!      back to `DEFAULT_PROTOCOL_VERSION` otherwise.
+//!
+//! Not modeled: JSON parsing (malformed JSON, non-object messages, and id recovery from an
+//! object that is not a valid envelope), the empty batch, and the tools themselves.
 
 use vstd::prelude::*;
 
@@ -591,9 +596,10 @@ pub const PROTO_2025_03_26: u64 = 20250326;
 pub const PROTO_2024_11_05: u64 = 20241105;
 pub const PROTO_2025_06_18: u64 = 20250618;
 /// Fallback protocol version mirroring `server.rs::DEFAULT_PROTOCOL_VERSION`.
-pub const DEFAULT_PROTOCOL_VERSION: u64 = PROTO_2025_03_26;
+pub const DEFAULT_PROTOCOL_VERSION: u64 = PROTO_2025_06_18;
 
 /// JSON-RPC 2.0 standard error codes mirroring `rpc.rs`.
+pub const CODE_INVALID_REQUEST: i32 = -32600;
 pub const CODE_METHOD_NOT_FOUND: i32 = -32601;
 pub const CODE_INVALID_PARAMS: i32 = -32602;
 
@@ -602,7 +608,7 @@ pub open spec fn is_supported_protocol(v: u64) -> bool {
     v == PROTO_2025_03_26 || v == PROTO_2024_11_05 || v == PROTO_2025_06_18
 }
 
-/// Verified protocol version negotiation mirroring `server.rs:186-196`.
+/// Verified protocol version negotiation mirroring `server.rs::negotiate_version`.
 ///
 /// Proves:
 /// 1. Always returns a version in `SUPPORTED_PROTOCOL_VERSIONS`.
@@ -650,6 +656,10 @@ pub open spec fn is_notification_method(m: RpcMethod) -> bool {
 pub struct RpcRequest {
     /// `None` denotes a JSON-RPC notification (absent `id` field); `Some(id)` denotes a request.
     pub id: Option<u64>,
+    /// Whether a present `id` is a string, number, or `null`.
+    pub id_type_valid: bool,
+    pub jsonrpc_is_2_0: bool,
+    pub method_present: bool,
     pub method: RpcMethod,
     pub requested_protocol: Option<u64>,
     pub params_valid: bool,
@@ -705,31 +715,23 @@ fn rpc_err(id: Option<u64>, code: i32) -> (resp: RpcResponse)
     }
 }
 
-/// Verified MCP JSON-RPC 2.0 dispatcher mirroring `server.rs::dispatch` lines 133-286.
+/// Verified MCP JSON-RPC 2.0 dispatcher mirroring `server.rs::Session::dispatch`.
 ///
-/// Proves ALL FOUR protocol invariants:
-/// 1. **Notification silence**: `req.id.is_none() ==> resp.is_none()` across ALL methods
-///    (including `tools/call`, `initialize`, `ping`, `tools/list`, and unknown methods).
-/// 2. **Notification method silence**: `notifications/initialized` and `notifications/cancelled`
-///    ALWAYS return `None`.
-/// 3. **Exact ID-echo & strict result-XOR-error**: whenever `req.id.is_some()` and
-///    `!is_notification_method(req.method)`, returns `Some(r)` with `r.id == req.id` and
-///    `r.result.is_some() != r.error.is_some()`.
-/// 4. **Initialize protocol negotiation soundness**: every non-notification `initialize`
-///    response negotiates a version in `SUPPORTED_PROTOCOL_VERSIONS`.
+/// Proves:
+/// 1. **Exact silence**: `req.id.is_none() <==> resp.is_none()` across ALL methods.
+/// 2. **Exact ID-echo & strict result-XOR-error** for every request.
+/// 3. **Notification methods sent as requests are errors**, not silently dropped.
+/// 4. **Initialize protocol negotiation soundness**.
 pub fn dispatch_rpc(req: &RpcRequest) -> (resp: Option<RpcResponse>)
     ensures
-        // 1. Notification silence across ALL methods (including tools/call!):
-        req.id.is_none() ==> resp.is_none(),
-        // 2. Notification methods are always silent:
-        is_notification_method(req.method) ==> resp.is_none(),
-        // 3. Request ID-echo & strict result-XOR-error:
-        (req.id.is_some() && !is_notification_method(req.method)) ==> (
-            resp.is_some()
-            && resp.unwrap().id == req.id
+        req.id.is_none() <==> resp.is_none(),
+        req.id.is_some() ==> (
+            resp.unwrap().id == req.id
             && (resp.unwrap().result.is_some() != resp.unwrap().error.is_some())
         ),
-        // 4. Initialize negotiates a supported protocol version:
+        (req.id.is_some() && is_notification_method(req.method)) ==> (
+            resp.unwrap().error == Some(CODE_METHOD_NOT_FOUND)
+        ),
         (req.id.is_some() && req.method == RpcMethod::Initialize) ==> (
             match resp {
                 Some(RpcResponse {
@@ -741,49 +743,130 @@ pub fn dispatch_rpc(req: &RpcRequest) -> (resp: Option<RpcResponse>)
             }
         ),
 {
-    match req.method {
-        RpcMethod::Initialize => {
-            if req.id.is_none() {
-                return None;
-            }
-            let ver = negotiate_protocol_version(req.requested_protocol);
-            Some(rpc_ok(req.id, RpcResultPayload::Initialize { protocol_version: ver }))
-        },
-        RpcMethod::NotificationsInitialized | RpcMethod::NotificationsCancelled => None,
-        RpcMethod::Ping => {
-            if req.id.is_none() {
-                None
-            } else {
-                Some(rpc_ok(req.id, RpcResultPayload::Empty))
-            }
-        },
-        RpcMethod::ToolsList => {
-            if req.id.is_none() {
-                None
-            } else {
-                Some(rpc_ok(req.id, RpcResultPayload::ToolsList))
-            }
-        },
-        RpcMethod::ToolsCall => {
-            if req.id.is_none() {
-                return None;
-            }
-            if !req.params_valid || !req.args_is_object || !req.tool_name_nonempty {
-                return Some(rpc_err(req.id, CODE_INVALID_PARAMS));
-            }
-            if !req.tool_exists {
-                return Some(rpc_err(req.id, CODE_METHOD_NOT_FOUND));
-            }
-            Some(rpc_ok(req.id, RpcResultPayload::ToolCall { is_error: !req.tool_succeeded }))
-        },
-        RpcMethod::Unknown => {
-            if req.id.is_none() {
-                None
-            } else {
-                Some(rpc_err(req.id, CODE_METHOD_NOT_FOUND))
-            }
-        },
+    if req.id.is_none() {
+        return None;
     }
+    Some(match req.method {
+        RpcMethod::Initialize => {
+            let ver = negotiate_protocol_version(req.requested_protocol);
+            rpc_ok(req.id, RpcResultPayload::Initialize { protocol_version: ver })
+        },
+        RpcMethod::Ping => rpc_ok(req.id, RpcResultPayload::Empty),
+        RpcMethod::ToolsList => rpc_ok(req.id, RpcResultPayload::ToolsList),
+        RpcMethod::ToolsCall => {
+            if !req.params_valid || !req.args_is_object || !req.tool_name_nonempty
+                || !req.tool_exists {
+                rpc_err(req.id, CODE_INVALID_PARAMS)
+            } else {
+                rpc_ok(req.id, RpcResultPayload::ToolCall { is_error: !req.tool_succeeded })
+            }
+        },
+        RpcMethod::NotificationsInitialized | RpcMethod::NotificationsCancelled
+        | RpcMethod::Unknown => rpc_err(req.id, CODE_METHOD_NOT_FOUND),
+    })
+}
+
+/// A message that must not be answered: no `id`, and an otherwise valid envelope.
+pub open spec fn is_well_formed_notification(req: RpcRequest) -> bool {
+    req.id.is_none() && req.jsonrpc_is_2_0 && req.method_present
+}
+
+/// Id a response to `req` must carry.
+pub open spec fn echoed_id(req: RpcRequest) -> Option<u64> {
+    if req.id_type_valid { req.id } else { None }
+}
+
+/// Verified envelope checks mirroring `server.rs::Session::handle_message` after parsing.
+pub fn handle_message(req: &RpcRequest, in_batch: bool) -> (resp: Option<RpcResponse>)
+    ensures
+        resp.is_none() <==> is_well_formed_notification(*req),
+        resp.is_some() ==> (
+            resp.unwrap().id == echoed_id(*req)
+            && (resp.unwrap().result.is_some() != resp.unwrap().error.is_some())
+        ),
+        (in_batch && req.method == RpcMethod::Initialize && resp.is_some())
+            ==> resp.unwrap().error.is_some(),
+{
+    if req.id.is_some() && !req.id_type_valid {
+        return Some(rpc_err(None, CODE_INVALID_REQUEST));
+    }
+    if !req.jsonrpc_is_2_0 || !req.method_present {
+        return Some(rpc_err(req.id, CODE_INVALID_REQUEST));
+    }
+    if in_batch && req.id.is_some() {
+        if let RpcMethod::Initialize = req.method {
+            return Some(rpc_err(req.id, CODE_INVALID_REQUEST));
+        }
+    }
+    dispatch_rpc(req)
+}
+
+/// Batch gate mirroring the version check in `server.rs::Session::handle_batch`.
+pub fn batch_allowed(negotiated: Option<u64>) -> (ok: bool)
+    ensures
+        ok <==> negotiated == Some(PROTO_2025_03_26),
+{
+    match negotiated {
+        Some(v) => v == PROTO_2025_03_26,
+        None => false,
+    }
+}
+
+/// Ids of the responses owed for a batch, in message order.
+pub open spec fn expected_batch_ids(messages: Seq<RpcRequest>) -> Seq<Option<u64>>
+    decreases messages.len(),
+{
+    if messages.len() == 0 {
+        Seq::empty()
+    } else {
+        let before = expected_batch_ids(messages.drop_last());
+        if is_well_formed_notification(messages.last()) {
+            before
+        } else {
+            before.push(echoed_id(messages.last()))
+        }
+    }
+}
+
+/// Verified batch loop mirroring `server.rs::Session::handle_batch` (which writes each
+/// response as it is produced instead of collecting them).
+pub fn handle_batch(messages: &Vec<RpcRequest>) -> (responses: Vec<RpcResponse>)
+    ensures
+        responses@.map_values(|r: RpcResponse| r.id) == expected_batch_ids(messages@),
+{
+    let mut responses: Vec<RpcResponse> = Vec::new();
+    let mut i: usize = 0;
+    proof {
+        assert(messages@.take(0) =~= Seq::<RpcRequest>::empty());
+        assert(responses@.map_values(|r: RpcResponse| r.id) =~= Seq::<Option<u64>>::empty());
+    }
+    while i < messages.len()
+        invariant
+            i <= messages.len(),
+            responses@.map_values(|r: RpcResponse| r.id)
+                == expected_batch_ids(messages@.take(i as int)),
+        decreases messages.len() - i,
+    {
+        let ghost before = responses@;
+        let resp = handle_message(&messages[i], true);
+        proof {
+            let next = messages@.take(i + 1);
+            assert(next.drop_last() =~= messages@.take(i as int));
+            assert(next.last() == messages@[i as int]);
+        }
+        if let Some(r) = resp {
+            responses.push(r);
+            proof {
+                assert(responses@.map_values(|r: RpcResponse| r.id)
+                    =~= before.map_values(|r: RpcResponse| r.id).push(r.id));
+            }
+        }
+        i += 1;
+    }
+    proof {
+        assert(messages@.take(messages@.len() as int) =~= messages@);
+    }
+    responses
 }
 
 } // verus!

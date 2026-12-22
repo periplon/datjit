@@ -692,93 +692,93 @@
   "Financial": [
     {
       "id": "06852062-f9b9-404d-b872-3c9b7e92d3f0",
-      "price_usd": 5000.0,
-      "price_eur": 5000.0,
+      "price_usd": 1686.31,
+      "price_eur": 3932.35,
       "card": "4336-6448-8128-3743",
       "card_type": "visa",
-      "bank_iban": "GB31RYEG97215914276680",
-      "bank_swift": "XXHFZX11"
+      "bank_iban": "GB70RYEG97215914276680",
+      "bank_swift": "XXHFZM11"
     },
     {
       "id": "e7c7009d-12de-4ae8-bd6d-8b823252ca24",
-      "price_usd": 5000.0,
-      "price_eur": 5000.0,
-      "card": "3880-6597-8125-8233",
+      "price_usd": 3329.77,
+      "price_eur": 3241.79,
+      "card": "3780-659781-25828",
       "card_type": "visa",
-      "bank_iban": "GB78BIJW21785988165838",
-      "bank_swift": "WZLGJZ96"
+      "bank_iban": "GB93BIJW21785988165838",
+      "bank_swift": "WZLGHM96"
     },
     {
       "id": "eff1cbdd-d947-4bcf-bce1-93539932a133",
-      "price_usd": 4911.55,
-      "price_eur": 4154.53,
-      "card": "6624-5371-5826-8296",
+      "price_usd": 4905.78,
+      "price_eur": 1853.75,
+      "card": "6524-5371-5826-8297",
       "card_type": "amex",
-      "bank_iban": "GB68TKBU02737366385558",
-      "bank_swift": "AVPUJB55"
+      "bank_iban": "GB36TKBU02737366385558",
+      "bank_swift": "AVPUGP55"
     },
     {
       "id": "a00059e8-4492-4395-87fc-cf99fed48b84",
-      "price_usd": 5000.0,
-      "price_eur": 5000.0,
+      "price_usd": 4363.34,
+      "price_eur": 1023.29,
       "card": "4494-8563-8997-1086",
       "card_type": "discover",
-      "bank_iban": "GB32DNNW64242941176394",
-      "bank_swift": "EDPSJS58"
+      "bank_iban": "GB81DNNW64242941176394",
+      "bank_swift": "EDPSGW58"
     },
     {
       "id": "1b226cb4-2b52-4834-ada7-c1679b0f553e",
-      "price_usd": 5000.0,
-      "price_eur": 1781.49,
-      "card": "5649-5529-9122-7758",
+      "price_usd": 4402.6,
+      "price_eur": 3300.2,
+      "card": "5249-5529-9122-7752",
       "card_type": "mastercard",
-      "bank_iban": "GB76LWGU57078454830399",
-      "bank_swift": "EPINLS55"
+      "bank_iban": "GB52LWGU57078454830399",
+      "bank_swift": "EPINJM55"
     },
     {
       "id": "5b2b6e70-e3e1-450d-b3e9-93b3a2320af3",
-      "price_usd": 5000.0,
-      "price_eur": 1671.35,
-      "card": "3071-7465-1202-1094",
+      "price_usd": 834.57,
+      "price_eur": 1579.68,
+      "card": "3471-746512-02108",
       "card_type": "mastercard",
-      "bank_iban": "GB83KSWC77658096939244",
-      "bank_swift": "KZRGFE85"
+      "bank_iban": "GB41KSWC77658096939244",
+      "bank_swift": "KZRGCR85"
     },
     {
       "id": "0dc823c8-4577-4716-88bd-7d82b3cf40dc",
-      "price_usd": 5000.0,
-      "price_eur": 5000.0,
+      "price_usd": 3668.5,
+      "price_eur": 3311.22,
       "card": "4943-9154-2918-2604",
       "card_type": "visa",
-      "bank_iban": "GB91ZJPY24258628345897",
-      "bank_swift": "GZWRCF02"
+      "bank_iban": "GB24ZJPY24258628345897",
+      "bank_swift": "GZWRBF02"
     },
     {
       "id": "80f277fa-e8f0-4183-8f9b-46756d0a99e1",
-      "price_usd": 5000.0,
-      "price_eur": 5000.0,
-      "card": "5488-3146-5615-5749",
+      "price_usd": 282.13,
+      "price_eur": 493.39,
+      "card": "5588-3146-5615-5748",
       "card_type": "amex",
-      "bank_iban": "GB47EENP91894317739347",
-      "bank_swift": "LDAYWY65"
+      "bank_iban": "GB86EENP91894317739347",
+      "bank_swift": "LDAYTK65"
     },
     {
       "id": "22cb55df-e0f5-4032-bf84-8203fb5fa5c2",
-      "price_usd": 1304.27,
-      "price_eur": 2066.02,
-      "card": "6781-3311-3069-8054",
+      "price_usd": 669.28,
+      "price_eur": 355.29,
+      "card": "6581-3311-3069-8056",
       "card_type": "mastercard",
-      "bank_iban": "GB34FDZV89486733839600",
-      "bank_swift": "PIMOVF81"
+      "bank_iban": "GB91FDZV89486733839600",
+      "bank_swift": "PIMOSL81"
     },
     {
       "id": "f0e3ed70-099b-44f3-a4c4-6ff665bc960e",
-      "price_usd": 2368.22,
-      "price_eur": 5000.0,
+      "price_usd": 4442.01,
+      "price_eur": 3384.83,
       "card": "4780-3499-2113-3459",
       "card_type": "amex",
       "bank_iban": "GB28XVOW92719567097366",
-      "bank_swift": "GPIPNR35"
+      "bank_swift": "GPIPLR35"
     }
   ],
   "Product": [

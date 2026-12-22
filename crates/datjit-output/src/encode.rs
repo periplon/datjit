@@ -1,7 +1,5 @@
 //! Shared value encoding and entity/field ordering utilities for output writers.
 
-use std::str::FromStr;
-
 use datjit_core::error::DatjitError;
 use datjit_core::model::DdlDocument;
 use datjit_core::ports::generator::{EntityData, GeneratedDataSet};
@@ -9,6 +7,19 @@ use datjit_core::value::Value;
 use indexmap::IndexMap;
 use serde::ser::{SerializeMap, SerializeSeq};
 use serde::{Serialize, Serializer};
+
+/// Resolve one writer setting from its two sources.
+///
+/// [`WriteOptions`](datjit_core::ports::WriteOptions) fields have no "unset" state, so an
+/// option left at its default defers to the writer's builder setting and any other value
+/// wins over it.
+pub(crate) fn option_or_builder<T: PartialEq>(option: T, default: T, builder: T) -> T {
+    if option == default {
+        builder
+    } else {
+        option
+    }
+}
 
 /// Encode a byte slice as a lowercase hexadecimal string.
 pub fn hex_encode(bytes: &[u8]) -> String {
@@ -18,46 +29,6 @@ pub fn hex_encode(bytes: &[u8]) -> String {
         let _ = write!(&mut out, "{b:02x}");
     }
     out
-}
-
-/// Convert a [`Value`] into a [`serde_json::Value`].
-///
-/// - `Value::Decimal(d)` is parsed via [`serde_json::Number::from_str`] (falling back to string only on failure).
-/// - `Value::Bytes(b)` is rendered as a lowercase hex string.
-/// - `Value::Ref(_, inner)` is recursively unwrapped.
-pub fn value_to_json(value: &Value) -> serde_json::Value {
-    match value {
-        Value::Null => serde_json::Value::Null,
-        Value::Bool(b) => serde_json::Value::Bool(*b),
-        Value::Int(n) => serde_json::Value::Number((*n).into()),
-        Value::Float(n) => serde_json::Number::from_f64(*n)
-            .map(serde_json::Value::Number)
-            .unwrap_or(serde_json::Value::Null),
-        Value::Decimal(d) => {
-            let s = d.to_string();
-            serde_json::Number::from_str(&s)
-                .map(serde_json::Value::Number)
-                .unwrap_or(serde_json::Value::String(s))
-        }
-        Value::String(s)
-        | Value::DateTime(s)
-        | Value::Date(s)
-        | Value::Time(s)
-        | Value::Duration(s)
-        | Value::Uuid(s) => serde_json::Value::String(s.clone()),
-        Value::Bytes(b) => serde_json::Value::String(hex_encode(b)),
-        Value::List(items) | Value::Tuple(items) => {
-            serde_json::Value::Array(items.iter().map(value_to_json).collect())
-        }
-        Value::Map(pairs) => {
-            let obj: serde_json::Map<String, serde_json::Value> = pairs
-                .iter()
-                .map(|(k, v)| (k.clone(), value_to_json(v)))
-                .collect();
-            serde_json::Value::Object(obj)
-        }
-        Value::Ref(_entity, pk) => value_to_json(pk),
-    }
 }
 
 /// Wrapper implementing [`serde::Serialize`] for [`Value`] that emits
@@ -174,7 +145,8 @@ pub fn render_value_json_text(value: &Value) -> String {
 /// Render a [`Value`] for a CSV cell.
 ///
 /// - `Null` -> empty string
-/// - `Float` -> full precision (`f.to_string()`, no `.2` truncation)
+/// - `Float` -> full precision (`f.to_string()`, no `.2` truncation); NaN and infinities
+///   have no portable CSV spelling and become empty, matching JSON `null` and SQL `NULL`
 /// - `Decimal` -> exact scale (`d.to_string()`)
 /// - `Bytes` -> lowercase hex string
 /// - `List` / `Map` / `Tuple` -> valid compact JSON
@@ -184,6 +156,7 @@ pub fn render_value_csv_cell(value: &Value) -> String {
         Value::Null => String::new(),
         Value::Bool(b) => if *b { "true" } else { "false" }.to_string(),
         Value::Int(n) => n.to_string(),
+        Value::Float(f) if !f.is_finite() => String::new(),
         Value::Float(f) => f.to_string(),
         Value::Decimal(d) => d.to_string(),
         Value::String(s)
@@ -264,6 +237,7 @@ pub fn resolve_field_order<'a>(
 mod tests {
     use super::*;
     use rust_decimal::Decimal;
+    use std::str::FromStr;
 
     #[test]
     fn test_render_json_text_preserves_exact_decimal_scale() {
@@ -310,5 +284,8 @@ mod tests {
             "42"
         );
         assert_eq!(render_value_csv_cell(&Value::Null), "");
+        for non_finite in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(render_value_csv_cell(&Value::Float(non_finite)), "");
+        }
     }
 }

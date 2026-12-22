@@ -58,6 +58,14 @@ pub struct Field {
     /// Source polymorphic reference field name if this field is a synthetic discriminator.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discriminator_for: Option<String>,
+    /// For a reverse has-many (`posts: [Post]`), the reference field on the target entity
+    /// that points back here. The field's type is then a `HasMany` reference that is not a
+    /// generation dependency: its value is the set of target rows referring to this row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inverse_field: Option<String>,
+    /// Whether the schema names that field, as in `[Post.author]`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_inverse_named: bool,
 }
 
 impl Entity {
@@ -72,9 +80,28 @@ impl Entity {
         }
     }
 
-    /// Check if entity has a given entity-level decorator.
-    pub fn has_meta(&self, check: &dyn Fn(&Decorator) -> bool) -> bool {
-        self.meta.iter().any(check)
+    /// Columns that entity-level decorators add to the declared fields, each once.
+    pub fn implicit_columns(&self) -> Vec<&'static str> {
+        let mut columns = Vec::new();
+        for decorator in &self.meta {
+            let added: &[&str] = match decorator {
+                Decorator::Timestamps => &["created_at", "updated_at"],
+                Decorator::SoftDelete => &["deleted_at"],
+                Decorator::Versioned => &["version"],
+                _ => &[],
+            };
+            for column in added {
+                if !columns.contains(column) {
+                    columns.push(*column);
+                }
+            }
+        }
+        columns
+    }
+
+    /// Whether `name` is a declared field or an implicit column.
+    pub fn has_column(&self, name: &str) -> bool {
+        self.fields.contains_key(name) || self.implicit_columns().contains(&name)
     }
 
     /// Check if entity is readonly.
@@ -85,6 +112,15 @@ impl Entity {
     /// Check if entity is immutable.
     pub fn is_immutable(&self) -> bool {
         self.meta.iter().any(|d| matches!(d, Decorator::Immutable))
+    }
+
+    /// The field whose value a reference to this entity holds when it names no column: the
+    /// primary key, or else the first declared field that is part of the output.
+    pub fn key_field(&self) -> Option<&Field> {
+        let is_emitted = |field: &&Field| !field.is_internal() && field.inverse_field.is_none();
+        self.primary_key()
+            .filter(is_emitted)
+            .or_else(|| self.fields.values().find(is_emitted))
     }
 
     /// Get the primary key field, if any.
@@ -107,17 +143,14 @@ impl Field {
             description: None,
             discriminator: None,
             discriminator_for: None,
+            inverse_field: None,
+            is_inverse_named: false,
         }
     }
 
     pub fn with_decorators(mut self, decorators: Vec<Decorator>) -> Self {
         self.decorators = decorators;
         self
-    }
-
-    /// Check if field has a specific decorator.
-    pub fn has_decorator(&self, check: &dyn Fn(&Decorator) -> bool) -> bool {
-        self.decorators.iter().any(check)
     }
 
     pub fn is_auto(&self) -> bool {
@@ -164,6 +197,17 @@ impl Field {
         self.decorators
             .iter()
             .any(|d| matches!(d, Decorator::Internal))
+    }
+
+    /// Report whether this field selects text rendering (`@render` or `@render(text)`).
+    pub fn is_render_text(&self) -> bool {
+        self.decorators.iter().any(|d| match d {
+            Decorator::Render { mode } => mode.is_empty() || mode == "text",
+            Decorator::Custom { name, raw_args } if name == "render" => {
+                raw_args.is_empty() || raw_args[0] == "text"
+            }
+            _ => false,
+        })
     }
 }
 
