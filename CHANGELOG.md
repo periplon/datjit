@@ -7,11 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-22
+
 ### Upgrading from 0.1.0
 
 Run `datjit validate` on each schema first. It reports what is now an error or has no effect; a few
-errors, such as a rule that cannot be satisfied, appear only in `datjit generate`. Then compare the output if you depend on exact values: the same seed gives other values for
-what the second table lists, and the same values for the rest.
+errors, such as a rule that cannot be satisfied, appear only in `datjit generate`. Then compare the
+output if you depend on exact values: the same seed gives other values for what the second table
+lists, and the same values for the rest.
 
 ### Breaking: schemas
 
@@ -126,7 +129,7 @@ These were ignored before, or wrote values that did not fit. They are errors now
   of the rows. CPU seconds of `datjit generate` (release build, Apple M5 Pro, median of three to
   five runs, one run for 220):
 
-  | Schema | 0.1.0 | Now |
+  | Schema | 0.1.0 | 0.2.0 |
   |---|---:|---:|
   | 100,000 rows with a `uuid` key, a name, an `int` and a `bool` | 220 | 0.21 |
   | 20,000 rows with `@derived(project.org.name)`, over 2,000 projects and 100 organizations | 4.8 | 0.04 |
@@ -144,7 +147,8 @@ These were ignored before, or wrote values that did not fit. They are errors now
 - `@after`, `@before`, `@derived` and `@map` keep nulls.
 - Errors in expressions name the field.
 - Wrong rows in the embedded tables are corrected.
-- SQL loads in the target database: escaping and key types for MySQL, index names and scope.
+- SQL output follows the target dialect: escaping and key types for MySQL, index names and scope.
+  Tests load it into SQLite only.
 - YAML output quotes strings that a loader would read as numbers, dates or booleans. CSV writes
   numbers that are not finite as empty cells.
 - `not` binds looser than comparisons: `not a == b`.
