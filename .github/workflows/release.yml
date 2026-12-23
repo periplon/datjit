@@ -4,6 +4,12 @@ on:
   push:
     tags:
       - 'v*'
+  # Builds the archives without publishing them.
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - .github/macos-frameworks/**
+      - Cargo.lock
 
 # Least-privilege default; write access is scoped exclusively to the release job.
 permissions:
@@ -41,9 +47,9 @@ jobs:
           - name: linux-aarch64
             os: ubuntu-24.04-arm
             targets: aarch64-unknown-linux-gnu
-          # One job for both, because macOS runners can be scarce.
+          # Built on Linux, because macOS runners are often not available.
           - name: macos
-            os: macos-latest
+            os: ubuntu-latest
             targets: aarch64-apple-darwin x86_64-apple-darwin
     steps:
       - uses: actions/checkout@v6
@@ -51,28 +57,39 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-${{ matrix.name }}
+      - name: Install the macOS cross compiler
+        if: matrix.name == 'macos'
+        run: |
+          python3 -m venv "${RUNNER_TEMP}/zigbuild"
+          "${RUNNER_TEMP}/zigbuild/bin/pip" install cargo-zigbuild==0.25.1 ziglang==0.17.1
+          echo "${RUNNER_TEMP}/zigbuild/bin" >> "${GITHUB_PATH}"
       - name: Build and package
         shell: bash
         env:
           TARGETS: ${{ matrix.targets }}
         run: |
           set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
-          pkg_version="$(cargo metadata --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "datjit-cli") | .version')"
-          if [ "${pkg_version}" != "${version}" ]; then
-            echo "error: git tag version '${version}' does not match datjit-cli Cargo.toml version '${pkg_version}'" >&2
+          version="$(cargo metadata --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "datjit-cli") | .version')"
+          if [ "${GITHUB_REF_TYPE}" = tag ] && [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
+            echo "error: git tag '${GITHUB_REF_NAME}' does not match datjit-cli Cargo.toml version '${version}'" >&2
             exit 1
           fi
           for target in ${TARGETS}; do
             rustup target add "${target}"
-            cargo build --release --locked -p datjit-cli --target "${target}"
+            case "${target}" in
+              *-apple-darwin)
+                # The oldest macOS that Rust supports for the target; Zig would ask for a newer one.
+                MACOSX_DEPLOYMENT_TARGET="$(rustc --print deployment-target --target "${target}" | cut -d= -f2)" \
+                RUSTFLAGS="-C link-arg=-F${GITHUB_WORKSPACE}/.github/macos-frameworks" \
+                  cargo zigbuild --release --locked -p datjit-cli --target "${target}"
+                ;;
+              *)
+                cargo build --release --locked -p datjit-cli --target "${target}"
+                ;;
+            esac
             archive="datjit_${version}_${target}.tar.gz"
             tar -czf "${archive}" -C "target/${target}/release" datjit -C "${GITHUB_WORKSPACE}" LICENSE
-            if command -v sha256sum >/dev/null 2>&1; then
-              sha256sum "${archive}" > "${archive}.sha256"
-            else
-              shasum -a 256 "${archive}" > "${archive}.sha256"
-            fi
+            sha256sum "${archive}" > "${archive}.sha256"
           done
       - name: Upload archives
         uses: actions/upload-artifact@v7
@@ -85,6 +102,7 @@ jobs:
 
   release:
     name: Publish GitHub Release
+    if: github.ref_type == 'tag'
     needs: build
     runs-on: ubuntu-latest
     permissions:
